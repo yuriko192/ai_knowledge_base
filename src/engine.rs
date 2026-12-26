@@ -1056,8 +1056,6 @@ mod tests {
         f.assert_consistent("proj").await;
     }
 
-    // EXPECTED FAILURE (phase 1 spec 6.2): fails on case-insensitive filesystems.
-    // Ask the user before you change the code, the spec or this test.
     #[tokio::test]
     async fn a_case_only_rename_works_for_non_ascii_names() {
         let f = Fixture::new().await;

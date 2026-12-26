@@ -313,6 +313,19 @@ fn validate_free_in_db(
     Ok(())
 }
 
+/// Whether both paths name one file that differs only in letter case, which happens on
+/// case-insensitive filesystems. The names are compared too, because a symlink can also resolve to
+/// the same file.
+fn is_case_variant_of_same_file(old_path: &Path, new_path: &Path) -> bool {
+    let lowercase = |path: &Path| path.to_string_lossy().to_lowercase();
+    old_path != new_path
+        && lowercase(old_path) == lowercase(new_path)
+        && matches!(
+            (old_path.canonicalize(), new_path.canonicalize()),
+            (Ok(old), Ok(new)) if old == new
+        )
+}
+
 fn validate_move_source(old_path: &Path, old_rel: &RelPath) -> Result<()> {
     if !old_path.exists() {
         return Err(EngineError::DocumentNotFound(old_rel.as_str().to_string()));
@@ -536,7 +549,7 @@ fn relocate_document(
 
     validate_move_source(&old_path, &old_rel)?;
 
-    let case_only = !same_path && old_rel.as_str().eq_ignore_ascii_case(new_rel.as_str());
+    let case_only = is_case_variant_of_same_file(&old_path, &new_path);
     if !case_only && !same_path {
         validate_free_on_disk("destination", &new_path, &new_rel)?;
     }
