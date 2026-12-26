@@ -56,6 +56,11 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
         }
     }
 
+    let active_summary = ctx
+        .active_project
+        .as_deref()
+        .and_then(|id| ctx.projects.iter().find(|p| p.id == id));
+
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -198,7 +203,7 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                                             @let is_active = ctx.active_project.as_deref() == Some(p.id.as_str());
                                             @let node_key = format!("proj:{}", p.id);
                                             @let p_docs = ctx.project_docs.get(&p.id).map(Vec::as_slice).unwrap_or(&[]);
-                                            @let has_tree = p.health != ProjectHealth::Error && (is_active || !p.subprojects.is_empty() || !p_docs.is_empty());
+                                            @let has_tree = p.health != ProjectHealth::Error && (!p.subprojects.is_empty() || !p_docs.is_empty());
                                             li class="sidebar-project-node" {
                                                 div class=(if is_active { "sidebar-item is-active" } else { "sidebar-item" }) {
                                                     @if p.health != ProjectHealth::Error {
@@ -289,7 +294,7 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                                                                         type="button"
                                                                         class="dropdown-menu-item"
                                                                         role="menuitem"
-                                                                        data-toggle-target="new-subproject-panel"
+                                                                        data-open-modal="new-subproject-modal"
                                                                         data-menu-close
                                                                     {
                                                                         "New Subproject"
@@ -302,38 +307,12 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                                                 @if has_tree {
                                                     div class="tree-children" data-tree-panel=(node_key) {
                                                         div class="tree-children-inner" {
-                                                            @if is_active {
-                                                                div id="new-subproject-panel" class="inline-panel sidebar-subproject-panel" hidden {
-                                                                    form
-                                                                        class="form-stack"
-                                                                        hx-post=(format!("/api/projects/{}/subprojects", p.id))
-                                                                        hx-swap="none"
-                                                                    {
-                                                                        div class="form-error" data-form-error hidden {}
-                                                                        div class="form-field" {
-                                                                            label for="new-sub-path" { "Relative Path" }
-                                                                            input id="new-sub-path" name="relative_path" type="text" placeholder="billing-service" required;
-                                                                            small { "Supports nested paths like team/service." }
-                                                                        }
-                                                                        div class="form-field" {
-                                                                            label for="new-sub-name" { "Display Name (optional)" }
-                                                                            input id="new-sub-name" name="name" type="text" placeholder="Billing Service";
-                                                                        }
-                                                                        div class="form-actions" {
-                                                                            button type="submit" class="btn btn-primary btn-sm" { "Create" }
-                                                                            button type="button" class="btn btn-sm" data-close-target="new-subproject-panel" { "Cancel" }
-                                                                        }
-                                                                    }
-                                                                }
-                                                            }
-                                                            @if !p.subprojects.is_empty() || !p_docs.is_empty() {
-                                                                (sidebar_subproject_tree(
-                                                                    &p.id,
-                                                                    &p.subprojects,
-                                                                    p_docs,
-                                                                    if is_active { ctx.active_doc_id.as_deref() } else { None },
-                                                                ))
-                                                            }
+                                                            (sidebar_subproject_tree(
+                                                                &p.id,
+                                                                &p.subprojects,
+                                                                p_docs,
+                                                                if is_active { ctx.active_doc_id.as_deref() } else { None },
+                                                            ))
                                                         }
                                                     }
                                                 }
@@ -350,6 +329,58 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                                 (health_banner(&all_issues, error_count > 0))
                             }
                             (content)
+                        }
+                    }
+
+                    @if let Some(active) = active_summary {
+                        @if active.health != ProjectHealth::Error {
+                            div
+                                id="new-subproject-modal"
+                                class="modal-backdrop"
+                                data-modal
+                                role="dialog"
+                                aria-modal="true"
+                                aria-labelledby="new-subproject-modal-title"
+                                hidden
+                            {
+                                div class="modal-dialog" {
+                                    div class="modal-header" {
+                                        div class="modal-header-title" {
+                                            h2 id="new-subproject-modal-title" { "New Subproject" }
+                                            span class="modal-subtitle" { (active.name) }
+                                        }
+                                        button
+                                            type="button"
+                                            class="modal-close-btn"
+                                            data-close-modal
+                                            aria-label="Close"
+                                        {
+                                            "×"
+                                        }
+                                    }
+                                    form
+                                        hx-post=(format!("/api/projects/{}/subprojects", active.id))
+                                        hx-swap="none"
+                                    {
+                                        div class="modal-body" {
+                                            div class="form-error" data-form-error hidden {}
+                                            div class="form-field" {
+                                                label for="new-sub-path" { "Relative Path" }
+                                                input id="new-sub-path" name="relative_path" type="text" placeholder="billing-service" required;
+                                                small { "Supports nested paths like team/service." }
+                                            }
+                                            div class="form-field" {
+                                                label for="new-sub-name" { "Display Name (optional)" }
+                                                input id="new-sub-name" name="name" type="text" placeholder="Billing Service";
+                                            }
+                                        }
+                                        div class="modal-footer" {
+                                            button type="button" class="btn" data-close-modal { "Cancel" }
+                                            button type="submit" class="btn btn-primary" { "Create Subproject" }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

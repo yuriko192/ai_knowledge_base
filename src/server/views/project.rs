@@ -216,7 +216,7 @@ pub fn render_project_overview(
                             type="button"
                             class="dropdown-menu-item"
                             role="menuitem"
-                            data-toggle-target="new-subproject-panel"
+                            data-open-modal="new-subproject-modal"
                             data-menu-close
                         {
                             "New Subproject"

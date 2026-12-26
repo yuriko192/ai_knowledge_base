@@ -165,6 +165,64 @@ function initSidebarToggle(): void {
   });
 }
 
+function closeModal(modal: HTMLElement): void {
+  modal.setAttribute("hidden", "");
+  const errorBox = modal.querySelector<HTMLElement>("[data-form-error]");
+  if (errorBox) {
+    errorBox.textContent = "";
+    errorBox.setAttribute("hidden", "");
+  }
+}
+
+function initModalControls(): void {
+  document.addEventListener("click", (event: MouseEvent) => {
+    const target = event.target as HTMLElement | null;
+    if (!target) {
+      return;
+    }
+
+    const openTrigger = target.closest<HTMLElement>("[data-open-modal]");
+    if (openTrigger) {
+      const modalId = openTrigger.dataset.openModal;
+      if (modalId) {
+        const modal = document.getElementById(modalId);
+        if (modal) {
+          modal.removeAttribute("hidden");
+          const errorBox = modal.querySelector<HTMLElement>("[data-form-error]");
+          if (errorBox) {
+            errorBox.textContent = "";
+            errorBox.setAttribute("hidden", "");
+          }
+          const firstInput = modal.querySelector<HTMLElement>(
+            "input:not([type='hidden']), textarea, select"
+          );
+          firstInput?.focus();
+        }
+      }
+      return;
+    }
+
+    const closeTrigger = target.closest<HTMLElement>("[data-close-modal]");
+    if (closeTrigger) {
+      const modal = closeTrigger.closest<HTMLElement>("[data-modal]");
+      if (modal) {
+        closeModal(modal);
+      }
+      return;
+    }
+
+    if (target.matches("[data-modal]")) {
+      closeModal(target);
+    }
+  });
+
+  document.addEventListener("keydown", (event: KeyboardEvent) => {
+    if (event.key === "Escape") {
+      document.querySelectorAll<HTMLElement>("[data-modal]:not([hidden])").forEach(closeModal);
+    }
+  });
+}
+
 function initToggleControls(): void {
   document.addEventListener("click", (event: MouseEvent) => {
     const target = event.target as HTMLElement | null;
@@ -398,6 +456,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initSidebarToggle();
   initTreeToggles();
   initMenuControls();
+  initModalControls();
   initToggleControls();
   initClickableRows();
   initHtmxErrorFeedback();
