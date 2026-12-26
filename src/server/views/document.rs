@@ -83,7 +83,7 @@ pub fn render_document_view(
                     div class="form-error" data-form-error hidden {}
                 }
                 p class="page-subtitle" {
-                    code class="mono" { (doc.rel_path) }
+                    code class="mono" { (current_filename) }
                 }
                 @if !doc.tags.is_empty() {
                     div class="tag-list" style="margin-top: 8px;" {
@@ -255,12 +255,18 @@ pub fn render_document_edit(
     rendered: &RenderedMarkdown,
 ) -> Markup {
     let view_url = format!("/projects/{}/doc/{}", project.id, doc.id);
+    let display_path = doc
+        .subproject_id
+        .as_deref()
+        .and_then(|sp| doc.rel_path.strip_prefix(sp))
+        .and_then(|rest| rest.strip_prefix('/'))
+        .unwrap_or(&doc.rel_path);
     let content = html! {
         div class="page-header" {
             div {
                 h1 { "Edit: " (doc.title) }
                 p class="page-subtitle" {
-                    code class="mono" { (doc.rel_path) }
+                    code class="mono" { (display_path) }
                     span class="badge badge-neutral" { "Direct Live Edit" }
                 }
             }

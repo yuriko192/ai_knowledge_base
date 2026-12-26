@@ -92,7 +92,13 @@ fn render_documents_section(
                                         a href=(format!("/projects/{project_id}/doc/{}", doc.id)) {
                                             strong { (doc.title) }
                                         }
-                                        span class="doc-path mono" { (doc.rel_path) }
+                                        @let display_path = doc
+                                            .subproject_id
+                                            .as_deref()
+                                            .and_then(|sp| doc.rel_path.strip_prefix(sp))
+                                            .and_then(|rest| rest.strip_prefix('/'))
+                                            .unwrap_or(&doc.rel_path);
+                                        span class="doc-path mono" { (display_path) }
                                     }
                                 }
                                 td {
