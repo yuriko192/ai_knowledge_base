@@ -33,7 +33,7 @@ impl Breadcrumb {
     }
 }
 
-pub struct ShellContext {
+pub struct WebpageContext {
     pub page_title: String,
     pub page_styles: Vec<&'static str>,
     pub page_scripts: Vec<&'static str>,
@@ -46,7 +46,7 @@ pub struct ShellContext {
     pub confluence_profiles: Vec<String>,
 }
 
-fn render_sidebar(ctx: &ShellContext) -> Markup {
+fn render_sidebar(ctx: &WebpageContext) -> Markup {
     html! {
         aside id="workspace-sidebar" class="sidebar" {
             div class="sidebar-inner" {
@@ -204,7 +204,7 @@ fn render_sidebar(ctx: &ShellContext) -> Markup {
     }
 }
 
-pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
+pub fn render_webpage(ctx: &WebpageContext, content: Markup) -> Markup {
     let mut error_count = 0usize;
     let mut warning_count = 0usize;
     let mut all_issues = Vec::new();

@@ -15,7 +15,7 @@ use crate::{
             dashboard::render_dashboard,
             document::{render_document_edit, render_document_view, render_new_document},
             error::render_error_page,
-            layout::{Breadcrumb, ShellContext},
+            layout::{Breadcrumb, WebpageContext},
             project::{
                 render_project_error, render_project_overview, render_project_settings,
                 render_subproject_overview,
@@ -24,14 +24,14 @@ use crate::{
     },
 };
 
-async fn build_shell(
+async fn build_webpage(
     state: &AppState,
     active_project: Option<&str>,
     active_doc_id: Option<&str>,
     breadcrumbs: Vec<Breadcrumb>,
     page_title: &str,
-) -> ShellContext {
-    build_shell_with_assets(
+) -> WebpageContext {
+    build_webpage_with_assets(
         state,
         active_project,
         active_doc_id,
@@ -43,7 +43,7 @@ async fn build_shell(
     .await
 }
 
-async fn build_shell_with_assets(
+async fn build_webpage_with_assets(
     state: &AppState,
     active_project: Option<&str>,
     active_doc_id: Option<&str>,
@@ -51,7 +51,7 @@ async fn build_shell_with_assets(
     page_title: &str,
     page_styles: Vec<&'static str>,
     page_scripts: Vec<&'static str>,
-) -> ShellContext {
+) -> WebpageContext {
     let projects = state.engine.list_project_summaries().await;
     let mut project_docs = BTreeMap::new();
     for p in &projects {
@@ -69,7 +69,7 @@ async fn build_shell_with_assets(
         .map(|p| p.id.clone());
     let confluence_profiles = state.engine.confluence_profile_names().await;
 
-    ShellContext {
+    WebpageContext {
         page_title: page_title.to_string(),
         page_styles,
         page_scripts,
@@ -84,7 +84,7 @@ async fn build_shell_with_assets(
 }
 
 pub async fn dashboard(State(state): State<AppState>) -> Response {
-    let shell = build_shell_with_assets(
+    let webpage = build_webpage_with_assets(
         &state,
         None,
         None,
@@ -94,7 +94,7 @@ pub async fn dashboard(State(state): State<AppState>) -> Response {
         vec![],
     )
     .await;
-    render_dashboard(&shell).into_response()
+    render_dashboard(&webpage).into_response()
 }
 
 fn project_display_path(state: &AppState, slug: &str) -> String {
@@ -119,7 +119,7 @@ pub async fn project_overview(
     let slug = match state.engine.resolve_project_slug(&project_id).await {
         Ok(slug) => slug,
         Err(err) => {
-            let shell = build_shell(
+            let webpage = build_webpage(
                 &state,
                 None,
                 None,
@@ -127,13 +127,13 @@ pub async fn project_overview(
                 "Project Not Found",
             )
             .await;
-            return (err.status_code(), render_error_page(&shell, &err)).into_response();
+            return (err.status_code(), render_error_page(&webpage, &err)).into_response();
         }
     };
     let summary = match state.engine.get_project_summary(&slug).await {
         Ok(s) => s,
         Err(err) => {
-            let shell = build_shell(
+            let webpage = build_webpage(
                 &state,
                 None,
                 None,
@@ -141,12 +141,12 @@ pub async fn project_overview(
                 "Project Not Found",
             )
             .await;
-            return (err.status_code(), render_error_page(&shell, &err)).into_response();
+            return (err.status_code(), render_error_page(&webpage, &err)).into_response();
         }
     };
 
     let breadcrumbs = vec![Breadcrumb::current(&summary.name)];
-    let shell = build_shell_with_assets(
+    let webpage = build_webpage_with_assets(
         &state,
         Some(&slug),
         None,
@@ -158,7 +158,7 @@ pub async fn project_overview(
     .await;
 
     if summary.health == ProjectHealth::Error {
-        return render_project_error(&shell, &summary).into_response();
+        return render_project_error(&webpage, &summary).into_response();
     }
 
     let project_path = project_display_path(&state, &slug);
@@ -168,7 +168,7 @@ pub async fn project_overview(
         .list_documents(&slug, None, false)
         .await
         .unwrap_or_default();
-    render_project_overview(&shell, &summary, &docs, &project_path).into_response()
+    render_project_overview(&webpage, &summary, &docs, &project_path).into_response()
 }
 
 pub async fn subproject_overview(
@@ -179,7 +179,7 @@ pub async fn subproject_overview(
     let slug = match state.engine.resolve_project_slug(&project_id).await {
         Ok(slug) => slug,
         Err(err) => {
-            let shell = build_shell(
+            let webpage = build_webpage(
                 &state,
                 None,
                 None,
@@ -187,13 +187,13 @@ pub async fn subproject_overview(
                 "Project Not Found",
             )
             .await;
-            return (err.status_code(), render_error_page(&shell, &err)).into_response();
+            return (err.status_code(), render_error_page(&webpage, &err)).into_response();
         }
     };
     let summary = match state.engine.get_project_summary(&slug).await {
         Ok(s) => s,
         Err(err) => {
-            let shell = build_shell(
+            let webpage = build_webpage(
                 &state,
                 None,
                 None,
@@ -201,13 +201,13 @@ pub async fn subproject_overview(
                 "Project Not Found",
             )
             .await;
-            return (err.status_code(), render_error_page(&shell, &err)).into_response();
+            return (err.status_code(), render_error_page(&webpage, &err)).into_response();
         }
     };
     let project_id = &summary.id;
 
     if summary.health == ProjectHealth::Error {
-        let shell = build_shell(
+        let webpage = build_webpage(
             &state,
             Some(&slug),
             None,
@@ -215,12 +215,12 @@ pub async fn subproject_overview(
             &summary.name,
         )
         .await;
-        return render_project_error(&shell, &summary).into_response();
+        return render_project_error(&webpage, &summary).into_response();
     }
 
     let Some(subproject) = summary.subprojects.iter().find(|s| s.id == subproject_path) else {
         let err = crate::error::EngineError::SubprojectNotFound(subproject_path);
-        let shell = build_shell(
+        let webpage = build_webpage(
             &state,
             Some(&slug),
             None,
@@ -231,7 +231,7 @@ pub async fn subproject_overview(
             "Subproject Not Found",
         )
         .await;
-        return (err.status_code(), render_error_page(&shell, &err)).into_response();
+        return (err.status_code(), render_error_page(&webpage, &err)).into_response();
     };
     let subproject_name = &subproject.name;
     let project_name = &summary.name;
@@ -253,7 +253,7 @@ pub async fn subproject_overview(
         }
     }
 
-    let mut shell = build_shell_with_assets(
+    let mut webpage = build_webpage_with_assets(
         &state,
         Some(&slug),
         None,
@@ -263,7 +263,7 @@ pub async fn subproject_overview(
         vec![],
     )
     .await;
-    shell.active_subproject_id = Some(subproject.id.clone());
+    webpage.active_subproject_id = Some(subproject.id.clone());
 
     let project_path = project_display_path(&state, &slug);
     let sub_path = &subproject.relative_path;
@@ -274,7 +274,7 @@ pub async fn subproject_overview(
         .await
         .unwrap_or_default();
 
-    render_subproject_overview(&shell, &summary, subproject, &docs, &display_path).into_response()
+    render_subproject_overview(&webpage, &summary, subproject, &docs, &display_path).into_response()
 }
 
 pub async fn project_settings(
@@ -284,7 +284,7 @@ pub async fn project_settings(
     let slug = match state.engine.resolve_project_slug(&project_id).await {
         Ok(slug) => slug,
         Err(err) => {
-            let shell = build_shell(
+            let webpage = build_webpage(
                 &state,
                 None,
                 None,
@@ -292,13 +292,13 @@ pub async fn project_settings(
                 "Error",
             )
             .await;
-            return (err.status_code(), render_error_page(&shell, &err)).into_response();
+            return (err.status_code(), render_error_page(&webpage, &err)).into_response();
         }
     };
     let summary = match state.engine.get_project_summary(&slug).await {
         Ok(s) => s,
         Err(err) => {
-            let shell = build_shell(
+            let webpage = build_webpage(
                 &state,
                 None,
                 None,
@@ -306,7 +306,7 @@ pub async fn project_settings(
                 "Error",
             )
             .await;
-            return (err.status_code(), render_error_page(&shell, &err)).into_response();
+            return (err.status_code(), render_error_page(&webpage, &err)).into_response();
         }
     };
     let project_id = &summary.id;
@@ -316,7 +316,7 @@ pub async fn project_settings(
         Breadcrumb::link(&summary.name, format!("/projects/{project_id}")),
         Breadcrumb::current("Settings"),
     ];
-    let shell = build_shell_with_assets(
+    let webpage = build_webpage_with_assets(
         &state,
         Some(&slug),
         None,
@@ -328,17 +328,17 @@ pub async fn project_settings(
     .await;
 
     if summary.health == ProjectHealth::Error {
-        return render_project_error(&shell, &summary).into_response();
+        return render_project_error(&webpage, &summary).into_response();
     }
 
     let config = match state.engine.get_project_config(&slug).await {
         Ok(c) => c,
-        Err(err) => return (err.status_code(), render_error_page(&shell, &err)).into_response(),
+        Err(err) => return (err.status_code(), render_error_page(&webpage, &err)).into_response(),
     };
 
     let project_path = project_display_path(&state, &slug);
     let config_path = format!("{project_path}/config.yaml");
-    render_project_settings(&shell, &summary, &config, &config_path).into_response()
+    render_project_settings(&webpage, &summary, &config, &config_path).into_response()
 }
 
 #[derive(Deserialize)]
@@ -354,7 +354,7 @@ pub async fn new_document_page(
     let slug = match state.engine.resolve_project_slug(&project_id).await {
         Ok(slug) => slug,
         Err(err) => {
-            let shell = build_shell(
+            let webpage = build_webpage(
                 &state,
                 None,
                 None,
@@ -362,13 +362,13 @@ pub async fn new_document_page(
                 "Error",
             )
             .await;
-            return (err.status_code(), render_error_page(&shell, &err)).into_response();
+            return (err.status_code(), render_error_page(&webpage, &err)).into_response();
         }
     };
     let summary = match state.engine.get_project_summary(&slug).await {
         Ok(s) => s,
         Err(err) => {
-            let shell = build_shell(
+            let webpage = build_webpage(
                 &state,
                 None,
                 None,
@@ -376,7 +376,7 @@ pub async fn new_document_page(
                 "Error",
             )
             .await;
-            return (err.status_code(), render_error_page(&shell, &err)).into_response();
+            return (err.status_code(), render_error_page(&webpage, &err)).into_response();
         }
     };
     let project_id = &summary.id;
@@ -386,7 +386,7 @@ pub async fn new_document_page(
         Breadcrumb::link(&summary.name, format!("/projects/{project_id}")),
         Breadcrumb::current("New Document"),
     ];
-    let shell = build_shell_with_assets(
+    let webpage = build_webpage_with_assets(
         &state,
         Some(&slug),
         None,
@@ -398,10 +398,10 @@ pub async fn new_document_page(
     .await;
 
     if summary.health == ProjectHealth::Error {
-        return render_project_error(&shell, &summary).into_response();
+        return render_project_error(&webpage, &summary).into_response();
     }
 
-    render_new_document(&shell, &summary, query.subproject.as_deref()).into_response()
+    render_new_document(&webpage, &summary, query.subproject.as_deref()).into_response()
 }
 
 pub async fn document_view(
@@ -411,7 +411,7 @@ pub async fn document_view(
     let slug = match state.engine.resolve_project_slug(&project_id).await {
         Ok(slug) => slug,
         Err(err) => {
-            let shell = build_shell(
+            let webpage = build_webpage(
                 &state,
                 None,
                 None,
@@ -419,13 +419,13 @@ pub async fn document_view(
                 "Error",
             )
             .await;
-            return (err.status_code(), render_error_page(&shell, &err)).into_response();
+            return (err.status_code(), render_error_page(&webpage, &err)).into_response();
         }
     };
     let summary = match state.engine.get_project_summary(&slug).await {
         Ok(s) => s,
         Err(err) => {
-            let shell = build_shell(
+            let webpage = build_webpage(
                 &state,
                 None,
                 None,
@@ -433,14 +433,14 @@ pub async fn document_view(
                 "Error",
             )
             .await;
-            return (err.status_code(), render_error_page(&shell, &err)).into_response();
+            return (err.status_code(), render_error_page(&webpage, &err)).into_response();
         }
     };
     let project_id = &summary.id;
     let project_name = &summary.name;
 
     if summary.health == ProjectHealth::Error {
-        let shell = build_shell(
+        let webpage = build_webpage(
             &state,
             Some(&slug),
             None,
@@ -448,13 +448,13 @@ pub async fn document_view(
             &summary.name,
         )
         .await;
-        return render_project_error(&shell, &summary).into_response();
+        return render_project_error(&webpage, &summary).into_response();
     }
 
     let doc = match state.engine.read_document(&slug, &id).await {
         Ok(d) => d,
         Err(err) => {
-            let shell = build_shell(
+            let webpage = build_webpage(
                 &state,
                 Some(&slug),
                 None,
@@ -465,7 +465,7 @@ pub async fn document_view(
                 "Document Not Found",
             )
             .await;
-            return (err.status_code(), render_error_page(&shell, &err)).into_response();
+            return (err.status_code(), render_error_page(&webpage, &err)).into_response();
         }
     };
     let doc_title = &doc.title;
@@ -487,7 +487,7 @@ pub async fn document_view(
     let file_name = doc.rel_path.rsplit('/').next().unwrap_or(&doc.rel_path);
     breadcrumbs.push(Breadcrumb::current(file_name));
 
-    let shell = build_shell_with_assets(
+    let webpage = build_webpage_with_assets(
         &state,
         Some(&slug),
         Some(&doc.id),
@@ -499,7 +499,7 @@ pub async fn document_view(
     .await;
 
     let rendered = render_document_html(&state.engine, &summary, &doc.rel_path, &doc.content).await;
-    render_document_view(&shell, &summary, &doc, &rendered).into_response()
+    render_document_view(&webpage, &summary, &doc, &rendered).into_response()
 }
 
 pub async fn document_edit(
@@ -509,7 +509,7 @@ pub async fn document_edit(
     let slug = match state.engine.resolve_project_slug(&project_id).await {
         Ok(slug) => slug,
         Err(err) => {
-            let shell = build_shell(
+            let webpage = build_webpage(
                 &state,
                 None,
                 None,
@@ -517,13 +517,13 @@ pub async fn document_edit(
                 "Error",
             )
             .await;
-            return (err.status_code(), render_error_page(&shell, &err)).into_response();
+            return (err.status_code(), render_error_page(&webpage, &err)).into_response();
         }
     };
     let summary = match state.engine.get_project_summary(&slug).await {
         Ok(s) => s,
         Err(err) => {
-            let shell = build_shell(
+            let webpage = build_webpage(
                 &state,
                 None,
                 None,
@@ -531,14 +531,14 @@ pub async fn document_edit(
                 "Error",
             )
             .await;
-            return (err.status_code(), render_error_page(&shell, &err)).into_response();
+            return (err.status_code(), render_error_page(&webpage, &err)).into_response();
         }
     };
     let project_id = &summary.id;
     let project_name = &summary.name;
 
     if summary.health == ProjectHealth::Error {
-        let shell = build_shell(
+        let webpage = build_webpage(
             &state,
             Some(&slug),
             None,
@@ -546,13 +546,13 @@ pub async fn document_edit(
             &summary.name,
         )
         .await;
-        return render_project_error(&shell, &summary).into_response();
+        return render_project_error(&webpage, &summary).into_response();
     }
 
     let doc = match state.engine.read_document(&slug, &id).await {
         Ok(d) => d,
         Err(err) => {
-            let shell = build_shell(
+            let webpage = build_webpage(
                 &state,
                 Some(&slug),
                 None,
@@ -563,7 +563,7 @@ pub async fn document_edit(
                 "Document Not Found",
             )
             .await;
-            return (err.status_code(), render_error_page(&shell, &err)).into_response();
+            return (err.status_code(), render_error_page(&webpage, &err)).into_response();
         }
     };
     let doc_id = &doc.id;
@@ -576,7 +576,7 @@ pub async fn document_edit(
         Breadcrumb::current("Edit"),
     ];
 
-    let shell = build_shell_with_assets(
+    let webpage = build_webpage_with_assets(
         &state,
         Some(&slug),
         Some(&doc.id),
@@ -588,5 +588,5 @@ pub async fn document_edit(
     .await;
 
     let rendered = render_document_html(&state.engine, &summary, &doc.rel_path, &doc.content).await;
-    render_document_edit(&shell, &summary, &doc, &rendered).into_response()
+    render_document_edit(&webpage, &summary, &doc, &rendered).into_response()
 }

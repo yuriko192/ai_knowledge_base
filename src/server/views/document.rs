@@ -7,12 +7,12 @@ use crate::{
     server::views::{
         components::{editor_mode_toolbar, render_preview_fragment},
         icons,
-        layout::{ShellContext, render_shell},
+        layout::{WebpageContext, render_webpage},
     },
 };
 
 pub fn render_document_view(
-    shell: &ShellContext,
+    webpage: &WebpageContext,
     project: &DiscoveredProjectSummary,
     doc: &DocumentWithContent,
     rendered: &RenderedMarkdown,
@@ -37,7 +37,7 @@ pub fn render_document_view(
     };
     let current_filename = doc.rel_path.rsplit('/').next().unwrap_or(&doc.rel_path);
     let current_subproject = doc.subproject_id.as_deref().unwrap_or("");
-    let target_projects: Vec<&DiscoveredProjectSummary> = shell
+    let target_projects: Vec<&DiscoveredProjectSummary> = webpage
         .projects
         .iter()
         .filter(|p| p.health != ProjectHealth::Error)
@@ -236,11 +236,11 @@ pub fn render_document_view(
         }
     };
 
-    render_shell(shell, content)
+    render_webpage(webpage, content)
 }
 
 pub fn render_document_edit(
-    shell: &ShellContext,
+    webpage: &WebpageContext,
     project: &DiscoveredProjectSummary,
     doc: &DocumentWithContent,
     rendered: &RenderedMarkdown,
@@ -302,11 +302,11 @@ pub fn render_document_edit(
         }
     };
 
-    render_shell(shell, content)
+    render_webpage(webpage, content)
 }
 
 pub fn render_new_document(
-    shell: &ShellContext,
+    webpage: &WebpageContext,
     project: &DiscoveredProjectSummary,
     preselected_subproject: Option<&str>,
 ) -> Markup {
@@ -388,5 +388,5 @@ pub fn render_new_document(
         }
     };
 
-    render_shell(shell, content)
+    render_webpage(webpage, content)
 }

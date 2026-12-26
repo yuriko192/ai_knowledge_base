@@ -2,10 +2,10 @@ use maud::{Markup, html};
 
 use crate::{
     discovery::ProjectHealth,
-    server::views::layout::{ShellContext, render_shell},
+    server::views::layout::{WebpageContext, render_webpage},
 };
 
-pub fn render_dashboard(shell: &ShellContext) -> Markup {
+pub fn render_dashboard(webpage: &WebpageContext) -> Markup {
     let content = html! {
         div class="page-header" {
             div {
@@ -17,7 +17,7 @@ pub fn render_dashboard(shell: &ShellContext) -> Markup {
             }
         }
 
-        @if shell.projects.is_empty() {
+        @if webpage.projects.is_empty() {
             div class="card empty-state dashboard-empty-state" {
                 h2 { "No projects discovered yet" }
                 p { "Create your first project to initialize its config.yaml and SQLite index database." }
@@ -25,7 +25,7 @@ pub fn render_dashboard(shell: &ShellContext) -> Markup {
             }
         } @else {
             div class="card-grid" {
-                @for p in &shell.projects {
+                @for p in &webpage.projects {
                     @let project_id = &p.id;
                     a href=(format!("/projects/{project_id}")) class="card project-card" {
                         div class="project-card-header" {
@@ -56,5 +56,5 @@ pub fn render_dashboard(shell: &ShellContext) -> Markup {
         }
     };
 
-    render_shell(shell, content)
+    render_webpage(webpage, content)
 }

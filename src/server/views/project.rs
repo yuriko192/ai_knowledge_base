@@ -8,11 +8,14 @@ use crate::{
     server::views::{
         components::inline_rename_name_heading,
         icons,
-        layout::{ShellContext, render_shell},
+        layout::{WebpageContext, render_webpage},
     },
 };
 
-pub fn render_project_error(shell: &ShellContext, summary: &DiscoveredProjectSummary) -> Markup {
+pub fn render_project_error(
+    webpage: &WebpageContext,
+    summary: &DiscoveredProjectSummary,
+) -> Markup {
     let content = html! {
         div class="page-header" {
             div {
@@ -57,7 +60,7 @@ pub fn render_project_error(shell: &ShellContext, summary: &DiscoveredProjectSum
         }
     };
 
-    render_shell(shell, content)
+    render_webpage(webpage, content)
 }
 
 fn entry_icon(entry: ProjectEntry<'_>) -> Markup {
@@ -166,7 +169,7 @@ fn render_contents_section(
 }
 
 pub fn render_project_overview(
-    shell: &ShellContext,
+    webpage: &WebpageContext,
     summary: &DiscoveredProjectSummary,
     docs: &[DocumentRecord],
     project_path: &str,
@@ -231,11 +234,11 @@ pub fn render_project_overview(
         (render_contents_section(summary, None, docs, &new_doc_href))
     };
 
-    render_shell(shell, content)
+    render_webpage(webpage, content)
 }
 
 pub fn render_subproject_overview(
-    shell: &ShellContext,
+    webpage: &WebpageContext,
     summary: &DiscoveredProjectSummary,
     subproject: &SubprojectInfo,
     docs: &[DocumentRecord],
@@ -266,11 +269,11 @@ pub fn render_subproject_overview(
         (render_contents_section(summary, Some(&subproject.id), docs, &new_doc_href))
     };
 
-    render_shell(shell, content)
+    render_webpage(webpage, content)
 }
 
 pub fn render_project_settings(
-    shell: &ShellContext,
+    webpage: &WebpageContext,
     summary: &DiscoveredProjectSummary,
     config: &ProjectConfig,
     config_path: &str,
@@ -322,7 +325,7 @@ pub fn render_project_settings(
                     label for="cfg-profile" { "Default Confluence Profile" }
                     select id="cfg-profile" name="default_confluence_profile" {
                         option value="" selected[config.default_confluence_profile.is_none()] { "None" }
-                        @for prof in &shell.confluence_profiles {
+                        @for prof in &webpage.confluence_profiles {
                             option
                                 value=(prof)
                                 selected[config.default_confluence_profile.as_deref() == Some(prof.as_str())]
@@ -331,7 +334,7 @@ pub fn render_project_settings(
                             }
                         }
                         @if let Some(current) = &config.default_confluence_profile {
-                            @if !shell.confluence_profiles.contains(current) {
+                            @if !webpage.confluence_profiles.contains(current) {
                                 option value=(current) selected { (current) " (unknown)" }
                             }
                         }
@@ -372,5 +375,5 @@ pub fn render_project_settings(
         }
     };
 
-    render_shell(shell, content)
+    render_webpage(webpage, content)
 }
