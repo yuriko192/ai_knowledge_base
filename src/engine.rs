@@ -9,8 +9,8 @@ use tokio::sync::{Mutex, RwLock};
 
 use crate::{
     config::{
-        ProjectConfig, RootConfig, SubprojectConfig, load_or_create_root_config,
-        load_root_config, save_project_config,
+        ProjectConfig, RootConfig, SubprojectConfig, load_or_create_root_config, load_root_config,
+        save_project_config,
     },
     db::{ensure_project_id, open_global_db, utc_now_rfc3339},
     discovery::{
@@ -18,10 +18,9 @@ use crate::{
         SubprojectInfo, discover_all, discover_project, list_subprojects_from_db,
     },
     document::{
-        DocumentRecord, DocumentWithContent, DocumentWriteResult,
-        create_document as doc_create, delete_document as doc_delete,
-        list_documents as doc_list, move_document as doc_move, read_document as doc_read,
-        resolve_document_row, update_document as doc_update,
+        DocumentRecord, DocumentWithContent, DocumentWriteResult, create_document as doc_create,
+        delete_document as doc_delete, list_documents as doc_list, move_document as doc_move,
+        read_document as doc_read, resolve_document_row, update_document as doc_update,
     },
     error::{EngineError, Result},
     ordering::{
@@ -150,13 +149,23 @@ impl KnowledgeEngine {
     }
 
     pub async fn list_project_summaries(&self) -> Vec<DiscoveredProjectSummary> {
-        let snapshot: Vec<(String, String, String, ProjectHealth, Vec<HealthIssue>, Option<Arc<ProjectHandle>>)> = {
+        let snapshot: Vec<(
+            String,
+            String,
+            String,
+            ProjectHealth,
+            Vec<HealthIssue>,
+            Option<Arc<ProjectHandle>>,
+        )> = {
             let guard = self.projects.read().await;
             let slug_to_id = self.slug_to_id.read().await;
             guard
                 .values()
                 .map(|p| {
-                    let id = slug_to_id.get(&p.slug).cloned().unwrap_or_else(|| p.slug.clone());
+                    let id = slug_to_id
+                        .get(&p.slug)
+                        .cloned()
+                        .unwrap_or_else(|| p.slug.clone());
                     (
                         id,
                         p.slug.clone(),
@@ -204,8 +213,17 @@ impl KnowledgeEngine {
             let p = guard
                 .get(slug)
                 .ok_or_else(|| EngineError::ProjectNotFound(slug.to_string()))?;
-            let id = slug_to_id.get(slug).cloned().unwrap_or_else(|| slug.to_string());
-            (id, p.name.clone(), p.health, p.issues.clone(), p.handle.clone())
+            let id = slug_to_id
+                .get(slug)
+                .cloned()
+                .unwrap_or_else(|| slug.to_string());
+            (
+                id,
+                p.name.clone(),
+                p.health,
+                p.issues.clone(),
+                p.handle.clone(),
+            )
         };
 
         let (document_count, subprojects, order) = match handle {
@@ -312,10 +330,7 @@ impl KnowledgeEngine {
                 .write()
                 .await
                 .insert(slug.to_string(), id.clone());
-            self.id_to_slug
-                .write()
-                .await
-                .insert(id, slug.to_string());
+            self.id_to_slug.write().await.insert(id, slug.to_string());
         }
         self.get_project_summary(slug).await
     }
@@ -657,12 +672,11 @@ impl KnowledgeEngine {
 
 /// The document change is already on disk, so a failure here is logged instead of returned.
 fn sync_order_after_move(project_root: &Path, old: &str, new: Option<&str>) {
-    let result = read_index_file(project_root).and_then(|text| {
-        match with_document_moved(&text, old, new) {
+    let result =
+        read_index_file(project_root).and_then(|text| match with_document_moved(&text, old, new) {
             Some(updated) => write_index_file(project_root, &updated),
             None => Ok(()),
-        }
-    });
+        });
     if let Err(err) = result {
         tracing::warn!(error = %err, path = old, "failed to update index file");
     }
@@ -710,7 +724,10 @@ mod tests {
         }
 
         let submitted = ["b.md", "gone.md", "billing"].map(String::from);
-        let saved = engine.reorder_entries("proj", None, &submitted).await.unwrap();
+        let saved = engine
+            .reorder_entries("proj", None, &submitted)
+            .await
+            .unwrap();
         assert_eq!(saved, ["b.md", "billing", "a.md"]);
 
         engine.refresh_all().await.unwrap();
@@ -727,6 +744,11 @@ mod tests {
             engine.reorder_entries("proj", Some("nope"), &[]).await,
             Err(EngineError::SubprojectNotFound(_))
         ));
-        assert!(engine.create_document("proj", "_index.md", "x").await.is_err());
+        assert!(
+            engine
+                .create_document("proj", "_index.md", "x")
+                .await
+                .is_err()
+        );
     }
 }
