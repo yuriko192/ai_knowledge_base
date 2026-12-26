@@ -4,7 +4,7 @@
 
 A local-first knowledge and document management application built in **Rust** for both **humans** and **AI agents** to store, search, review, and update project documentation.
 
-- **Single local-network server instance**: Runs as one Rust binary on a single HTTP address (e.g., `http://<LAN>:8787`) serving both:
+- **Single local-network server instance**: Runs as one Rust binary on a single HTTP address (e.g., `http://<LAN>:6900`) serving both:
   - **Web UI (`/`, `/api/*`)** for human browsing, editing, reviewing history, and managing Confluence sync from any device on the local network.
   - **MCP Server (`/mcp`, Streamable HTTP)** so multiple AI agents/clients can connect concurrently to the same running server.
 - **Human-friendly & VCS-friendly files**: Documents live as multiple Confluence-Flavored Markdown (`.md`) files on disk, backed by a per-project SQLite database for indexing, search, metadata, sync state, and version history.
@@ -63,7 +63,7 @@ On startup and on filesystem changes, the server scans immediate subdirectories 
 ```yaml
 server:
   host: 0.0.0.0               # Accessible on local network (LAN); serves both Web UI and /mcp
-  port: 8787
+  port: 6900
   mcp_path: /mcp
 
 auth:
@@ -321,11 +321,11 @@ On document create/update (or initial project scan):
 ### 7.1 Single Local-Network Rust Server
 ```text
 ┌──────────────────────────────────────────────────────────┐
-│        ai_knowledge (Single HTTP Server :8787)           │
+│        ai_knowledge (Single HTTP Server :6900)           │
 │                                                          │
 │  ┌─────────────────────┐      ┌───────────────────────┐  │
 │  │  Web UI + REST API  │      │  MCP Server (HTTP)    │  │
-│  │  http://<LAN>:8787/ │      │  http://<LAN>:8787/   │  │
+│  │  http://<LAN>:6900/ │      │  http://<LAN>:6900/   │  │
 │  │  (Cookie + Ed25519) │      │  mcp                  │  │
 │  └──────────┬──────────┘      └───────────┬───────────┘  │
 │             └──────────────┬──────────────┘              │
@@ -777,7 +777,7 @@ Implementation is broken into **10 incremental phases**, designed so **Phase 1 s
 
 ### Phase 7: MCP Server (Streamable HTTP)
 **What it does:**
-- **Streamable HTTP `/mcp` server (`rmcp`)**: Hosted on the same Axum LAN server (`http://<LAN>:8787/mcp`) for concurrent multi-agent connections, with strict route isolation (never exposing login, vault unlock, `/api/auth/session-key`, merge-token minting, or Confluence publish endpoints).
+- **Streamable HTTP `/mcp` server (`rmcp`)**: Hosted on the same Axum LAN server (`http://<LAN>:6900/mcp`) for concurrent multi-agent connections, with strict route isolation (never exposing login, vault unlock, `/api/auth/session-key`, merge-token minting, or Confluence publish endpoints).
 - **Project, discovery & read tools**: `list_projects`, `create_project`, `create_subproject`, `list_documents`, and `read_document(target: "live" | "draft")` returning unified `hash` (`blob_hash` or `draft_hash`) and `commit_hash` *(Confluence drift metadata & tools are added in Phase 8; `search_knowledge` is added in Phase 9)*.
 - **Write & maintenance tools**: `create_document` and `update_document` supporting `target: "live" | "draft"` with mandatory `expected_hash` (`409 Conflict` on stale/concurrent writes), `batch_update_documents`, `move_document`, and `delete_document` — all recording `author_name` and `change_summary`.
 - **Attachment & history tools**: `list_attachments`, `read_attachment` (returning MCP image content for vision-capable agents), `add_attachment`, `get_document_history`, and `get_project_history`.

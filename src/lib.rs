@@ -1,0 +1,21 @@
+pub mod config;
+pub mod db;
+pub mod discovery;
+pub mod document;
+pub mod engine;
+pub mod error;
+pub mod markdown;
+pub mod path;
+pub mod server;
+
+pub use config::{ProjectConfig, RootConfig, SubprojectConfig};
+pub use discovery::{
+    DiscoveredProjectSummary, HealthIssue, HealthIssueCode, IssueSeverity, ProjectHealth,
+    SubprojectInfo,
+};
+pub use document::{DocumentRecord, DocumentWithContent, DocumentWriteResult};
+pub use engine::KnowledgeEngine;
+pub use error::{EngineError, Result};
+pub use markdown::{RenderWarning, RenderWarningCode, RenderedMarkdown, render_html};
+pub use path::RelPath;
+pub use server::{AppState, build_router, run_server};

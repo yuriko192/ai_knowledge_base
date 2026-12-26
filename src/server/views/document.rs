@@ -1,0 +1,218 @@
+use maud::{Markup, html};
+
+use crate::{
+    discovery::DiscoveredProjectSummary,
+    document::DocumentWithContent,
+    markdown::RenderedMarkdown,
+    server::views::{
+        components::{editor_mode_toolbar, render_preview_fragment},
+        layout::{ShellContext, render_shell},
+    },
+};
+
+pub fn render_document_view(
+    shell: &ShellContext,
+    project: &DiscoveredProjectSummary,
+    doc: &DocumentWithContent,
+    rendered: &RenderedMarkdown,
+) -> Markup {
+    let content = html! {
+        div class="page-header" {
+            div {
+                h1 { (doc.title) }
+                p class="page-subtitle" {
+                    code class="mono" { (doc.rel_path) }
+                    span { "Updated " (doc.updated_at) }
+                }
+                @if !doc.tags.is_empty() {
+                    div class="tag-list" style="margin-top: 8px;" {
+                        @for tag in &doc.tags {
+                            span class="badge badge-neutral" { (tag) }
+                        }
+                    }
+                }
+            }
+            div class="page-actions" {
+                a href=(format!("/projects/{}/doc/{}/edit", project.slug, doc.id)) class="btn btn-primary" { "Edit" }
+                button type="button" class="btn" data-toggle-target="move-doc-panel" { "Move / Rename" }
+                button
+                    type="button"
+                    class="btn btn-danger"
+                    hx-delete=(format!("/api/projects/{}/documents/{}", project.slug, doc.id))
+                    hx-confirm=(format!("Delete '{}' from disk and index?", doc.rel_path))
+                    hx-swap="none"
+                {
+                    "Delete"
+                }
+            }
+        }
+
+        div id="move-doc-panel" class="inline-panel" hidden {
+            form
+                class="form-stack"
+                hx-post=(format!("/api/projects/{}/documents/{}/move", project.slug, doc.id))
+                hx-swap="none"
+            {
+                div class="form-error" data-form-error hidden {}
+                div class="form-field" {
+                    label for="move-rel-path" { "New Relative Path (.md)" }
+                    input id="move-rel-path" name="new_rel_path" type="text" value=(doc.rel_path) required;
+                    small { "Preserves document ID across renames and moves." }
+                }
+                div class="form-actions" {
+                    button type="submit" class="btn btn-primary btn-sm" { "Move / Rename" }
+                    button type="button" class="btn btn-sm" data-close-target="move-doc-panel" { "Cancel" }
+                }
+            }
+        }
+
+        article class="doc-surface" {
+            (render_preview_fragment(rendered))
+        }
+    };
+
+    render_shell(shell, content)
+}
+
+pub fn render_document_edit(
+    shell: &ShellContext,
+    project: &DiscoveredProjectSummary,
+    doc: &DocumentWithContent,
+    rendered: &RenderedMarkdown,
+) -> Markup {
+    let view_url = format!("/projects/{}/doc/{}", project.slug, doc.id);
+    let content = html! {
+        div class="page-header" {
+            div {
+                h1 { "Edit: " (doc.title) }
+                p class="page-subtitle" {
+                    code class="mono" { (doc.rel_path) }
+                    span class="badge badge-neutral" { "Direct Live Edit" }
+                }
+            }
+        }
+
+        form
+            class="editor-workspace form-stack"
+            data-editor-workspace
+            data-editor-mode="split"
+            data-editor-form
+            hx-put=(format!("/api/projects/{}/documents/{}", project.slug, doc.id))
+            hx-swap="none"
+        {
+            div class="form-error" data-form-error hidden {}
+            (editor_mode_toolbar("Save", &view_url))
+
+            div class="editor-panes" {
+                div class="editor-input-pane" {
+                    div class="pane-label" { "Markdown" }
+                    textarea
+                        class="editor-textarea"
+                        name="content"
+                        data-editor-input
+                        hx-post="/api/preview"
+                        hx-trigger="input changed delay:300ms, refresh-preview"
+                        hx-target="#preview-pane"
+                        hx-swap="innerHTML"
+                        spellcheck="false"
+                    {
+                        (doc.content)
+                    }
+                }
+                div class="editor-preview-pane" {
+                    div class="pane-label" { "Preview" }
+                    div id="preview-pane" class="editor-preview-content" {
+                        (render_preview_fragment(rendered))
+                    }
+                }
+            }
+        }
+    };
+
+    render_shell(shell, content)
+}
+
+pub fn render_new_document(
+    shell: &ShellContext,
+    project: &DiscoveredProjectSummary,
+    preselected_subproject: Option<&str>,
+) -> Markup {
+    let cancel_url = format!("/projects/{}", project.slug);
+    let content = html! {
+        div class="page-header" {
+            div {
+                h1 { "New Document" }
+                p class="page-subtitle" { "Creates a live .md file directly in " code class="mono" { (project.slug) } "." }
+            }
+        }
+
+        form
+            class="editor-workspace form-stack"
+            data-editor-workspace
+            data-editor-mode="split"
+            data-editor-form
+            data-doc-create-form
+            hx-post=(format!("/api/projects/{}/documents", project.slug))
+            hx-swap="none"
+        {
+            div class="form-error" data-form-error hidden {}
+            input type="hidden" name="rel_path" value="";
+
+            div class="card form-row" {
+                div class="form-field" {
+                    label for="new-doc-subproject" { "Location" }
+                    select id="new-doc-subproject" name="subproject_id" {
+                        option value="" selected[preselected_subproject.is_none()] { (project.slug) " (root)" }
+                        @for sub in &project.subprojects {
+                            option
+                                value=(sub.id)
+                                selected[preselected_subproject == Some(sub.id.as_str())]
+                            {
+                                (sub.relative_path)
+                            }
+                        }
+                    }
+                }
+                div class="form-field" {
+                    label for="new-doc-filename" { "Filename" }
+                    input
+                        id="new-doc-filename"
+                        name="filename"
+                        type="text"
+                        placeholder="architecture.md"
+                        required;
+                    small { "The .md extension is appended automatically if omitted." }
+                }
+            }
+
+            (editor_mode_toolbar("Create Document", &cancel_url))
+
+            div class="editor-panes" {
+                div class="editor-input-pane" {
+                    div class="pane-label" { "Markdown" }
+                    textarea
+                        class="editor-textarea"
+                        name="content"
+                        data-editor-input
+                        hx-post="/api/preview"
+                        hx-trigger="input changed delay:300ms, refresh-preview"
+                        hx-target="#preview-pane"
+                        hx-swap="innerHTML"
+                        placeholder="# Document Title"
+                        spellcheck="false"
+                    {}
+                }
+                div class="editor-preview-pane" {
+                    div class="pane-label" { "Preview" }
+                    div id="preview-pane" class="editor-preview-content" {
+                        div class="gfm-body" {
+                            p style="color: var(--text-muted);" { "Live preview will appear here." }
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    render_shell(shell, content)
+}

@@ -1,0 +1,413 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use rusqlite::{Connection, TransactionBehavior, params};
+use tokio::sync::Mutex;
+
+use crate::{
+    config::{ProjectConfig, RootConfig, load_project_config},
+    db::{open_project_db, utc_now_rfc3339},
+    discovery::{
+        health::{
+            HealthIssue, HealthIssueCode, IssueSeverity, ProjectHealth, SubprojectInfo,
+        },
+        reconcile::reconcile_documents,
+    },
+    error::{EngineError, Result},
+    path::{PROJECT_CONFIG_FILE, PROJECT_DB_FILE, RESERVED_ASSETS_DIR, RelPath, fs_rel_to_string},
+};
+
+pub struct ProjectHandle {
+    pub slug: String,
+    pub root_dir: PathBuf,
+    pub config: ProjectConfig,
+    pub conn: Mutex<Connection>,
+    pub write_lock: Mutex<()>,
+}
+
+pub struct DiscoveredProject {
+    pub slug: String,
+    pub name: String,
+    pub root_dir: PathBuf,
+    pub health: ProjectHealth,
+    pub issues: Vec<HealthIssue>,
+    pub handle: Option<Arc<ProjectHandle>>,
+}
+
+impl DiscoveredProject {
+    pub fn has_errors(&self) -> bool {
+        self.health == ProjectHealth::Error
+    }
+}
+
+/// Recursively walks a project directory to discover all non-hidden, non-`_assets` subprojects.
+pub fn walk_subprojects(project_root: &Path) -> Result<Vec<RelPath>> {
+    let mut out = Vec::new();
+    walk_subprojects_inner(project_root, project_root, true, &mut out);
+    out.sort();
+    Ok(out)
+}
+
+fn walk_subprojects_inner(
+    project_root: &Path,
+    dir: &Path,
+    is_root: bool,
+    out: &mut Vec<RelPath>,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+
+    for entry in entries.flatten() {
+        let name_os = entry.file_name();
+        let Some(name) = name_os.to_str() else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        if is_root && name == RESERVED_ASSETS_DIR {
+            continue;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() || !file_type.is_dir() {
+            continue;
+        }
+
+        let path = entry.path();
+        if let Some(rel_str) = fs_rel_to_string(project_root, &path)
+            && let Ok(rel) = RelPath::parse(&rel_str)
+        {
+            out.push(rel);
+            walk_subprojects_inner(project_root, &path, false, out);
+        }
+    }
+}
+
+/// Synchronizes discovered subprojects on disk into the `subprojects` SQLite table.
+pub fn sync_subprojects_table(
+    conn: &mut Connection,
+    discovered: &[RelPath],
+    config: &ProjectConfig,
+) -> Result<()> {
+    let now = utc_now_rfc3339();
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+    let mut existing: BTreeMap<String, (Option<String>, String)> = BTreeMap::new();
+    {
+        let mut stmt = tx.prepare("SELECT id, parent_id, name FROM subprojects")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get(1)?, row.get::<_, String>(2)?))
+        })?;
+        for r in rows {
+            let (id, parent_id, name) = r?;
+            existing.insert(id, (parent_id, name));
+        }
+    }
+
+    let discovered_set: BTreeSet<&str> = discovered.iter().map(RelPath::as_str).collect();
+
+    for rel in discovered {
+        let id = rel.as_str();
+        let parent_id = rel.parent().map(RelPath::into_string);
+        let name = config
+            .subprojects
+            .get(id)
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| rel.file_name().to_string());
+
+        match existing.get(id) {
+            Some((old_parent, old_name)) => {
+                if old_parent != &parent_id || old_name != &name {
+                    tx.execute(
+                        "UPDATE subprojects
+                         SET parent_id = ?1, name = ?2, updated_at = ?3
+                         WHERE id = ?4",
+                        params![parent_id, name, now, id],
+                    )?;
+                }
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO subprojects (id, parent_id, name, relative_path, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?1, ?4, ?4)",
+                    params![id, parent_id, name, now],
+                )?;
+            }
+        }
+    }
+
+    for id in existing.keys() {
+        if !discovered_set.contains(id.as_str()) {
+            tx.execute("DELETE FROM subprojects WHERE id = ?1", params![id])?;
+        }
+    }
+
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn list_subprojects_from_db(conn: &Connection) -> Result<Vec<SubprojectInfo>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, parent_id, name, relative_path, created_at, updated_at
+         FROM subprojects
+         ORDER BY relative_path ASC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(SubprojectInfo {
+            id: row.get(0)?,
+            parent_id: row.get(1)?,
+            name: row.get(2)?,
+            relative_path: row.get(3)?,
+            created_at: row.get(4)?,
+            updated_at: row.get(5)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+pub fn discover_project(
+    root_config: &RootConfig,
+    project_dir: &Path,
+    slug: &str,
+) -> DiscoveredProject {
+    let config_path = project_dir.join(PROJECT_CONFIG_FILE);
+    let rel_config = format!("{slug}/{PROJECT_CONFIG_FILE}");
+    let rel_db = format!("{slug}/{PROJECT_DB_FILE}");
+
+    // 1. Check config.yaml presence
+    if !config_path.exists() {
+        return DiscoveredProject {
+            slug: slug.to_string(),
+            name: slug.to_string(),
+            root_dir: project_dir.to_path_buf(),
+            health: ProjectHealth::Error,
+            issues: vec![HealthIssue {
+                code: HealthIssueCode::MissingProjectConfig,
+                severity: IssueSeverity::Error,
+                target_path: rel_config,
+                message: "Project config.yaml is missing.".to_string(),
+                manual_hint: format!(
+                    "Create '{slug}/config.yaml' with at least 'name: <Project Name>' and click Rescan, or remove the empty directory."
+                ),
+            }],
+            handle: None,
+        };
+    }
+
+    // 2. Parse & validate config.yaml
+    let project_config = match load_project_config(project_dir) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            return DiscoveredProject {
+                slug: slug.to_string(),
+                name: slug.to_string(),
+                root_dir: project_dir.to_path_buf(),
+                health: ProjectHealth::Error,
+                issues: vec![HealthIssue {
+                    code: HealthIssueCode::InvalidProjectConfig,
+                    severity: IssueSeverity::Error,
+                    target_path: rel_config,
+                    message: err.to_string(),
+                    manual_hint: format!(
+                        "Fix the YAML syntax or schema validation error in '{slug}/config.yaml' and click Rescan."
+                    ),
+                }],
+                handle: None,
+            };
+        }
+    };
+
+    let mut issues = Vec::new();
+
+    // 3. Cross-validate default_confluence_profile
+    if let Some(profile) = &project_config.default_confluence_profile
+        && !root_config.confluence.profiles.contains_key(profile)
+    {
+        issues.push(HealthIssue {
+            code: HealthIssueCode::UnknownConfluenceProfile,
+            severity: IssueSeverity::Warning,
+            target_path: rel_config.clone(),
+            message: format!(
+                "default_confluence_profile '{profile}' is not defined in root config.yaml under confluence.profiles."
+            ),
+            manual_hint: format!(
+                "Add profile '{profile}' to root config.yaml or update/clear default_confluence_profile in Project Settings."
+            ),
+        });
+    }
+
+    // 4. Open SQLite DB, quick_check, and migrate
+    let mut conn = match open_project_db(project_dir) {
+        Ok(c) => c,
+        Err(err) => {
+            let hint = match err {
+                EngineError::UnsupportedSchemaVersion { .. } => format!(
+                    "This '{slug}/knowledge.db' was created by a newer version of ai_knowledge. Upgrade the binary or move the DB aside and click Rescan."
+                ),
+                _ => format!(
+                    "Inspect, restore, or remove the corrupted '{slug}/knowledge.db' (and any -wal/-shm files), then click Rescan to rebuild it from Markdown files."
+                ),
+            };
+            issues.push(HealthIssue {
+                code: HealthIssueCode::CorruptedDatabase,
+                severity: IssueSeverity::Error,
+                target_path: rel_db,
+                message: err.to_string(),
+                manual_hint: hint,
+            });
+            return DiscoveredProject {
+                slug: slug.to_string(),
+                name: project_config.name,
+                root_dir: project_dir.to_path_buf(),
+                health: ProjectHealth::Error,
+                issues,
+                handle: None,
+            };
+        }
+    };
+
+    // 5. Discover subprojects and sync subprojects table
+    let discovered_subs = match walk_subprojects(project_dir) {
+        Ok(s) => s,
+        Err(err) => {
+            issues.push(HealthIssue {
+                code: HealthIssueCode::CorruptedDatabase,
+                severity: IssueSeverity::Error,
+                target_path: slug.to_string(),
+                message: err.to_string(),
+                manual_hint: "Check directory permissions on disk and click Rescan.".to_string(),
+            });
+            return DiscoveredProject {
+                slug: slug.to_string(),
+                name: project_config.name,
+                root_dir: project_dir.to_path_buf(),
+                health: ProjectHealth::Error,
+                issues,
+                handle: None,
+            };
+        }
+    };
+
+    if let Err(err) = sync_subprojects_table(&mut conn, &discovered_subs, &project_config) {
+        issues.push(HealthIssue {
+            code: HealthIssueCode::CorruptedDatabase,
+            severity: IssueSeverity::Error,
+            target_path: rel_db,
+            message: format!("Failed to sync subprojects table: {err}"),
+            manual_hint: format!(
+                "Inspect or remove '{slug}/knowledge.db' and click Rescan to rebuild from disk."
+            ),
+        });
+        return DiscoveredProject {
+            slug: slug.to_string(),
+            name: project_config.name,
+            root_dir: project_dir.to_path_buf(),
+            health: ProjectHealth::Error,
+            issues,
+            handle: None,
+        };
+    }
+
+    let discovered_set: BTreeSet<&str> = discovered_subs.iter().map(RelPath::as_str).collect();
+    for cfg_path in project_config.subprojects.keys() {
+        if !discovered_set.contains(cfg_path.as_str()) {
+            issues.push(HealthIssue {
+                code: HealthIssueCode::MissingSubprojectPath,
+                severity: IssueSeverity::Warning,
+                target_path: format!("{slug}/{cfg_path}"),
+                message: format!(
+                    "Subproject '{cfg_path}' is configured in config.yaml but its directory does not exist on disk."
+                ),
+                manual_hint: format!(
+                    "Create the directory '{slug}/{cfg_path}' or remove its entry from '{slug}/config.yaml', then click Rescan."
+                ),
+            });
+        }
+    }
+
+    // 6. Reconcile working-tree .md files into documents table
+    if let Err(err) = reconcile_documents(project_dir, &mut conn) {
+        issues.push(HealthIssue {
+            code: HealthIssueCode::CorruptedDatabase,
+            severity: IssueSeverity::Error,
+            target_path: rel_db,
+            message: format!("Failed to reconcile documents: {err}"),
+            manual_hint: format!(
+                "Inspect or remove '{slug}/knowledge.db' and click Rescan to rebuild from disk."
+            ),
+        });
+        return DiscoveredProject {
+            slug: slug.to_string(),
+            name: project_config.name,
+            root_dir: project_dir.to_path_buf(),
+            health: ProjectHealth::Error,
+            issues,
+            handle: None,
+        };
+    }
+
+    let health = if issues.iter().any(|i| i.severity == IssueSeverity::Error) {
+        ProjectHealth::Error
+    } else if !issues.is_empty() {
+        ProjectHealth::Warning
+    } else {
+        ProjectHealth::Healthy
+    };
+
+    let name = project_config.name.clone();
+    let handle = Arc::new(ProjectHandle {
+        slug: slug.to_string(),
+        root_dir: project_dir.to_path_buf(),
+        config: project_config,
+        conn: Mutex::new(conn),
+        write_lock: Mutex::new(()),
+    });
+
+    DiscoveredProject {
+        slug: slug.to_string(),
+        name,
+        root_dir: project_dir.to_path_buf(),
+        health,
+        issues,
+        handle: Some(handle),
+    }
+}
+
+pub fn discover_all(data_dir: &Path, root_config: &RootConfig) -> Result<BTreeMap<String, DiscoveredProject>> {
+    let entries = std::fs::read_dir(data_dir)
+        .map_err(|e| EngineError::io_path(data_dir.display().to_string(), e))?;
+
+    let mut projects = BTreeMap::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| EngineError::io_path(data_dir.display().to_string(), e))?;
+        let name_os = entry.file_name();
+        let Some(slug) = name_os.to_str() else {
+            continue;
+        };
+        if slug.starts_with('.') {
+            continue;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_dir() {
+            continue;
+        }
+
+        let project_dir = entry.path();
+        let discovered = discover_project(root_config, &project_dir, slug);
+        projects.insert(slug.to_string(), discovered);
+    }
+
+    Ok(projects)
+}

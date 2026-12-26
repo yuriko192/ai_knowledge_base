@@ -138,7 +138,7 @@ Data directory resolution precedence:
 Server bind address precedence:
 1. `--host <HOST>` / `--port <PORT>` CLI flags (if passed)
 2. `server.host` / `server.port` from `<data_dir>/config.yaml`
-3. Defaults: `0.0.0.0` and `8787`
+3. Defaults: `0.0.0.0` and `6900`
 
 Subcommands:
 - `ai_knowledge serve [--data-dir <PATH>] [--host <HOST>] [--port <PORT>]` *(default if no subcommand is given)*:
@@ -183,7 +183,7 @@ All stored relative paths (`subprojects.relative_path`, `documents.rel_path`) MU
 ```yaml
 server:
   host: 0.0.0.0
-  port: 8787
+  port: 6900
   mcp_path: /mcp
 
 # Optional in Phase 1 (populated during Phase 5 first-run password setup; preserved if present)
@@ -200,7 +200,7 @@ confluence:
 ```
 
 Validation rules:
-- `server.port`: `1..=65535` (default `8787`).
+- `server.port`: `1..=65535` (default `6900`).
 - `server.mcp_path`: must start with `/` (default `"/mcp"`).
 - `auth`: optional `Option<AuthConfig>` matching `notes.md` §2.3 (`kdf`, `kdf_salt_b64`, `kdf_params`, `vault_key_enc`) so Phase 1 preserves Phase 5 credentials without failing validation.
 - `embeddings`: defaults to `provider: "ollama"`, `base_url: "http://127.0.0.1:11434"`, `model: "embeddinggemma:300m"`.

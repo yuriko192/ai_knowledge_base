@@ -1,0 +1,153 @@
+use maud::{Markup, PreEscaped, html};
+
+use crate::{
+    discovery::{HealthIssue, IssueSeverity, SubprojectInfo},
+    document::DocumentRecord,
+    markdown::RenderedMarkdown,
+};
+
+pub fn health_banner(issues: &[(&str, &HealthIssue)], has_errors: bool) -> Markup {
+    html! {
+        section class=(if has_errors { "health-banner has-errors" } else { "health-banner" }) aria-label="Project Health Diagnostics" {
+            div class="health-banner-header" {
+                span {
+                    @if has_errors {
+                        "Project Health Issues Detected (affected projects are isolated until fixed on disk)"
+                    } @else {
+                        "Project Health Warnings"
+                    }
+                }
+                button
+                    type="button"
+                    class="btn btn-sm"
+                    hx-post="/api/system/projects/refresh"
+                    hx-swap="none"
+                {
+                    "Rescan"
+                }
+            }
+            ul class="health-issue-list" {
+                @for (slug, issue) in issues {
+                    li class="health-issue" {
+                        div class="health-issue-top" {
+                            @match issue.severity {
+                                IssueSeverity::Error => span class="badge badge-error" { "Error" },
+                                IssueSeverity::Warning => span class="badge badge-warning" { "Warning" },
+                            }
+                            strong { (slug) }
+                            span class="badge badge-neutral mono" { (issue.code.as_str()) }
+                            code class="health-issue-path" { (issue.target_path) }
+                        }
+                        div { (issue.message) }
+                        div class="health-issue-hint" { "Manual fix: " (issue.manual_hint) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn render_script_warnings(rendered: &RenderedMarkdown) -> Markup {
+    html! {
+        @if !rendered.warnings.is_empty() {
+            div class="script-warning-banner" role="alert" {
+                strong { "Script / Unsafe Markup Detected" }
+                @for warning in &rendered.warnings {
+                    span { (warning.message) }
+                }
+            }
+        }
+    }
+}
+
+pub fn render_preview_fragment(rendered: &RenderedMarkdown) -> Markup {
+    html! {
+        (render_script_warnings(rendered))
+        div class="gfm-body" {
+            (PreEscaped(&rendered.html))
+        }
+    }
+}
+
+pub fn sidebar_subproject_tree(
+    project_slug: &str,
+    subprojects: &[SubprojectInfo],
+    docs: &[DocumentRecord],
+    active_doc_id: Option<&str>,
+) -> Markup {
+    html! {
+        ul class="tree-list" {
+            @for doc in docs.iter().filter(|d| d.subproject_id.is_none()) {
+                @let active = active_doc_id == Some(doc.id.as_str());
+                li {
+                    a
+                        href=(format!("/projects/{project_slug}/doc/{}", doc.id))
+                        class=(if active { "tree-doc-link is-active" } else { "tree-doc-link" })
+                        title=(doc.rel_path)
+                    {
+                        span class="tree-item-label" { (doc.title) }
+                    }
+                }
+            }
+            @for sub in subprojects.iter().filter(|s| s.parent_id.is_none()) {
+                (render_subproject_branch(project_slug, sub, subprojects, docs, active_doc_id))
+            }
+        }
+    }
+}
+
+fn render_subproject_branch(
+    project_slug: &str,
+    node: &SubprojectInfo,
+    all_subs: &[SubprojectInfo],
+    docs: &[DocumentRecord],
+    active_doc_id: Option<&str>,
+) -> Markup {
+    html! {
+        li {
+            div class="tree-folder-label" title=(node.relative_path) {
+                span class="tree-item-label" { (node.name) }
+                a
+                    href=(format!("/projects/{project_slug}/new?subproject={}", node.id))
+                    class="badge badge-neutral"
+                    title="New document in subproject"
+                {
+                    "+"
+                }
+            }
+            ul class="tree-list" {
+                @for doc in docs.iter().filter(|d| d.subproject_id.as_deref() == Some(node.id.as_str())) {
+                    @let active = active_doc_id == Some(doc.id.as_str());
+                    li {
+                        a
+                            href=(format!("/projects/{project_slug}/doc/{}", doc.id))
+                            class=(if active { "tree-doc-link is-active" } else { "tree-doc-link" })
+                            title=(doc.rel_path)
+                        {
+                            span class="tree-item-label" { (doc.title) }
+                        }
+                    }
+                }
+                @for child in all_subs.iter().filter(|s| s.parent_id.as_deref() == Some(node.id.as_str())) {
+                    (render_subproject_branch(project_slug, child, all_subs, docs, active_doc_id))
+                }
+            }
+        }
+    }
+}
+
+pub fn editor_mode_toolbar(save_label: &str, cancel_href: &str) -> Markup {
+    html! {
+        div class="editor-toolbar" {
+            div class="segmented-control" role="group" aria-label="Editor view mode" {
+                button type="button" data-set-editor-mode="code" aria-pressed="false" { "Code Only" }
+                button type="button" data-set-editor-mode="split" class="is-active" aria-pressed="true" { "Side by Side" }
+                button type="button" data-set-editor-mode="preview" aria-pressed="false" { "Preview" }
+            }
+            div class="page-actions" {
+                a href=(cancel_href) class="btn" { "Cancel" }
+                button type="submit" class="btn btn-primary" { (save_label) }
+            }
+        }
+    }
+}

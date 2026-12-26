@@ -1,0 +1,22 @@
+{
+  "name": "ai-knowledge-frontend",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "pnpm run build:js && pnpm run build:css",
+    "build:js": "esbuild src/app.ts --bundle --minify --target=es2022 --outfile=../static/dist/app.js",
+    "build:css": "sass styles/app.scss ../static/dist/app.css --style=compressed --no-source-map",
+    "dev": "pnpm run --parallel \"/^dev:/\"",
+    "dev:js": "esbuild src/app.ts --bundle --sourcemap --target=es2022 --outfile=../static/dist/app.js --watch",
+    "dev:css": "sass styles/app.scss ../static/dist/app.css --watch",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "htmx.org": "^2.0.4"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "sass": "^1.85.0",
+    "typescript": "^5.8.0"
+  }
+}

@@ -6,7 +6,7 @@ A local-first knowledge and document management server built in **Rust** for bot
 
 ## Key Features
 
-- **Single Local-Network Server**: Runs as one Rust binary (`http://<LAN>:8787`) serving both a **Web UI** (`/`, `/api/*`, powered by `maud` + HTMX v2 + embedded TS/SCSS bundles with zero runtime Node/CDN dependencies) and a **Streamable HTTP MCP Server** (`/mcp`) for concurrent AI agent connections.
+- **Single Local-Network Server**: Runs as one Rust binary (`http://<LAN>:6900`) serving both a **Web UI** (`/`, `/api/*`, powered by `maud` + HTMX v2 + embedded TS/SCSS bundles with zero runtime Node/CDN dependencies) and a **Streamable HTTP MCP Server** (`/mcp`) for concurrent AI agent connections.
 - **Files First, Rebuildable Index**: Documents live as plain `.md` files on disk inside a single configurable data directory (`AI_KNOWLEDGE_DIR`), backed by an isolated local-only per-project SQLite database (`knowledge.db`) that can always be rebuilt from disk without affecting other projects.
 - **Confluence-Flavored Markdown (CFM)**: Standard GFM + YAML frontmatter + Confluence directives (`:::info`, `:::expand`, `:status`, `:jira`, `::toc`) + lossless HTML/XML escape hatches, with all comment text rendered visibly and script-content warnings for unsafe markup.
 - **Direct Agent Edits with Full Auditability**: Supports both **Live** and **Draft** editing (with **Code Only**, **Side by Side**, and **Preview** editor modes), `_assets/` attachment management, two-layer concurrency control (`expected_hash` optimistic locking + non-blocking per-file locks), and a **BLAKE3 content-addressed Merkle DAG** with activity feeds, side-by-side diffs, and one-click commit or file revert.
@@ -18,11 +18,11 @@ A local-first knowledge and document management server built in **Rust** for bot
 
 ```text
 ┌──────────────────────────────────────────────────────────┐
-│        ai_knowledge (Single HTTP Server :8787)           │
+│        ai_knowledge (Single HTTP Server :6900)           │
 │                                                          │
 │  ┌─────────────────────┐      ┌───────────────────────┐  │
 │  │  Web UI + REST API  │      │  MCP Server (HTTP)    │  │
-│  │  http://<LAN>:8787/ │      │  http://<LAN>:8787/   │  │
+│  │  http://<LAN>:6900/ │      │  http://<LAN>:6900/   │  │
 │  │  (Cookie + Ed25519) │      │  mcp                  │  │
 │  └──────────┬──────────┘      └───────────┬───────────┘  │
 │             └──────────────┬──────────────┘              │
