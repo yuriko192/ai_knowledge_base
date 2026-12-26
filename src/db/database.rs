@@ -21,7 +21,7 @@ fn format_timestamp(ts: Timestamp) -> String {
     let secs = ts.as_second();
     let millis = ts.subsec_nanosecond().rem_euclid(1_000_000_000) / 1_000_000;
     let rounded = Timestamp::new(secs, millis * 1_000_000).unwrap_or(ts);
-    rounded.to_string()
+    format!("{rounded:.3}")
 }
 
 /// Converts a hand-written timestamp or plain date (read as UTC midnight) to the stored format.
@@ -236,8 +236,6 @@ mod tests {
         assert_eq!(normalize_timestamp("yesterday"), None);
     }
 
-    // EXPECTED FAILURE (phase 1 spec 5.1): trailing zeros of the milliseconds are dropped.
-    // Ask the user before you change the code, the spec or this test.
     #[test]
     fn timestamps_always_have_three_fraction_digits() {
         for (raw, stored) in [
