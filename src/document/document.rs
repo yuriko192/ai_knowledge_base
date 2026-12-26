@@ -547,9 +547,10 @@ fn relocate_document(
     {
         content = set_frontmatter_field(&content, "title", title);
         if parse_frontmatter(&content, &new_rel).title.as_deref() != Some(title) {
-            return Err(EngineError::InvalidConfig(format!(
-                "cannot change the title in the frontmatter of '{old_rel}'; edit the document instead"
-            )));
+            return Err(EngineError::InvalidFrontmatter {
+                field: "title",
+                path: record.rel_path,
+            });
         }
     }
     if same_path && content == original {

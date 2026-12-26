@@ -16,6 +16,9 @@ pub enum EngineError {
     #[error("Invalid configuration: {0}")]
     InvalidConfig(String),
 
+    #[error("Cannot change {field} in frontmatter of '{path}', frontmatter is invalid")]
+    InvalidFrontmatter { field: &'static str, path: String },
+
     #[error(
         "Unsupported content type: expected application/json or application/x-www-form-urlencoded"
     )]
@@ -66,7 +69,9 @@ impl EngineError {
 
     pub fn code(&self) -> &'static str {
         match self {
-            Self::InvalidPath(_) | Self::InvalidConfig(_) => "INVALID_INPUT",
+            Self::InvalidPath(_) | Self::InvalidConfig(_) | Self::InvalidFrontmatter { .. } => {
+                "INVALID_INPUT"
+            }
             Self::ProjectNotFound(_) | Self::SubprojectNotFound(_) | Self::DocumentNotFound(_) => {
                 "NOT_FOUND"
             }
@@ -82,7 +87,9 @@ impl EngineError {
 
     pub fn status_code(&self) -> StatusCode {
         match self {
-            Self::InvalidPath(_) | Self::InvalidConfig(_) => StatusCode::BAD_REQUEST,
+            Self::InvalidPath(_) | Self::InvalidConfig(_) | Self::InvalidFrontmatter { .. } => {
+                StatusCode::BAD_REQUEST
+            }
             Self::ProjectNotFound(_) | Self::SubprojectNotFound(_) | Self::DocumentNotFound(_) => {
                 StatusCode::NOT_FOUND
             }
@@ -99,7 +106,10 @@ impl EngineError {
 
     pub fn exit_code(&self) -> i32 {
         match self {
-            Self::InvalidPath(_) | Self::InvalidConfig(_) | Self::UnsupportedContentType => 2,
+            Self::InvalidPath(_)
+            | Self::InvalidConfig(_)
+            | Self::InvalidFrontmatter { .. }
+            | Self::UnsupportedContentType => 2,
             Self::ProjectNotFound(_) | Self::SubprojectNotFound(_) | Self::DocumentNotFound(_) => 3,
             Self::AlreadyExists(_) => 4,
             Self::ProjectUnhealthy { .. } => 5,

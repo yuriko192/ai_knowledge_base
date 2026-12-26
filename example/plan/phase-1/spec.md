@@ -624,7 +624,7 @@ pub struct AppState {
 
 | Variant | Code | HTTP Status | When Returned |
 | --- | --- | --- | --- |
-| `InvalidPath` / `InvalidConfig` | `INVALID_INPUT` | `400` | Path traversal, reserved `_assets`/hidden path, non-`.md` doc path, invalid YAML/name |
+| `InvalidPath` / `InvalidConfig` / `InvalidFrontmatter` | `INVALID_INPUT` | `400` | Path traversal, reserved `_assets`/hidden path, non-`.md` doc path, invalid YAML/name, frontmatter field that cannot be edited |
 | `UnsupportedContentType` | `UNSUPPORTED_MEDIA_TYPE` | `415` | Request body is not `application/json` or `application/x-www-form-urlencoded` |
 | `ProjectNotFound` / `SubprojectNotFound` / `DocumentNotFound` | `NOT_FOUND` | `404` | Unknown project ID, subproject ID, or document ID/path |
 | `ProjectUnhealthy` | `PROJECT_UNHEALTHY` | `503` | Operation attempted on a project in `Error` health state |
