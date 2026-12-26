@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use axum::{
     extract::{Path, Query, State},
     response::{IntoResponse, Redirect, Response},
@@ -42,14 +44,17 @@ async fn build_shell_with_assets(
     page_scripts: Vec<&'static str>,
 ) -> ShellContext {
     let projects = state.engine.list_project_summaries().await;
-    let active_docs = match active_project {
-        Some(slug) => state
-            .engine
-            .list_documents(slug, None, true)
-            .await
-            .unwrap_or_default(),
-        None => Vec::new(),
-    };
+    let mut project_docs = BTreeMap::new();
+    for p in &projects {
+        if p.health != ProjectHealth::Error {
+            let docs = state
+                .engine
+                .list_documents(&p.slug, None, true)
+                .await
+                .unwrap_or_default();
+            project_docs.insert(p.id.clone(), docs);
+        }
+    }
     let active_project_id = active_project
         .and_then(|slug| projects.iter().find(|p| p.slug == slug))
         .map(|p| p.id.clone());
@@ -63,7 +68,7 @@ async fn build_shell_with_assets(
         projects,
         active_project: active_project_id,
         active_doc_id: active_doc_id.map(ToString::to_string),
-        active_docs,
+        project_docs,
         confluence_profiles,
     }
 }

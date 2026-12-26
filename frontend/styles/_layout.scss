@@ -215,10 +215,88 @@ html.sidebar-initializing {
   padding: 0;
 }
 
-.tree-list .tree-list {
-  padding-left: 14px;
-  margin-left: 8px;
+.tree-root-list {
+  padding-left: 12px;
+  margin-left: 11px;
+  margin-top: 2px;
   border-left: 1px solid var(--border);
+}
+
+.tree-children .tree-list:not(.tree-root-list) {
+  padding-left: 12px;
+  margin-left: 9px;
+  border-left: 1px solid var(--border);
+}
+
+.sidebar-project-node {
+  margin-bottom: 2px;
+}
+
+.sidebar-subproject-panel {
+  margin: 6px 0 6px 12px;
+}
+
+.tree-children {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 200ms cubic-bezier(0.22, 1, 0.36, 1);
+
+  &.is-collapsed {
+    grid-template-rows: 0fr;
+
+    > .tree-children-inner {
+      opacity: 0;
+      pointer-events: none;
+    }
+  }
+}
+
+.tree-children-inner {
+  min-height: 0;
+  overflow: hidden;
+  transition: opacity 160ms ease;
+}
+
+.tree-chevron-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 120ms ease, color 120ms ease;
+
+  &:hover {
+    background: rgba(15, 23, 42, 0.08);
+    color: var(--text-primary);
+  }
+
+  &:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.25);
+  }
+
+  &[aria-expanded="false"] .tree-chevron-icon {
+    transform: rotate(-90deg);
+  }
+}
+
+.tree-chevron-icon {
+  display: block;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tree-folder-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-top: 2px;
 }
 
 .sidebar-item,
@@ -227,7 +305,7 @@ html.sidebar-initializing {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   padding: 5px 8px;
   border-radius: var(--radius-sm);
   color: var(--text-secondary);
@@ -247,10 +325,17 @@ html.sidebar-initializing {
   }
 }
 
+.sidebar-item {
+  padding: 5px 6px 5px 4px;
+  gap: 4px;
+}
+
 .tree-folder-label {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px 4px 4px;
   font-weight: 600;
   color: var(--text-primary);
-  margin-top: 4px;
 }
 
 .tree-item-label {

@@ -3,6 +3,96 @@ import htmx from "htmx.org";
 window.htmx = htmx;
 
 const SIDEBAR_COLLAPSED_KEY = "ai_knowledge_sidebar_collapsed";
+const SIDEBAR_TREE_COLLAPSED_KEY = "ai_knowledge_sidebar_tree_collapsed";
+
+function getCollapsedTreeKeys(): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(SIDEBAR_TREE_COLLAPSED_KEY);
+    if (!raw) {
+      return new Set();
+    }
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return new Set(parsed.filter((item): item is string => typeof item === "string"));
+    }
+  } catch {
+    // Ignore storage access or parse errors
+  }
+  return new Set();
+}
+
+function saveCollapsedTreeKeys(keys: Set<string>): void {
+  try {
+    window.localStorage.setItem(SIDEBAR_TREE_COLLAPSED_KEY, JSON.stringify([...keys]));
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+function applyTreeNodeState(key: string, collapsed: boolean): void {
+  const escaped = CSS.escape(key);
+  document.querySelectorAll<HTMLButtonElement>(`[data-tree-toggle="${escaped}"]`).forEach((btn) => {
+    btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  });
+  document.querySelectorAll<HTMLElement>(`[data-tree-panel="${escaped}"]`).forEach((panel) => {
+    panel.classList.toggle("is-collapsed", collapsed);
+    panel.inert = collapsed;
+  });
+}
+
+function expandAncestorTreePanels(el: HTMLElement): void {
+  let parentPanel = el.closest<HTMLElement>("[data-tree-panel]");
+  if (!parentPanel) {
+    return;
+  }
+  const collapsedKeys = getCollapsedTreeKeys();
+  let changed = false;
+  while (parentPanel) {
+    const key = parentPanel.dataset.treePanel;
+    if (key && (parentPanel.classList.contains("is-collapsed") || collapsedKeys.has(key))) {
+      applyTreeNodeState(key, false);
+      collapsedKeys.delete(key);
+      changed = true;
+    }
+    parentPanel = parentPanel.parentElement?.closest<HTMLElement>("[data-tree-panel]") ?? null;
+  }
+  if (changed) {
+    saveCollapsedTreeKeys(collapsedKeys);
+  }
+}
+
+function initTreeToggles(): void {
+  const collapsedKeys = getCollapsedTreeKeys();
+  document.querySelectorAll<HTMLButtonElement>("[data-tree-toggle]").forEach((btn) => {
+    const key = btn.dataset.treeToggle;
+    if (key && collapsedKeys.has(key)) {
+      applyTreeNodeState(key, true);
+    }
+  });
+
+  document.addEventListener("click", (event: MouseEvent) => {
+    const target = event.target as HTMLElement | null;
+    const toggleBtn = target?.closest<HTMLButtonElement>("[data-tree-toggle]");
+    if (!toggleBtn) {
+      return;
+    }
+    const key = toggleBtn.dataset.treeToggle;
+    if (!key) {
+      return;
+    }
+    event.preventDefault();
+    const isExpanded = toggleBtn.getAttribute("aria-expanded") !== "false";
+    const nextCollapsed = isExpanded;
+    const keys = getCollapsedTreeKeys();
+    if (nextCollapsed) {
+      keys.add(key);
+    } else {
+      keys.delete(key);
+    }
+    saveCollapsedTreeKeys(keys);
+    applyTreeNodeState(key, nextCollapsed);
+  });
+}
 
 let sidebarIconAngle = 0;
 
@@ -96,6 +186,7 @@ function initToggleControls(): void {
             if (isInCollapsedSidebar) {
               setSidebarCollapsed(false);
             }
+            expandAncestorTreePanels(el);
             el.removeAttribute("hidden");
             const firstInput = el.querySelector<HTMLElement>("input:not([type='hidden']), textarea, select");
             if (isInCollapsedSidebar) {
@@ -305,6 +396,7 @@ function initClickableRows(): void {
 
 document.addEventListener("DOMContentLoaded", () => {
   initSidebarToggle();
+  initTreeToggles();
   initMenuControls();
   initToggleControls();
   initClickableRows();

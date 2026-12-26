@@ -69,6 +69,25 @@ pub fn render_preview_fragment(rendered: &RenderedMarkdown) -> Markup {
     }
 }
 
+pub fn tree_chevron_svg() -> Markup {
+    html! {
+        svg
+            class="tree-chevron-icon"
+            width="13"
+            height="13"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+        {
+            polyline points="6 9 12 15 18 9" {}
+        }
+    }
+}
+
 pub fn sidebar_subproject_tree(
     project_id: &str,
     subprojects: &[SubprojectInfo],
@@ -76,7 +95,7 @@ pub fn sidebar_subproject_tree(
     active_doc_id: Option<&str>,
 ) -> Markup {
     html! {
-        ul class="tree-list" {
+        ul class="tree-list tree-root-list" {
             @for doc in docs.iter().filter(|d| d.subproject_id.is_none()) {
                 @let active = active_doc_id == Some(doc.id.as_str());
                 li {
@@ -103,30 +122,46 @@ fn render_subproject_branch(
     docs: &[DocumentRecord],
     active_doc_id: Option<&str>,
 ) -> Markup {
+    let node_key = format!("sub:{project_id}:{}", node.id);
     html! {
-        li {
-            a
-                href=(format!("/projects/{project_id}/subprojects/{}", node.id))
-                class="tree-folder-label"
-                title=(node.relative_path)
-            {
-                span class="tree-item-label" { (node.name) }
+        li class="tree-branch" {
+            div class="tree-folder-row" {
+                button
+                    type="button"
+                    class="tree-chevron-btn"
+                    data-tree-toggle=(node_key)
+                    aria-expanded="true"
+                    aria-label=(format!("Toggle {}", node.name))
+                {
+                    (tree_chevron_svg())
+                }
+                a
+                    href=(format!("/projects/{project_id}/subprojects/{}", node.id))
+                    class="tree-folder-label"
+                    title=(node.relative_path)
+                {
+                    span class="tree-item-label" { (node.name) }
+                }
             }
-            ul class="tree-list" {
-                @for doc in docs.iter().filter(|d| d.subproject_id.as_deref() == Some(node.id.as_str())) {
-                    @let active = active_doc_id == Some(doc.id.as_str());
-                    li {
-                        a
-                            href=(format!("/projects/{project_id}/doc/{}", doc.id))
-                            class=(if active { "tree-doc-link is-active" } else { "tree-doc-link" })
-                            title=(doc.rel_path)
-                        {
-                            span class="tree-item-label" { (doc.title) }
+            div class="tree-children" data-tree-panel=(node_key) {
+                div class="tree-children-inner" {
+                    ul class="tree-list" {
+                        @for doc in docs.iter().filter(|d| d.subproject_id.as_deref() == Some(node.id.as_str())) {
+                            @let active = active_doc_id == Some(doc.id.as_str());
+                            li {
+                                a
+                                    href=(format!("/projects/{project_id}/doc/{}", doc.id))
+                                    class=(if active { "tree-doc-link is-active" } else { "tree-doc-link" })
+                                    title=(doc.rel_path)
+                                {
+                                    span class="tree-item-label" { (doc.title) }
+                                }
+                            }
+                        }
+                        @for child in all_subs.iter().filter(|s| s.parent_id.as_deref() == Some(node.id.as_str())) {
+                            (render_subproject_branch(project_id, child, all_subs, docs, active_doc_id))
                         }
                     }
-                }
-                @for child in all_subs.iter().filter(|s| s.parent_id.as_deref() == Some(node.id.as_str())) {
-                    (render_subproject_branch(project_id, child, all_subs, docs, active_doc_id))
                 }
             }
         }
