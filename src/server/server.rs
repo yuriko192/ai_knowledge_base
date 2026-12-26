@@ -24,23 +24,25 @@ pub fn build_router(state: AppState) -> Router {
         .route("/static/{*path}", get(assets::serve_static))
         // Server-rendered HTML pages (Maud)
         .route("/", get(pages::dashboard))
-        .route("/projects/{project_id}", get(pages::project_overview))
-        .route(
-            "/projects/{project_id}/settings",
-            get(pages::project_settings),
-        )
-        .route("/projects/{project_id}/new", get(pages::new_document_page))
-        .route(
-            "/projects/{project_id}/subprojects/{*subproject_path}",
-            get(pages::subproject_overview),
-        )
-        .route("/projects/{project_id}/doc/{id}", get(pages::document_view))
-        .route(
-            "/projects/{project_id}/doc/{id}/edit",
-            get(pages::document_edit),
-        )
+        .merge(page_router())
         .nest("/api", api_router())
         .with_state(state)
+}
+
+fn page_router() -> Router<AppState> {
+    Router::new().nest(
+        "/projects/{project_id}",
+        Router::new()
+            .route("/", get(pages::project_overview))
+            .route("/settings", get(pages::project_settings))
+            .route("/new", get(pages::new_document_page))
+            .route(
+                "/subprojects/{*subproject_path}",
+                get(pages::subproject_overview),
+            )
+            .route("/doc/{id}", get(pages::document_view))
+            .route("/doc/{id}/edit", get(pages::document_edit)),
+    )
 }
 
 // API & HTMX endpoints (Phase 5 wraps /api/* with Cookie + Ed25519 signing)
