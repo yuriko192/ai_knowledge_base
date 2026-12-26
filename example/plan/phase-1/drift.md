@@ -31,7 +31,7 @@ The subproject ID was its folder path, so the redirect URL for `café` was not A
 ## 2. Bugs that already exist on `main`
 
 - **Recursive listing matched the wrong folders (resolved)**: `?subproject=a_b&recursive=true` also returned documents from `a-b`. The query now follows subproject IDs instead of matching paths.
-- **Some errors are invisible**: when Delete or Rescan fails, the message goes to the first `[data-form-error]` element on the page (`frontend/src/app.ts:297`). That element is normally inside a hidden form or modal.
+- **Some errors were invisible (resolved)**: when Delete or Rescan failed, the message went to a hidden form. Errors from outside a form now appear at the top of the page, and an unreachable server is reported too.
 
 ## 3. Deliberate changes missing from the documents
 

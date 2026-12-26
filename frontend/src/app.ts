@@ -276,9 +276,27 @@ function initMenuControls(): void {
   });
 }
 
+function findErrorBox(elt: HTMLElement | undefined): HTMLElement | null {
+  return (
+    elt?.closest("form")?.querySelector<HTMLElement>("[data-form-error]") ??
+    document.querySelector<HTMLElement>("[data-page-error]")
+  );
+}
+
+function showRequestError(elt: HTMLElement | undefined, message: string): void {
+  const box = findErrorBox(elt);
+  if (!box) {
+    window.alert(message);
+    return;
+  }
+  box.textContent = message;
+  box.removeAttribute("hidden");
+  box.scrollIntoView({ block: "nearest" });
+}
+
 function initHtmxErrorFeedback(): void {
   document.body.addEventListener("htmx:responseError", (event: Event) => {
-    const detail = (event as CustomEvent<{ elt?: HTMLElement; xhr?: XMLHttpRequest; target?: HTMLElement }>).detail;
+    const detail = (event as CustomEvent<{ elt?: HTMLElement; xhr?: XMLHttpRequest }>).detail;
     const xhr = detail?.xhr;
     if (!xhr) {
       return;
@@ -293,25 +311,19 @@ function initHtmxErrorFeedback(): void {
         message = xhr.responseText;
       }
     }
+    showRequestError(detail.elt, message);
+  });
 
-    const formFeedback =
-      detail?.elt?.closest("form")?.querySelector<HTMLElement>("[data-form-error]") ??
-      document.querySelector<HTMLElement>("[data-form-error]");
-    if (formFeedback) {
-      formFeedback.textContent = message;
-      formFeedback.removeAttribute("hidden");
-    } else {
-      window.alert(message);
-    }
+  document.body.addEventListener("htmx:sendError", (event: Event) => {
+    const detail = (event as CustomEvent<{ elt?: HTMLElement }>).detail;
+    showRequestError(detail?.elt, "Could not reach the server.");
   });
 
   document.body.addEventListener("htmx:beforeRequest", (event: Event) => {
-    const detail = (event as CustomEvent<{ elt?: HTMLElement }>).detail;
-    const form = detail?.elt?.closest("form");
-    const feedback = form?.querySelector<HTMLElement>("[data-form-error]");
-    if (feedback) {
-      feedback.textContent = "";
-      feedback.setAttribute("hidden", "");
+    const box = findErrorBox((event as CustomEvent<{ elt?: HTMLElement }>).detail?.elt);
+    if (box) {
+      box.textContent = "";
+      box.setAttribute("hidden", "");
     }
   });
 }

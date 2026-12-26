@@ -384,6 +384,7 @@ pub fn render_webpage(ctx: &WebpageContext, content: Markup) -> Markup {
                         (render_sidebar(ctx))
 
                         main class="main-content" {
+                            div class="form-error" role="alert" data-page-error hidden {}
                             @if !all_issues.is_empty() {
                                 (health_banner(&all_issues, error_count > 0))
                             }
