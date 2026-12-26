@@ -46,6 +46,164 @@ pub struct ShellContext {
     pub confluence_profiles: Vec<String>,
 }
 
+fn render_sidebar(ctx: &ShellContext) -> Markup {
+    html! {
+        aside id="workspace-sidebar" class="sidebar" {
+            div class="sidebar-inner" {
+                section {
+                div class="sidebar-section-header" {
+                    span { "Projects" }
+                    button
+                        type="button"
+                        class="btn btn-sm"
+                        data-toggle-target="new-project-panel"
+                    {
+                        "+ New"
+                    }
+                }
+
+                div id="new-project-panel" class="inline-panel" hidden {
+                    form
+                        class="form-stack"
+                        hx-post="/api/projects"
+                        hx-swap="none"
+                    {
+                        div class="form-error" data-form-error hidden {}
+                        div class="form-field" {
+                            label for="new-proj-slug" { "Directory Slug" }
+                            input id="new-proj-slug" name="slug" type="text" placeholder="my-project" required;
+                        }
+                        div class="form-field" {
+                            label for="new-proj-name" { "Display Name" }
+                            input id="new-proj-name" name="name" type="text" placeholder="My Project" required;
+                        }
+                        @if !ctx.confluence_profiles.is_empty() {
+                            div class="form-field" {
+                                label for="new-proj-profile" { "Confluence Profile" }
+                                select id="new-proj-profile" name="default_confluence_profile" {
+                                    option value="" { "None" }
+                                    @for prof in &ctx.confluence_profiles {
+                                        option value=(prof) { (prof) }
+                                    }
+                                }
+                            }
+                        }
+                        div class="form-actions" {
+                            button type="submit" class="btn btn-primary btn-sm" { "Create" }
+                            button type="button" class="btn btn-sm" data-close-target="new-project-panel" { "Cancel" }
+                        }
+                    }
+                }
+
+                @if ctx.projects.is_empty() {
+                    p class="page-subtitle" style="padding: 0 6px;" { "No projects yet." }
+                } @else {
+                    ul class="sidebar-list" {
+                        @for p in &ctx.projects {
+                            @let project_id = &p.id;
+                            @let project_name = &p.name;
+                            @let is_active = ctx.active_project.as_deref() == Some(p.id.as_str());
+                            @let is_project_active = is_active && ctx.active_subproject_id.is_none() && ctx.active_doc_id.is_none();
+                            @let node_key = format!("proj:{project_id}");
+                            @let p_docs = ctx.project_docs.get(&p.id).map(Vec::as_slice).unwrap_or(&[]);
+                            @let has_tree = p.health != ProjectHealth::Error && (!p.subprojects.is_empty() || !p_docs.is_empty());
+                            li class="sidebar-project-node" {
+                                div class=(if is_project_active { "sidebar-item is-active" } else { "sidebar-item" }) {
+                                    @if p.health != ProjectHealth::Error {
+                                        button
+                                            type="button"
+                                            class="tree-chevron-btn"
+                                            data-tree-toggle=(node_key)
+                                            aria-expanded="true"
+                                            aria-label=(format!("Toggle {project_name}"))
+                                        {
+                                            (icons::tree_chevron())
+                                        }
+                                    }
+                                    a
+                                        href=(format!("/projects/{project_id}"))
+                                        class="sidebar-item-link"
+                                    {
+                                        span class="tree-item-label" { (p.name) }
+                                    }
+                                    @match p.health {
+                                        ProjectHealth::Error => span class="badge badge-error" { "Err" },
+                                        ProjectHealth::Warning => span class="badge badge-warning" { "Warn" },
+                                        ProjectHealth::Healthy => {}
+                                    }
+                                    @if is_active && p.health != ProjectHealth::Error {
+                                        div class="sidebar-item-actions" {
+                                            a
+                                                href=(format!("/projects/{project_id}/settings"))
+                                                class="sidebar-icon-btn"
+                                                aria-label="Project settings"
+                                                title="Settings"
+                                            {
+                                                (icons::settings())
+                                            }
+                                            div class="menu-anchor" {
+                                                button
+                                                    type="button"
+                                                    class="sidebar-icon-btn"
+                                                    data-menu-toggle="active-project-add-menu"
+                                                    aria-haspopup="menu"
+                                                    aria-expanded="false"
+                                                    aria-controls="active-project-add-menu"
+                                                    aria-label="Add to project"
+                                                    title="Add..."
+                                                {
+                                                    (icons::plus())
+                                                }
+                                                div
+                                                    id="active-project-add-menu"
+                                                    class="dropdown-menu"
+                                                    role="menu"
+                                                    hidden
+                                                {
+                                                    a
+                                                        href=(format!("/projects/{project_id}/new"))
+                                                        class="dropdown-menu-item"
+                                                        role="menuitem"
+                                                    {
+                                                        "New Document"
+                                                    }
+                                                    button
+                                                        type="button"
+                                                        class="dropdown-menu-item"
+                                                        role="menuitem"
+                                                        data-open-modal="new-subproject-modal"
+                                                        data-menu-close
+                                                    {
+                                                        "New Subproject"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                @if has_tree {
+                                    div class="tree-children" data-tree-panel=(node_key) {
+                                        div class="tree-children-inner" {
+                                            (sidebar_entry_tree(
+                                                p,
+                                                p_docs,
+                                                None,
+                                                if is_active { ctx.active_subproject_id.as_deref() } else { None },
+                                                if is_active { ctx.active_doc_id.as_deref() } else { None },
+                                            ))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            }
+        }
+    }
+}
+
 pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
     let mut error_count = 0usize;
     let mut warning_count = 0usize;
@@ -139,159 +297,7 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                     }
 
                     div class="workspace-body" {
-                        aside id="workspace-sidebar" class="sidebar" {
-                            div class="sidebar-inner" {
-                                section {
-                                div class="sidebar-section-header" {
-                                    span { "Projects" }
-                                    button
-                                        type="button"
-                                        class="btn btn-sm"
-                                        data-toggle-target="new-project-panel"
-                                    {
-                                        "+ New"
-                                    }
-                                }
-
-                                div id="new-project-panel" class="inline-panel" hidden {
-                                    form
-                                        class="form-stack"
-                                        hx-post="/api/projects"
-                                        hx-swap="none"
-                                    {
-                                        div class="form-error" data-form-error hidden {}
-                                        div class="form-field" {
-                                            label for="new-proj-slug" { "Directory Slug" }
-                                            input id="new-proj-slug" name="slug" type="text" placeholder="my-project" required;
-                                        }
-                                        div class="form-field" {
-                                            label for="new-proj-name" { "Display Name" }
-                                            input id="new-proj-name" name="name" type="text" placeholder="My Project" required;
-                                        }
-                                        @if !ctx.confluence_profiles.is_empty() {
-                                            div class="form-field" {
-                                                label for="new-proj-profile" { "Confluence Profile" }
-                                                select id="new-proj-profile" name="default_confluence_profile" {
-                                                    option value="" { "None" }
-                                                    @for prof in &ctx.confluence_profiles {
-                                                        option value=(prof) { (prof) }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        div class="form-actions" {
-                                            button type="submit" class="btn btn-primary btn-sm" { "Create" }
-                                            button type="button" class="btn btn-sm" data-close-target="new-project-panel" { "Cancel" }
-                                        }
-                                    }
-                                }
-
-                                @if ctx.projects.is_empty() {
-                                    p class="page-subtitle" style="padding: 0 6px;" { "No projects yet." }
-                                } @else {
-                                    ul class="sidebar-list" {
-                                        @for p in &ctx.projects {
-                                            @let project_id = &p.id;
-                                            @let project_name = &p.name;
-                                            @let is_active = ctx.active_project.as_deref() == Some(p.id.as_str());
-                                            @let is_project_active = is_active && ctx.active_subproject_id.is_none() && ctx.active_doc_id.is_none();
-                                            @let node_key = format!("proj:{project_id}");
-                                            @let p_docs = ctx.project_docs.get(&p.id).map(Vec::as_slice).unwrap_or(&[]);
-                                            @let has_tree = p.health != ProjectHealth::Error && (!p.subprojects.is_empty() || !p_docs.is_empty());
-                                            li class="sidebar-project-node" {
-                                                div class=(if is_project_active { "sidebar-item is-active" } else { "sidebar-item" }) {
-                                                    @if p.health != ProjectHealth::Error {
-                                                        button
-                                                            type="button"
-                                                            class="tree-chevron-btn"
-                                                            data-tree-toggle=(node_key)
-                                                            aria-expanded="true"
-                                                            aria-label=(format!("Toggle {project_name}"))
-                                                        {
-                                                            (icons::tree_chevron())
-                                                        }
-                                                    }
-                                                    a
-                                                        href=(format!("/projects/{project_id}"))
-                                                        class="sidebar-item-link"
-                                                    {
-                                                        span class="tree-item-label" { (p.name) }
-                                                    }
-                                                    @match p.health {
-                                                        ProjectHealth::Error => span class="badge badge-error" { "Err" },
-                                                        ProjectHealth::Warning => span class="badge badge-warning" { "Warn" },
-                                                        ProjectHealth::Healthy => {}
-                                                    }
-                                                    @if is_active && p.health != ProjectHealth::Error {
-                                                        div class="sidebar-item-actions" {
-                                                            a
-                                                                href=(format!("/projects/{project_id}/settings"))
-                                                                class="sidebar-icon-btn"
-                                                                aria-label="Project settings"
-                                                                title="Settings"
-                                                            {
-                                                                (icons::settings())
-                                                            }
-                                                            div class="menu-anchor" {
-                                                                button
-                                                                    type="button"
-                                                                    class="sidebar-icon-btn"
-                                                                    data-menu-toggle="active-project-add-menu"
-                                                                    aria-haspopup="menu"
-                                                                    aria-expanded="false"
-                                                                    aria-controls="active-project-add-menu"
-                                                                    aria-label="Add to project"
-                                                                    title="Add..."
-                                                                {
-                                                                    (icons::plus())
-                                                                }
-                                                                div
-                                                                    id="active-project-add-menu"
-                                                                    class="dropdown-menu"
-                                                                    role="menu"
-                                                                    hidden
-                                                                {
-                                                                    a
-                                                                        href=(format!("/projects/{project_id}/new"))
-                                                                        class="dropdown-menu-item"
-                                                                        role="menuitem"
-                                                                    {
-                                                                        "New Document"
-                                                                    }
-                                                                    button
-                                                                        type="button"
-                                                                        class="dropdown-menu-item"
-                                                                        role="menuitem"
-                                                                        data-open-modal="new-subproject-modal"
-                                                                        data-menu-close
-                                                                    {
-                                                                        "New Subproject"
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                                @if has_tree {
-                                                    div class="tree-children" data-tree-panel=(node_key) {
-                                                        div class="tree-children-inner" {
-                                                            (sidebar_entry_tree(
-                                                                p,
-                                                                p_docs,
-                                                                None,
-                                                                if is_active { ctx.active_subproject_id.as_deref() } else { None },
-                                                                if is_active { ctx.active_doc_id.as_deref() } else { None },
-                                                            ))
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            }
-                        }
+                        (render_sidebar(ctx))
 
                         main class="main-content" {
                             @if !all_issues.is_empty() {
