@@ -22,15 +22,14 @@ pub fn build_router(state: AppState) -> Router {
         // Public & static routes
         .route("/health", get(api::health))
         .route("/static/{*path}", get(assets::serve_static))
-        // Server-rendered HTML pages (Maud)
-        .route("/", get(pages::dashboard))
         .merge(page_router())
         .merge(api_router())
         .with_state(state)
 }
 
+// Server-rendered HTML pages (Maud)
 fn page_router() -> Router<AppState> {
-    Router::new().nest(
+    Router::new().route("/", get(pages::dashboard)).nest(
         "/projects/{project_id}",
         Router::new()
             .route("/", get(pages::project_overview))
