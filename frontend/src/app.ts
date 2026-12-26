@@ -47,6 +47,9 @@ function setSidebarCollapsed(collapsed: boolean): void {
     return;
   }
 
+  if (collapsed) {
+    closeAllMenus();
+  }
   document.documentElement.classList.toggle("sidebar-collapsed", collapsed);
   saveSidebarCollapsed(collapsed);
   updateSidebarToggleUI(collapsed, true);
@@ -119,6 +122,55 @@ function initToggleControls(): void {
   });
 }
 
+function closeAllMenus(): void {
+  document.querySelectorAll<HTMLElement>(".sidebar-menu:not([hidden])").forEach((menu) => {
+    menu.setAttribute("hidden", "");
+    const trigger = document.querySelector<HTMLButtonElement>(`[data-menu-toggle="${menu.id}"]`);
+    trigger?.setAttribute("aria-expanded", "false");
+  });
+}
+
+function initMenuControls(): void {
+  document.addEventListener("click", (event: MouseEvent) => {
+    const target = event.target as HTMLElement | null;
+    if (!target) {
+      return;
+    }
+
+    const menuTrigger = target.closest<HTMLButtonElement>("[data-menu-toggle]");
+    if (menuTrigger) {
+      const menuId = menuTrigger.dataset.menuToggle;
+      if (menuId) {
+        const menu = document.getElementById(menuId);
+        if (menu) {
+          const isOpen = !menu.hasAttribute("hidden");
+          closeAllMenus();
+          if (!isOpen) {
+            menu.removeAttribute("hidden");
+            menuTrigger.setAttribute("aria-expanded", "true");
+          }
+        }
+      }
+      return;
+    }
+
+    if (target.closest("[data-menu-close]")) {
+      closeAllMenus();
+      return;
+    }
+
+    if (!target.closest(".sidebar-menu")) {
+      closeAllMenus();
+    }
+  });
+
+  document.addEventListener("keydown", (event: KeyboardEvent) => {
+    if (event.key === "Escape") {
+      closeAllMenus();
+    }
+  });
+}
+
 function initHtmxErrorFeedback(): void {
   document.body.addEventListener("htmx:responseError", (event: Event) => {
     const detail = (event as CustomEvent<{ xhr?: XMLHttpRequest; target?: HTMLElement }>).detail;
@@ -159,6 +211,7 @@ function initHtmxErrorFeedback(): void {
 
 document.addEventListener("DOMContentLoaded", () => {
   initSidebarToggle();
+  initMenuControls();
   initToggleControls();
   initHtmxErrorFeedback();
 });

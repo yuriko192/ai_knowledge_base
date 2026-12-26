@@ -200,15 +200,92 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                                         @for p in &ctx.projects {
                                             @let is_active = ctx.active_project.as_deref() == Some(p.slug.as_str());
                                             li {
-                                                a
-                                                    href=(format!("/projects/{}", p.slug))
-                                                    class=(if is_active { "sidebar-item is-active" } else { "sidebar-item" })
-                                                {
-                                                    span class="tree-item-label" { (p.name) }
+                                                div class=(if is_active { "sidebar-item is-active" } else { "sidebar-item" }) {
+                                                    a
+                                                        href=(format!("/projects/{}", p.slug))
+                                                        class="sidebar-item-link"
+                                                    {
+                                                        span class="tree-item-label" { (p.name) }
+                                                    }
                                                     @match p.health {
                                                         ProjectHealth::Error => span class="badge badge-error" { "Err" },
                                                         ProjectHealth::Warning => span class="badge badge-warning" { "Warn" },
-                                                        ProjectHealth::Healthy => span class="badge badge-neutral" { (p.document_count) },
+                                                        ProjectHealth::Healthy => {}
+                                                    }
+                                                    @if is_active && p.health != ProjectHealth::Error {
+                                                        div class="sidebar-item-actions" {
+                                                            a
+                                                                href=(format!("/projects/{}/settings", p.slug))
+                                                                class="sidebar-icon-btn"
+                                                                aria-label="Project settings"
+                                                                title="Settings"
+                                                            {
+                                                                svg
+                                                                    width="14"
+                                                                    height="14"
+                                                                    viewBox="0 0 24 24"
+                                                                    fill="none"
+                                                                    stroke="currentColor"
+                                                                    stroke-width="2"
+                                                                    stroke-linecap="round"
+                                                                    stroke-linejoin="round"
+                                                                    aria-hidden="true"
+                                                                {
+                                                                    circle cx="12" cy="12" r="3" {}
+                                                                    path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" {}
+                                                                }
+                                                            }
+                                                            div class="sidebar-menu-anchor" {
+                                                                button
+                                                                    type="button"
+                                                                    class="sidebar-icon-btn"
+                                                                    data-menu-toggle="active-project-add-menu"
+                                                                    aria-haspopup="menu"
+                                                                    aria-expanded="false"
+                                                                    aria-controls="active-project-add-menu"
+                                                                    aria-label="Add to project"
+                                                                    title="Add..."
+                                                                {
+                                                                    svg
+                                                                        width="14"
+                                                                        height="14"
+                                                                        viewBox="0 0 24 24"
+                                                                        fill="none"
+                                                                        stroke="currentColor"
+                                                                        stroke-width="2"
+                                                                        stroke-linecap="round"
+                                                                        stroke-linejoin="round"
+                                                                        aria-hidden="true"
+                                                                    {
+                                                                        line x1="12" y1="5" x2="12" y2="19" {}
+                                                                        line x1="5" y1="12" x2="19" y2="12" {}
+                                                                    }
+                                                                }
+                                                                div
+                                                                    id="active-project-add-menu"
+                                                                    class="sidebar-menu"
+                                                                    role="menu"
+                                                                    hidden
+                                                                {
+                                                                    a
+                                                                        href=(format!("/projects/{}/new", p.slug))
+                                                                        class="sidebar-menu-item"
+                                                                        role="menuitem"
+                                                                    {
+                                                                        "New Document"
+                                                                    }
+                                                                    button
+                                                                        type="button"
+                                                                        class="sidebar-menu-item"
+                                                                        role="menuitem"
+                                                                        data-toggle-target="new-subproject-panel"
+                                                                        data-menu-close
+                                                                    {
+                                                                        "New Subproject"
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -222,11 +299,6 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                                     section {
                                         div class="sidebar-section-header" {
                                             span { (active.name) }
-                                        }
-                                        div class="sidebar-actions" {
-                                            a href=(format!("/projects/{}/new", active.slug)) class="btn btn-primary btn-sm" { "+ Doc" }
-                                            button type="button" class="btn btn-sm" data-toggle-target="new-subproject-panel" { "+ Sub" }
-                                            a href=(format!("/projects/{}/settings", active.slug)) class="btn btn-sm" { "Settings" }
                                         }
 
                                         div id="new-subproject-panel" class="inline-panel" hidden {
