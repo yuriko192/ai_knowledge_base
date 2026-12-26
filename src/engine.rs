@@ -149,32 +149,12 @@ impl KnowledgeEngine {
     }
 
     pub async fn list_project_summaries(&self) -> Vec<DiscoveredProjectSummary> {
-        let snapshot: Vec<(
-            String,
-            String,
-            String,
-            ProjectHealth,
-            Vec<HealthIssue>,
-            Option<Arc<ProjectHandle>>,
-        )> = {
+        let snapshot: Vec<ProjectSnapshot> = {
             let guard = self.projects.read().await;
             let slug_to_id = self.slug_to_id.read().await;
             guard
                 .values()
-                .map(|p| {
-                    let id = slug_to_id
-                        .get(&p.slug)
-                        .cloned()
-                        .unwrap_or_else(|| p.slug.clone());
-                    (
-                        id,
-                        p.slug.clone(),
-                        p.name.clone(),
-                        p.health,
-                        p.issues.clone(),
-                        p.handle.clone(),
-                    )
-                })
+                .map(|p| snapshot_project(p, &slug_to_id))
                 .collect()
         };
 
@@ -708,6 +688,33 @@ fn validate_new_subproject_dir(target_dir: &Path, rel: &RelPath, project_slug: &
         )));
     }
     Ok(())
+}
+
+type ProjectSnapshot = (
+    String,
+    String,
+    String,
+    ProjectHealth,
+    Vec<HealthIssue>,
+    Option<Arc<ProjectHandle>>,
+);
+
+fn snapshot_project(
+    project: &DiscoveredProject,
+    slug_to_id: &BTreeMap<String, String>,
+) -> ProjectSnapshot {
+    let id = slug_to_id
+        .get(&project.slug)
+        .cloned()
+        .unwrap_or_else(|| project.slug.clone());
+    (
+        id,
+        project.slug.clone(),
+        project.name.clone(),
+        project.health,
+        project.issues.clone(),
+        project.handle.clone(),
+    )
 }
 
 #[cfg(test)]
