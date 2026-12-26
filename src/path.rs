@@ -24,28 +24,8 @@ impl RelPath {
     pub fn parse(raw: &str) -> Result<Self> {
         validate_raw_path(raw)?;
 
-        let segments: Vec<&str> = raw.split('/').collect();
-        for (idx, seg) in segments.iter().enumerate() {
-            if seg.is_empty() {
-                return Err(EngineError::InvalidPath(format!(
-                    "path '{raw}' contains an empty segment"
-                )));
-            }
-            if *seg == "." || *seg == ".." {
-                return Err(EngineError::InvalidPath(format!(
-                    "path '{raw}' must not contain '.' or '..' segments"
-                )));
-            }
-            if seg.starts_with('.') {
-                return Err(EngineError::InvalidPath(format!(
-                    "path '{raw}' must not contain hidden segment '{seg}'"
-                )));
-            }
-            if idx == 0 && *seg == RESERVED_ASSETS_DIR {
-                return Err(EngineError::InvalidPath(format!(
-                    "'{RESERVED_ASSETS_DIR}' is reserved for attachments"
-                )));
-            }
+        for (idx, seg) in raw.split('/').enumerate() {
+            validate_segment(raw, idx, seg)?;
         }
 
         Ok(Self(raw.to_string()))
@@ -152,6 +132,30 @@ fn validate_raw_path(raw: &str) -> Result<()> {
     if raw.starts_with('/') || raw.ends_with('/') {
         return Err(EngineError::InvalidPath(format!(
             "path '{raw}' must not have a leading or trailing '/'"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_segment(raw: &str, idx: usize, seg: &str) -> Result<()> {
+    if seg.is_empty() {
+        return Err(EngineError::InvalidPath(format!(
+            "path '{raw}' contains an empty segment"
+        )));
+    }
+    if seg == "." || seg == ".." {
+        return Err(EngineError::InvalidPath(format!(
+            "path '{raw}' must not contain '.' or '..' segments"
+        )));
+    }
+    if seg.starts_with('.') {
+        return Err(EngineError::InvalidPath(format!(
+            "path '{raw}' must not contain hidden segment '{seg}'"
+        )));
+    }
+    if idx == 0 && seg == RESERVED_ASSETS_DIR {
+        return Err(EngineError::InvalidPath(format!(
+            "'{RESERVED_ASSETS_DIR}' is reserved for attachments"
         )));
     }
     Ok(())
