@@ -39,38 +39,41 @@ pub fn build_router(state: AppState) -> Router {
             "/projects/{project_id}/doc/{id}/edit",
             get(pages::document_edit),
         )
-        .merge(api_router())
+        .nest("/api", api_router())
         .with_state(state)
 }
 
 // API & HTMX endpoints (Phase 5 wraps /api/* with Cookie + Ed25519 signing)
 fn api_router() -> Router<AppState> {
     Router::new()
-        .route("/api/system/projects", get(api::list_projects))
-        .route("/api/system/projects/refresh", post(api::refresh_projects))
-        .route("/api/preview", post(api::preview_markdown))
-        .route("/api/projects", post(api::create_project))
-        .nest("/api/projects/{project_id}", project_router())
+        .route("/system/projects", get(api::list_projects))
+        .route("/system/projects/refresh", post(api::refresh_projects))
+        .route("/preview", post(api::preview_markdown))
+        .route("/projects", post(api::create_project))
+        .merge(project_router())
 }
 
 fn project_router() -> Router<AppState> {
-    Router::new()
-        .route("/config", put(api::update_project_config))
-        .route("/rename", post(api::rename_project))
-        .route("/subprojects", post(api::create_subproject))
-        .route("/subprojects/rename", post(api::rename_subproject))
-        .route("/order", put(api::reorder_entries))
-        .route(
-            "/documents",
-            get(api::list_documents).post(api::create_document),
-        )
-        .route(
-            "/documents/{id}",
-            get(api::read_document)
-                .put(api::update_document)
-                .delete(api::delete_document),
-        )
-        .route("/documents/{id}/move", post(api::move_document))
+    Router::new().nest(
+        "/projects/{project_id}",
+        Router::new()
+            .route("/config", put(api::update_project_config))
+            .route("/rename", post(api::rename_project))
+            .route("/subprojects", post(api::create_subproject))
+            .route("/subprojects/rename", post(api::rename_subproject))
+            .route("/order", put(api::reorder_entries))
+            .route(
+                "/documents",
+                get(api::list_documents).post(api::create_document),
+            )
+            .route(
+                "/documents/{id}",
+                get(api::read_document)
+                    .put(api::update_document)
+                    .delete(api::delete_document),
+            )
+            .route("/documents/{id}/move", post(api::move_document)),
+    )
 }
 
 pub async fn run_server(engine: Arc<KnowledgeEngine>, host: &str, port: u16) -> Result<()> {
