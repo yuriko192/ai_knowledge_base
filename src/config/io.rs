@@ -39,3 +39,23 @@ pub fn write_yaml_atomic<T: Serialize>(target: &Path, value: &T) -> Result<()> {
     })?;
     write_bytes_atomic(target, yaml.as_bytes())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::write_bytes_atomic;
+
+    #[test]
+    fn a_failed_write_keeps_the_target_and_leaves_no_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("a.md");
+        write_bytes_atomic(&target, b"one").unwrap();
+        write_bytes_atomic(&target, b"two").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"two");
+
+        let blocked = dir.path().join("folder");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(write_bytes_atomic(&blocked, b"x").is_err());
+        assert!(blocked.is_dir());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+}

@@ -142,3 +142,66 @@ impl IntoResponse for EngineError {
         (status, Json(body)).into_response()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_error_maps_to_its_documented_code_and_status() {
+        let text = || "x".to_string();
+        let io = || std::io::Error::other("x");
+        for (err, code, status) in [
+            (EngineError::InvalidPath(text()), "INVALID_INPUT", 400),
+            (EngineError::InvalidConfig(text()), "INVALID_INPUT", 400),
+            (
+                EngineError::InvalidFrontmatter {
+                    field: "title",
+                    path: text(),
+                },
+                "INVALID_INPUT",
+                400,
+            ),
+            (
+                EngineError::UnsupportedContentType,
+                "UNSUPPORTED_MEDIA_TYPE",
+                415,
+            ),
+            (EngineError::ProjectNotFound(text()), "NOT_FOUND", 404),
+            (EngineError::SubprojectNotFound(text()), "NOT_FOUND", 404),
+            (EngineError::DocumentNotFound(text()), "NOT_FOUND", 404),
+            (
+                EngineError::ProjectUnhealthy {
+                    slug: text(),
+                    reason: text(),
+                },
+                "PROJECT_UNHEALTHY",
+                503,
+            ),
+            (EngineError::AlreadyExists(text()), "ALREADY_EXISTS", 409),
+            (
+                EngineError::UnsupportedSchemaVersion {
+                    found: 3,
+                    supported: 2,
+                },
+                "STORAGE_CORRUPTION",
+                500,
+            ),
+            (
+                EngineError::DatabaseCorruption(text()),
+                "STORAGE_CORRUPTION",
+                500,
+            ),
+            (EngineError::Io(io()), "INTERNAL_ERROR", 500),
+            (EngineError::io_path("x", io()), "INTERNAL_ERROR", 500),
+            (
+                EngineError::Database(rusqlite::Error::QueryReturnedNoRows),
+                "INTERNAL_ERROR",
+                500,
+            ),
+        ] {
+            assert_eq!(err.code(), code, "{err}");
+            assert_eq!(err.status_code().as_u16(), status, "{err}");
+        }
+    }
+}

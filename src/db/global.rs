@@ -88,3 +88,28 @@ pub fn ensure_project_id(conn: &Connection, slug: &str, name: &str) -> Result<St
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_project_id_depends_on_the_folder_and_not_on_the_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = {
+            let conn = open_global_db(dir.path()).unwrap();
+            ensure_project_id(&conn, "big", "Big").unwrap()
+        };
+        assert!(Uuid::parse_str(&id).is_ok());
+
+        let conn = open_global_db(dir.path()).unwrap();
+        assert_eq!(ensure_project_id(&conn, "big", "Renamed").unwrap(), id);
+        assert_ne!(ensure_project_id(&conn, "big-2", "Renamed").unwrap(), id);
+        let name: String = conn
+            .query_row("SELECT name FROM projects WHERE id = ?1", [&id], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(name, "Renamed");
+    }
+}

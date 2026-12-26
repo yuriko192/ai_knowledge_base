@@ -270,4 +270,20 @@ mod tests {
         );
         assert_eq!(with_document_moved(text, "other.md", None), None);
     }
+
+    #[test]
+    fn only_markdown_and_folder_bullets_are_entries() {
+        let text = "# Index\n- a.md\n- see the docs\n- folder/\n- image.png\na.md\n- sub/b.md\n";
+        assert_eq!(parse_order(text), ["a.md", "folder", "sub/b.md"]);
+    }
+
+    #[test]
+    #[ignore = "spec 3.5: CRLF becomes LF"]
+    fn reordering_keeps_windows_line_endings() {
+        let a = doc("a.md");
+        assert_eq!(
+            with_folder_order("Intro\r\n- a.md\r\n", None, &[ProjectEntry::Document(&a)]),
+            "Intro\r\n- a.md\r\n"
+        );
+    }
 }

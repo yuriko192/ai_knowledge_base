@@ -258,4 +258,136 @@ mod tests {
             assert!(!new_tab(href), "{href}");
         }
     }
+
+    fn has_script_warning(markdown: &str) -> bool {
+        !render_html(markdown).warnings.is_empty()
+    }
+
+    #[test]
+    fn gfm_extensions_are_enabled_and_frontmatter_is_stripped() {
+        let html = render_html(
+            "---\ntitle: Hidden\n---\n| a |\n| - |\n| b |\n\n~~gone~~\n\n- [x] done\n\nnote[^1]\n\n[^1]: foot\n",
+        )
+        .html;
+        for expected in [
+            "<table>",
+            "<del>gone</del>",
+            "type=\"checkbox\"",
+            "footnote",
+        ] {
+            assert!(html.contains(expected), "{expected}: {html}");
+        }
+        assert!(!html.contains("Hidden"), "{html}");
+    }
+
+    #[test]
+    fn comments_and_raw_html_are_shown_as_text() {
+        for markdown in ["<!-- note -->", "text <!-- note --> text"] {
+            let rendered = render_html(markdown);
+            assert!(
+                rendered.html.contains("&lt;!-- note --&gt;"),
+                "{}",
+                rendered.html
+            );
+            assert!(!rendered.html.contains("<!--"), "{}", rendered.html);
+            assert!(rendered.warnings.is_empty());
+        }
+        let html = render_html("<div class=\"a\">'x' & y</div>").html;
+        assert!(html.contains("visible-raw-html"), "{html}");
+        assert!(!html.contains("<div"), "{html}");
+    }
+
+    #[test]
+    fn active_script_content_is_neutralized_and_reported() {
+        for markdown in [
+            "<script>alert(1)</script>",
+            "text <script>alert(1)</script>",
+            "<img src=x onerror=alert(1)>",
+            "text <b onclick = 'x()'>b</b>",
+            "[x](javascript:alert(1))",
+            "[x](JaVaScRiPt:alert(1))",
+            "![x](vbscript:x)",
+        ] {
+            let rendered = render_html(markdown);
+            assert_eq!(rendered.warnings.len(), 1, "{markdown}");
+            for unsafe_part in [
+                "<script",
+                "<img src=x",
+                "<b ",
+                "=\"javascript:",
+                "=\"JaVa",
+                "=\"vbscript:",
+            ] {
+                assert!(!rendered.html.contains(unsafe_part), "{}", rendered.html);
+            }
+        }
+    }
+
+    #[test]
+    fn code_examples_do_not_cause_a_warning() {
+        for markdown in [
+            "```html\n<script>alert(1)</script>\n<img onerror=x>\n```",
+            "    <script>alert(1)</script>",
+            "Use `<script>` or `onclick=x`.",
+            "Set online = yes",
+        ] {
+            assert!(!has_script_warning(markdown), "{markdown}");
+        }
+    }
+
+    #[test]
+    #[ignore = "spec 7: the line is treated as one comment"]
+    fn handlers_between_two_comments_are_still_reported() {
+        assert!(has_script_warning(
+            "<!-- a --><img src=x onerror=alert(1)><!-- b -->"
+        ));
+    }
+
+    #[test]
+    #[ignore = "spec 7: names like oncut are not detected"]
+    fn handlers_with_short_names_are_reported() {
+        assert!(has_script_warning("<input oncut=alert(1)>"));
+    }
+
+    #[test]
+    fn only_safe_url_schemes_are_kept() {
+        for url in [
+            "https://a.dev",
+            "mailto:a@b.dev",
+            "../a.md",
+            "a.md#x",
+            "#top",
+        ] {
+            assert!(
+                render_html(&format!("[x]({url})"))
+                    .html
+                    .contains(&format!("href=\"{url}\""))
+            );
+            assert!(
+                render_html(&format!("![x]({url})"))
+                    .html
+                    .contains(&format!("src=\"{url}\""))
+            );
+        }
+        for url in ["data:text/html,x", "file:///etc/passwd", "ftp://a.dev"] {
+            assert!(
+                !render_html(&format!("[x]({url})")).html.contains(url),
+                "{url}"
+            );
+            assert!(
+                !render_html(&format!("![x]({url})")).html.contains(url),
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn link_rewriting_does_not_touch_images() {
+        let html = super::render_html_with_links("[x](a.md) ![y](a.md)", |href| {
+            (href == "a.md").then(|| "/doc/1".to_string())
+        })
+        .html;
+        assert!(html.contains("href=\"/doc/1\""), "{html}");
+        assert!(html.contains("src=\"a.md\""), "{html}");
+    }
 }

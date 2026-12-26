@@ -86,3 +86,54 @@ pub fn save_project_config(project_dir: &Path, config: &ProjectConfig) -> Result
     config.validate(&config_path)?;
     write_yaml_atomic(&config_path, config)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load(yaml: &str) -> Result<ProjectConfig> {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(PROJECT_CONFIG_FILE), yaml).unwrap();
+        load_project_config(dir.path())
+    }
+
+    #[test]
+    fn only_the_name_is_required() {
+        let cfg = load("name: Big Project\n").unwrap();
+        assert_eq!(cfg.name, "Big Project");
+        assert!(cfg.default_confluence_profile.is_none());
+        assert!(cfg.embeddings.is_none());
+        assert!(cfg.subprojects.is_empty());
+    }
+
+    #[test]
+    fn optional_blocks_survive_a_round_trip() {
+        let cfg = load(
+            "name: Big\ndefault_confluence_profile: work\nembeddings:\n  model: custom\nsubprojects:\n  billing/payments:\n    name: Payments\n",
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        save_project_config(dir.path(), &cfg).unwrap();
+        let reloaded = load_project_config(dir.path()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&reloaded).unwrap(),
+            serde_json::to_value(&cfg).unwrap()
+        );
+        assert_eq!(reloaded.embeddings.unwrap().model, "custom");
+    }
+
+    #[test]
+    fn invalid_names_and_subproject_keys_are_rejected() {
+        for yaml in [
+            "subprojects: {}\n",
+            "name: '  '\n",
+            "name: P\nsubprojects:\n  a:\n    name: ' '\n",
+            "name: P\nsubprojects:\n  .git:\n    name: A\n",
+            "name: P\nsubprojects:\n  _assets:\n    name: A\n",
+            "name: P\nsubprojects:\n  ../up:\n    name: A\n",
+        ] {
+            let err = load(yaml).unwrap_err();
+            assert!(matches!(err, EngineError::InvalidConfig(_)), "{yaml}");
+        }
+    }
+}

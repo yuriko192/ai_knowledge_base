@@ -160,3 +160,67 @@ async fn run_serve(
 
     run_server(Arc::new(engine), &host, port).await
 }
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::*;
+
+    #[test]
+    fn data_dir_comes_from_the_flag_then_the_environment_then_the_default() {
+        let command = Cli::command();
+        let arg = command
+            .get_arguments()
+            .find(|arg| arg.get_id() == "data_dir")
+            .unwrap();
+        assert_eq!(arg.get_env().unwrap(), "AI_KNOWLEDGE_DIR");
+        assert_eq!(arg.get_default_values(), ["./data"]);
+
+        for args in [
+            ["ai_knowledge", "--data-dir", "/x", "status"],
+            ["ai_knowledge", "status", "--data-dir", "/x"],
+        ] {
+            assert_eq!(Cli::parse_from(args).data_dir, PathBuf::from("/x"));
+        }
+    }
+
+    #[test]
+    fn subcommands_and_overrides_are_parsed() {
+        assert!(Cli::parse_from(["ai_knowledge"]).command.is_none());
+        let serve = Cli::parse_from([
+            "ai_knowledge",
+            "serve",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "1",
+        ]);
+        assert!(matches!(
+            serve.command,
+            Some(Commands::Serve { host: Some(host), port: Some(1) }) if host == "127.0.0.1"
+        ));
+        let status = Cli::parse_from(["ai_knowledge", "status", "--json"]);
+        assert!(matches!(
+            status.command,
+            Some(Commands::Status { json: true })
+        ));
+    }
+
+    #[test]
+    fn init_can_run_twice_but_refuses_an_invalid_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        run_init(data_dir.clone()).unwrap();
+        run_init(data_dir.clone()).unwrap();
+
+        let file = data_dir.join("config.yaml");
+        std::fs::write(&file, "server:\n  port: 0\n").unwrap();
+        let err = run_init(data_dir).unwrap_err();
+        assert!(err.to_string().contains("config.yaml"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "server:\n  port: 0\n"
+        );
+    }
+}

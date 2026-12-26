@@ -286,3 +286,89 @@ pub fn fs_rel_to_string(project_root: &Path, full_path: &Path) -> Option<String>
         Some(parts.join("/"))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rel_path_accepts_only_normalized_visible_paths() {
+        for ok in ["a", "a/b/c.md", "billing-service/payments", "café/x.md"] {
+            assert_eq!(RelPath::parse(ok).unwrap().as_str(), ok);
+        }
+        for bad in [
+            "",
+            "/a",
+            "a/",
+            "a//b",
+            ".",
+            "..",
+            "a/./b",
+            "a/../b",
+            "../a",
+            ".git",
+            "a/.hidden",
+            "a\\b",
+            "a\0b",
+            "_assets",
+            "_assets/flow.png",
+        ] {
+            let err = RelPath::parse(bad).unwrap_err();
+            assert!(matches!(err, EngineError::InvalidPath(_)), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_top_level_assets_folder_is_reserved() {
+        assert!(RelPath::parse("billing/_assets").is_ok());
+    }
+
+    #[test]
+    fn document_paths_need_a_lowercase_md_suffix_and_a_free_name() {
+        for ok in ["a.md", "sub/a.md", "sub/_index.md"] {
+            assert!(RelPath::parse_doc(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "a.txt",
+            "a.MD",
+            "a",
+            "config.yaml",
+            "knowledge.db",
+            "knowledge.db-wal",
+            "_index.md",
+            "sub/.md",
+        ] {
+            assert!(RelPath::parse_doc(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn project_slug_is_one_visible_folder_name() {
+        for ok in ["big-project", "Big Project", "café"] {
+            assert!(validate_project_slug(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", ".", "..", ".hidden", "a/b", "a\\b", "a\0"] {
+            assert!(validate_project_slug(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_that_leave_the_project_are_rejected() {
+        let outside = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        std::fs::create_dir(root.join("inside")).unwrap();
+        std::fs::write(outside.path().join("secret.md"), "secret").unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.join("out")).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("secret.md"), root.join("link.md")).unwrap();
+        std::os::unix::fs::symlink(root.join("inside"), root.join("alias")).unwrap();
+
+        for bad in ["out", "out/new.md", "out/new/deep.md", "link.md"] {
+            assert!(ensure_within_root(root, &root.join(bad)).is_err(), "{bad}");
+        }
+        for ok in ["inside/new.md", "new/deep/a.md", "alias/a.md"] {
+            assert!(ensure_within_root(root, &root.join(ok)).is_ok(), "{ok}");
+        }
+    }
+}

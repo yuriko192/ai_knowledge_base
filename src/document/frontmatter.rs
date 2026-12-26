@@ -184,3 +184,133 @@ pub fn parse_frontmatter(raw: &str, rel_path: &RelPath) -> ParsedFrontmatter {
         updated_at: text("updated_at").and_then(normalize_timestamp),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(raw: &str) -> ParsedFrontmatter {
+        parse_frontmatter(
+            raw,
+            &RelPath::parse("billing-service/invoicing.md").unwrap(),
+        )
+    }
+
+    #[test]
+    fn frontmatter_needs_both_fences_at_the_start() {
+        assert_eq!(
+            split_frontmatter("---\ntitle: A\n---\nbody"),
+            (Some("title: A\n"), "body")
+        );
+        assert_eq!(
+            split_frontmatter("---\r\ntitle: A\r\n---\r\nbody"),
+            (Some("title: A\r\n"), "body")
+        );
+        assert_eq!(split_frontmatter("---\na: 1\n---"), (Some("a: 1\n"), ""));
+        for raw in [
+            "body",
+            "\n---\na: 1\n---\n",
+            "---\na: 1\n",
+            "----\na: 1\n---\n",
+        ] {
+            assert_eq!(split_frontmatter(raw), (None, raw));
+        }
+    }
+
+    #[test]
+    fn title_falls_back_to_the_filename() {
+        let title = |raw: &str| parse(raw).title.unwrap();
+        assert_eq!(title("---\ntitle: Real\n---\n"), "Real");
+        for raw in [
+            "body",
+            "---\ntitle: ''\n---\n",
+            "---\ntitle: '  '\n---\n",
+            "---\ntitle: 2026\n---\n",
+            "---\ntitle: [broken\n---\n",
+        ] {
+            assert_eq!(title(raw), "invoicing", "{raw}");
+        }
+    }
+
+    #[test]
+    fn tags_are_trimmed_and_deduplicated_and_skip_other_types() {
+        assert_eq!(
+            parse("---\ntags: [b, ' a ', 7, b, null, '', a]\n---\n").tags,
+            ["b", "a"]
+        );
+        for raw in ["body", "---\ntags: b\n---\n", "---\ntags: [b\n---\n"] {
+            assert!(parse(raw).tags.is_empty(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn only_a_uuid_counts_as_a_document_id() {
+        let id = "7f0c1d5e-3a0b-4a53-9c53-0f3b7c1f0a11";
+        assert_eq!(
+            parse(&format!("---\nid: {id}\n---\n")).id.as_deref(),
+            Some(id)
+        );
+        assert_eq!(parse("---\nid: my-key\n---\n").id, None);
+    }
+
+    #[test]
+    fn setting_a_field_changes_only_its_line() {
+        let raw = "---\n# note\nspace_key: ENG\nupdated_at: old # keep\nratio: 1.50\nconfluence_page_id: 0012\n---\n\nbody\n";
+        assert_eq!(
+            set_frontmatter_field(raw, "updated_at", "new"),
+            raw.replace("old", "new")
+        );
+        assert_eq!(
+            set_frontmatter_field("---\r\na: 1\r\n---\r\nbody\r\n", "b", "x"),
+            "---\r\na: 1\r\nb: x\r\n---\r\nbody\r\n"
+        );
+    }
+
+    #[test]
+    fn a_missing_block_is_added_and_a_broken_one_is_left_alone() {
+        assert_eq!(
+            set_frontmatter_field("body", "title", "A"),
+            "---\ntitle: A\n---\n\nbody"
+        );
+        for raw in ["---\ntitle: [broken\n---\nbody", "---\n- a\n- b\n---\nbody"] {
+            assert_eq!(set_frontmatter_field(raw, "title", "A"), raw);
+        }
+    }
+
+    #[test]
+    fn values_that_yaml_would_misread_still_come_back_exactly() {
+        for title in [
+            "a: b",
+            "yes",
+            "2026",
+            "# x",
+            "- x",
+            "say \"hi\"",
+            "null",
+            "a #b",
+        ] {
+            for raw in [
+                "body",
+                "---\ntitle: old\n---\n",
+                "---\ntitle: >\n  old\n  text\n---\n",
+            ] {
+                let updated = set_frontmatter_field(raw, "title", title);
+                assert_eq!(parse(&updated).title.as_deref(), Some(title), "{updated}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "spec 6.1: the fences are rewritten"]
+    fn a_field_edit_keeps_the_line_endings_of_other_lines() {
+        for raw in [
+            "---\nupdated_at: old\n---\nwindows\r\nline\n",
+            "---\nupdated_at: old\n---",
+        ] {
+            assert_eq!(
+                set_frontmatter_field(raw, "updated_at", "new"),
+                raw.replace("old", "new")
+            );
+        }
+    }
+}
