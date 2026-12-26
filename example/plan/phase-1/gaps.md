@@ -1,6 +1,6 @@
 # Phase 1 Open Gaps
 
-Compares the code at `a3589e9c` (branch `enhancement/phase-1-rework`) with the [Phase 1 spec](spec.md) and the [Phase 2 spec](../phase-2/spec.md), checked on 2026-12-26. Older findings, now resolved, are in [`drift.md`](drift.md).
+Compares the code at `a3589e9c` (branch `enhancement/phase-1-rework`) with the [Phase 1 spec](spec.md) and the [Phase 2 spec](../phase-2/spec.md), checked on 2026-12-26.
 
 **Every item here needs a decision from the user**: fix the code, or change the spec. Until then, do not change the code, the spec or the tests for it.
 
