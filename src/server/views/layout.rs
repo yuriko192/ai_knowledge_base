@@ -110,6 +110,8 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                                 span class="brand-mark" { "ak" }
                                 span { "AI Knowledge" }
                             }
+                        }
+                        div class="topbar-center" {
                             @if !ctx.breadcrumbs.is_empty() {
                                 nav class="breadcrumbs" aria-label="Breadcrumb" {
                                     @for (idx, crumb) in ctx.breadcrumbs.iter().enumerate() {

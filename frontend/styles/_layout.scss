@@ -9,9 +9,9 @@
   top: 0;
   z-index: 30;
   height: var(--topbar-height);
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr);
   align-items: center;
-  justify-content: space-between;
   gap: 16px;
   padding: 0 20px;
   background: var(--bg-surface);
@@ -24,6 +24,16 @@
   align-items: center;
   gap: 12px;
   min-width: 0;
+  justify-self: start;
+}
+
+.topbar-center {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  max-width: 100%;
+  justify-self: center;
 }
 
 .sidebar-toggle {
@@ -97,10 +107,12 @@ html.sidebar-collapsed .sidebar-toggle-icon {
 .breadcrumbs {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
   color: var(--text-muted);
   font-size: 13px;
   min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -124,6 +136,7 @@ html.sidebar-collapsed .sidebar-toggle-icon {
   align-items: center;
   gap: 10px;
   flex-shrink: 0;
+  justify-self: end;
 }
 
 .workspace-body {

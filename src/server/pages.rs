@@ -87,10 +87,7 @@ pub async fn project_overview(
                 &state,
                 None,
                 None,
-                vec![
-                    Breadcrumb::link("Projects", "/"),
-                    Breadcrumb::current("Not Found"),
-                ],
+                vec![Breadcrumb::current("Not Found")],
                 "Project Not Found",
             )
             .await;
@@ -98,10 +95,7 @@ pub async fn project_overview(
         }
     };
 
-    let breadcrumbs = vec![
-        Breadcrumb::link("Projects", "/"),
-        Breadcrumb::current(&summary.name),
-    ];
+    let breadcrumbs = vec![Breadcrumb::current(&summary.name)];
     let shell = build_shell(&state, Some(&slug), None, breadcrumbs, &summary.name).await;
 
     if summary.health == ProjectHealth::Error {
@@ -127,7 +121,7 @@ pub async fn project_settings(
                 &state,
                 None,
                 None,
-                vec![Breadcrumb::link("Projects", "/"), Breadcrumb::current("Error")],
+                vec![Breadcrumb::current("Error")],
                 "Error",
             )
             .await;
@@ -136,7 +130,6 @@ pub async fn project_settings(
     };
 
     let breadcrumbs = vec![
-        Breadcrumb::link("Projects", "/"),
         Breadcrumb::link(&summary.name, format!("/projects/{slug}")),
         Breadcrumb::current("Settings"),
     ];
@@ -178,7 +171,7 @@ pub async fn new_document_page(
                 &state,
                 None,
                 None,
-                vec![Breadcrumb::link("Projects", "/"), Breadcrumb::current("Error")],
+                vec![Breadcrumb::current("Error")],
                 "Error",
             )
             .await;
@@ -187,7 +180,6 @@ pub async fn new_document_page(
     };
 
     let breadcrumbs = vec![
-        Breadcrumb::link("Projects", "/"),
         Breadcrumb::link(&summary.name, format!("/projects/{slug}")),
         Breadcrumb::current("New Document"),
     ];
@@ -220,7 +212,7 @@ pub async fn document_view(
                 &state,
                 None,
                 None,
-                vec![Breadcrumb::link("Projects", "/"), Breadcrumb::current("Error")],
+                vec![Breadcrumb::current("Error")],
                 "Error",
             )
             .await;
@@ -233,10 +225,7 @@ pub async fn document_view(
             &state,
             Some(&slug),
             None,
-            vec![
-                Breadcrumb::link("Projects", "/"),
-                Breadcrumb::current(&summary.name),
-            ],
+            vec![Breadcrumb::current(&summary.name)],
             &summary.name,
         )
         .await;
@@ -251,7 +240,6 @@ pub async fn document_view(
                 Some(&slug),
                 None,
                 vec![
-                    Breadcrumb::link("Projects", "/"),
                     Breadcrumb::link(&summary.name, format!("/projects/{slug}")),
                     Breadcrumb::current("Document Not Found"),
                 ],
@@ -262,10 +250,7 @@ pub async fn document_view(
         }
     };
 
-    let mut breadcrumbs = vec![
-        Breadcrumb::link("Projects", "/"),
-        Breadcrumb::link(&summary.name, format!("/projects/{slug}")),
-    ];
+    let mut breadcrumbs = vec![Breadcrumb::link(&summary.name, format!("/projects/{slug}"))];
     if let Some(sp) = &doc.subproject_id {
         for part in sp.split('/') {
             breadcrumbs.push(Breadcrumb::current(part));
@@ -300,7 +285,7 @@ pub async fn document_edit(
                 &state,
                 None,
                 None,
-                vec![Breadcrumb::link("Projects", "/"), Breadcrumb::current("Error")],
+                vec![Breadcrumb::current("Error")],
                 "Error",
             )
             .await;
@@ -313,10 +298,7 @@ pub async fn document_edit(
             &state,
             Some(&slug),
             None,
-            vec![
-                Breadcrumb::link("Projects", "/"),
-                Breadcrumb::current(&summary.name),
-            ],
+            vec![Breadcrumb::current(&summary.name)],
             &summary.name,
         )
         .await;
@@ -331,7 +313,6 @@ pub async fn document_edit(
                 Some(&slug),
                 None,
                 vec![
-                    Breadcrumb::link("Projects", "/"),
                     Breadcrumb::link(&summary.name, format!("/projects/{slug}")),
                     Breadcrumb::current("Document Not Found"),
                 ],
@@ -344,7 +325,6 @@ pub async fn document_edit(
 
     let file_name = doc.rel_path.rsplit('/').next().unwrap_or(&doc.rel_path);
     let breadcrumbs = vec![
-        Breadcrumb::link("Projects", "/"),
         Breadcrumb::link(&summary.name, format!("/projects/{slug}")),
         Breadcrumb::link(file_name, format!("/projects/{slug}/doc/{}", doc.id)),
         Breadcrumb::current("Edit"),
