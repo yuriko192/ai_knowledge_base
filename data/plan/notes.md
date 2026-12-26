@@ -682,7 +682,7 @@ All tables live inside `<project>/knowledge.db` (WAL mode). No explicit SQLite `
 
 ## 10. Implementation Phases & Milestones
 
-Implementation is broken into **10 incremental phases**, designed so **Phase 1 ships the foundational Web UI right away**—allowing every subsequent phase's work to be reviewed and tested directly through the browser UI.
+Implementation is broken into **12 incremental phases**, designed so **Phase 1 ships the foundational Web UI right away**—allowing every subsequent phase's work to be reviewed and tested directly through the browser UI.
 
 | Phase | Focus | Primary Milestone |
 | --- | --- | --- |
@@ -695,7 +695,9 @@ Implementation is broken into **10 incremental phases**, designed so **Phase 1 s
 | **Phase 7** | MCP Server (Streamable HTTP) | Concurrent AI agents connect to `/mcp` for project/subproject creation & discovery, Live/Draft read/write with `expected_hash`, attachments, and history—all reviewable in the Web UI. |
 | **Phase 8** | Confluence Cloud Sync, Drift & Publishing | Lossless CFM <-> Storage XHTML sync, encrypted Live/Draft drift polling, Confluence Mode previews, 3-way diff, single-agent merge tokens, and Draft/Live publishing in the Web UI. |
 | **Phase 9** | Hybrid Search | Web UI Hybrid Search Bar and MCP `search_knowledge` powered by FTS5 + Ollama `sqlite-vec` (RRF) with incremental re-indexing and offline backfill. |
-| **Phase 10** | Embedding Model Switching *(Last / Low Priority)* | Zero-downtime global or per-project embedding model changes from Web UI/config with live `chunks_vec` migration and background re-embedding status. |
+| **Phase 10** | Performance: Partial Page Rendering & Sidebar Refresh | Navigation re-renders only the page content; the sidebar loads separately and refreshes on rescan, after in-app changes, and periodically. |
+| **Phase 11** | Custom Theme Support | Users switch between built-in light/dark themes and their own custom themes from the Web UI. |
+| **Phase 12** | Embedding Model Switching *(Last / Low Priority)* | Zero-downtime global or per-project embedding model changes from Web UI/config with live `chunks_vec` migration and background re-embedding status. |
 
 ---
 
@@ -815,7 +817,33 @@ Implementation is broken into **10 incremental phases**, designed so **Phase 1 s
 
 ---
 
-### Phase 10: Embedding Model Switching *(Last Phase / Low Priority)*
+### Phase 10: Performance: Partial Page Rendering & Sidebar Refresh
+**What it does:**
+- **Content-only navigation (HTMX)**: Page links swap only the main content and breadcrumbs. On `HX-Request` requests the server skips the project and document listing for the sidebar. Direct URL visits and browser refresh still return the full page.
+- **Separate sidebar fragment**: The sidebar is served by its own HTML fragment endpoint, fetched on first page load, after **Rescan**, and after in-app create, rename, move, delete, and reorder.
+- **Client-side active state**: The active item highlight and the active project's **Settings** and **Add...** buttons are set in the browser after navigation. The **New Subproject** modal updates along with the content.
+- **Page scripts**: The editor and new-document pages keep full page loads, so their scripts initialize as they do today.
+- **Periodic refresh (added last)**: Refresh the sidebar about once a minute, only after content swapping works. Skip the swap when nothing changed, pause during a drag or an open menu, and keep collapsed folders and scroll position. The refresh reads the SQLite index, not the disk.
+- **Listing errors**: Log document listing failures instead of showing an empty project tree.
+
+**Milestone:**
+- Moving between pages no longer re-lists every project's documents, and the sidebar stays current after in-app changes, rescans, and the periodic refresh without losing its state.
+
+---
+
+### Phase 11: Custom Theme Support
+**What it does:**
+- **Theme tokens**: Build themes on the CSS custom properties in `frontend/styles/_tokens.scss`, and replace any remaining hardcoded colors with tokens.
+- **Built-in themes**: Ship the current light theme and a dark theme, with an option to follow the system preference.
+- **Custom themes**: Let users define their own themes by overriding token values.
+- **Theme switcher**: Select a theme in the Web UI, remember it per browser, and apply it before first paint to avoid a flash of the wrong theme.
+
+**Milestone:**
+- The user can switch between light, dark, system, and custom themes, and the choice persists across reloads.
+
+---
+
+### Phase 12: Embedding Model Switching *(Last Phase / Low Priority)*
 **What it does:**
 - **Global & per-project model switching**: Allow changing the embedding model/endpoint in global `<data_dir>/config.yaml`, per-project `<project>/config.yaml`, or Web UI settings.
 - **Mismatch detection & safe vector migration**: Compare active config against `embedding_model` and `embedding_dim` in `project_parameters`; on change, drop and recreate `chunks_vec` with the new dimensions and update `project_parameters`.

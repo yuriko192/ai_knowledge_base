@@ -87,7 +87,7 @@ All global settings and project knowledge live under a single root directory (`-
 
 ## Implementation Roadmap
 
-Development is organized into 10 incremental phases so the base Web UI ships in Phase 1 and serves as the review harness for every subsequent phase:
+Development is organized into 12 incremental phases so the base Web UI ships in Phase 1 and serves as the review harness for every subsequent phase:
 
 | Phase | Focus | Spec / Status |
 | --- | --- | --- |
@@ -100,11 +100,13 @@ Development is organized into 10 incremental phases so the base Web UI ships in 
 | **Phase 7** | MCP Server (Streamable HTTP `/mcp`) | Planned |
 | **Phase 8** | Confluence Cloud Sync, Drift & Publishing | Planned |
 | **Phase 9** | Hybrid Search (FTS5 + Ollama `sqlite-vec` + RRF) | Planned |
-| **Phase 10** | Zero-Downtime Embedding Model Switching | Planned |
+| **Phase 10** | Performance: Partial Page Rendering & Sidebar Refresh | Planned |
+| **Phase 11** | Custom Theme Support | Planned |
+| **Phase 12** | Zero-Downtime Embedding Model Switching | Planned |
 
 ## Documentation
 
-- [`notes.md`](data/plan/notes.md) — Complete system design, security model, Confluence sync workflow, SQLite schema, MCP tool surface, and 10-phase roadmap.
+- [`notes.md`](data/plan/notes.md) — Complete system design, security model, Confluence sync workflow, SQLite schema, MCP tool surface, and 12-phase roadmap.
 - [`plan/phase-1/spec.md`](data/plan/phase-1/spec.md) — Detailed Phase 1 specification (crate layout, CLI, YAML schemas, SQLite v1 migrations, GFM renderer, HTTP routes, and acceptance criteria).
 
 ## License

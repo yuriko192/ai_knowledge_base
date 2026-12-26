@@ -37,7 +37,7 @@ Shipping the base Web UI in Phase 1 establishes the visual shell used to review 
 | Streamable HTTP MCP server (`/mcp` via `rmcp`, including `create_project` / `create_subproject` tools) | Phase 7 | `server.mcp_path` is parsed and validated in root `config.yaml`; core `KnowledgeEngine` APIs (`create_project`, `create_subproject`, document CRUD) are decoupled from HTML views so MCP tools invoke the engine directly. |
 | Confluence Cloud sync, drift polling, encrypted remote cache, Confluence Mode (Live/Draft), 3-way diff, merge tokens, Draft/Live publishing | Phase 8 | `confluence.profiles` and per-project `default_confluence_profile` are parsed and cross-validated in Phase 1; frontmatter parser preserves unknown `confluence_*` keys verbatim; document page header leaves room for the Local <-> Confluence mode switcher. |
 | Hybrid search (`chunks`, `chunks_fts`, `chunks_vec`), Ollama embeddings, RRF ranking, Web UI Hybrid Search Bar | Phase 9 | Root and per-project `config.yaml` parse and preserve `embeddings` config; top navigation layout leaves space for the Hybrid Search Bar. |
-| Embedding model switching & zero-downtime background re-embedding *(Last / Low Priority)* | Phase 10 | `project_parameters` table exists in Phase 1 to store `embedding_model` and `embedding_dim` later. |
+| Embedding model switching & zero-downtime background re-embedding *(Last / Low Priority)* | Phase 12 | `project_parameters` table exists in Phase 1 to store `embedding_model` and `embedding_dim` later. |
 
 ---
 
