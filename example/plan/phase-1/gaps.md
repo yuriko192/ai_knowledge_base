@@ -48,7 +48,7 @@ In each case below the database was intact: it loaded again with the same docume
 - **Risk today**: except for 2.4 and 2.6, the manual hint tells the user to inspect or remove the database, although it is healthy.
 - **Risk in Phase 2**: a rebuild button on `corrupted_database` would replace a healthy database.
 - **Proposed fix**: `database_unavailable` in Phase 2 spec section 2.1. The error codes above separate 2.1 to 2.5 from real damage.
-- **Not covered by that fix**: 2.6, because discovery gets no error. It needs a write check when the database is opened, and the Phase 2 spec does not mention it yet.
+- **Not covered by that fix**: 2.6, because discovery gets no error. The Phase 2 spec does not mention it yet; see [`phase-2/gaps.md`](../phase-2/gaps.md).
 - A file that is not a database, or one without the `documents` table, is correctly reported as corrupted (`damaged_databases_are_reported_as_corrupted`, which passes).
 
 ## 3. Specs that disagree
