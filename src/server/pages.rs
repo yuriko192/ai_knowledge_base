@@ -134,7 +134,7 @@ pub async fn project_overview(
         breadcrumbs,
         &summary.name,
         vec!["/static/pages/project.css"],
-        vec!["/static/pages/project.js"],
+        vec![],
     )
     .await;
 

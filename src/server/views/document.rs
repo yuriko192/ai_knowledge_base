@@ -22,7 +22,6 @@ pub fn render_document_view(
                 h1 { (doc.title) }
                 p class="page-subtitle" {
                     code class="mono" { (doc.rel_path) }
-                    span { "Updated " (doc.updated_at) }
                 }
                 @if !doc.tags.is_empty() {
                     div class="tag-list" style="margin-top: 8px;" {
@@ -32,17 +31,29 @@ pub fn render_document_view(
                     }
                 }
             }
-            div class="page-actions" {
-                a href=(format!("/projects/{}/doc/{}/edit", project.id, doc.id)) class="btn btn-primary" { "Edit" }
-                button type="button" class="btn" data-toggle-target="move-doc-panel" { "Move / Rename" }
-                button
-                    type="button"
-                    class="btn btn-danger"
-                    hx-delete=(format!("/api/projects/{}/documents/{}", project.id, doc.id))
-                    hx-confirm=(format!("Delete '{}' from disk and index?", doc.rel_path))
-                    hx-swap="none"
-                {
-                    "Delete"
+            div class="doc-header-side" {
+                div class="page-actions" {
+                    a href=(format!("/projects/{}/doc/{}/edit", project.id, doc.id)) class="btn btn-primary" { "Edit" }
+                    button type="button" class="btn" data-toggle-target="move-doc-panel" { "Move / Rename" }
+                    button
+                        type="button"
+                        class="btn btn-danger"
+                        hx-delete=(format!("/api/projects/{}/documents/{}", project.id, doc.id))
+                        hx-confirm=(format!("Delete '{}' from disk and index?", doc.rel_path))
+                        hx-swap="none"
+                    {
+                        "Delete"
+                    }
+                }
+                div class="doc-updated-meta" {
+                    "Updated "
+                    time
+                        data-relative-time
+                        datetime=(doc.updated_at)
+                        title=(doc.updated_at)
+                    {
+                        (doc.updated_at)
+                    }
                 }
             }
         }
