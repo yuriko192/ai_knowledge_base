@@ -497,7 +497,13 @@ impl KnowledgeEngine {
     ) -> Result<DocumentWriteResult> {
         let (handle, _write_guard) = self.lock_project(project_slug).await?;
         let mut conn = handle.conn.lock().await;
-        doc_create(&handle.root_dir, &mut conn, rel_path, content)
+        doc_create(
+            &handle.root_dir,
+            &mut conn,
+            &handle.config,
+            rel_path,
+            content,
+        )
     }
 
     pub async fn update_document(
@@ -520,7 +526,13 @@ impl KnowledgeEngine {
         let (handle, _write_guard) = self.lock_project(project_slug).await?;
         let mut conn = handle.conn.lock().await;
         let old_rel_path = resolve_document_row(&conn, doc_ref)?.rel_path;
-        let renamed = doc_rename(&handle.root_dir, &mut conn, doc_ref, new_title)?;
+        let renamed = doc_rename(
+            &handle.root_dir,
+            &mut conn,
+            &handle.config,
+            doc_ref,
+            new_title,
+        )?;
         sync_order_after_move(&handle.root_dir, &old_rel_path, Some(&renamed.rel_path));
         Ok(renamed)
     }
@@ -534,7 +546,13 @@ impl KnowledgeEngine {
         let (handle, _write_guard) = self.lock_project(project_slug).await?;
         let mut conn = handle.conn.lock().await;
         let old_rel_path = resolve_document_row(&conn, doc_ref)?.rel_path;
-        let moved = doc_move(&handle.root_dir, &mut conn, doc_ref, new_rel_path)?;
+        let moved = doc_move(
+            &handle.root_dir,
+            &mut conn,
+            &handle.config,
+            doc_ref,
+            new_rel_path,
+        )?;
         sync_order_after_move(&handle.root_dir, &old_rel_path, Some(&moved.rel_path));
         Ok(moved)
     }
@@ -573,6 +591,7 @@ impl KnowledgeEngine {
             doc_create(
                 &dst_handle.root_dir,
                 &mut dst_conn,
+                &dst_handle.config,
                 new_rel_path,
                 &source_doc.content,
             )?
@@ -1228,8 +1247,6 @@ mod tests {
         );
     }
 
-    // EXPECTED FAILURE (phase 1 spec 4.2): the folder name is stored until a rescan.
-    // Ask the user before you change the code, the spec or this test.
     #[tokio::test]
     async fn a_document_in_a_configured_folder_uses_its_display_name() {
         let f = Fixture::new().await;

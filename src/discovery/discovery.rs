@@ -117,15 +117,11 @@ pub fn sync_subprojects_table(
     for rel in discovered {
         let rel_path = rel.as_str();
         let parent_id = rel.parent().and_then(|p| ids.get(p.as_str()).cloned());
-        let name = config
-            .subprojects
-            .get(rel_path)
-            .map(|s| s.name.clone())
-            .unwrap_or_else(|| rel.file_name().to_string());
+        let name = config.subproject_name(rel);
 
         let id = match existing.get(rel_path) {
             Some((id, old_parent, old_name)) => {
-                if old_parent != &parent_id || old_name != &name {
+                if old_parent != &parent_id || old_name != name {
                     tx.execute(
                         "UPDATE subprojects
                          SET parent_id = ?1, name = ?2, updated_at = ?3

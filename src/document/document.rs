@@ -6,7 +6,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::{
-    config::write_bytes_atomic,
+    config::{ProjectConfig, write_bytes_atomic},
     db::utc_now_rfc3339,
     document::frontmatter::{
         compute_blob_hash, has_frontmatter_field, normalize_newlines, parse_frontmatter,
@@ -251,6 +251,7 @@ pub fn read_document(
 /// Adds any missing subproject rows down to `rel` and returns the id of `rel`.
 fn ensure_subproject_rows(
     tx: &rusqlite::Transaction<'_>,
+    config: &ProjectConfig,
     rel: &RelPath,
     now: &str,
 ) -> Result<Option<String>> {
@@ -270,7 +271,7 @@ fn ensure_subproject_rows(
                 tx.execute(
                     "INSERT INTO subprojects (id, parent_id, name, relative_path, created_at, updated_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-                    params![id, parent_id, anc.file_name(), anc.as_str(), now],
+                    params![id, parent_id, config.subproject_name(&anc), anc.as_str(), now],
                 )?;
                 id
             }
@@ -336,6 +337,7 @@ fn validate_move_source(old_path: &Path, old_rel: &RelPath) -> Result<()> {
 pub fn create_document(
     project_root: &Path,
     conn: &mut Connection,
+    config: &ProjectConfig,
     raw_rel_path: &str,
     content: &str,
 ) -> Result<DocumentWriteResult> {
@@ -376,7 +378,7 @@ pub fn create_document(
     validate_free_in_db(&tx, "document", &rel, None)?;
 
     let subproject_id = match &parent_rel {
-        Some(p) => ensure_subproject_rows(&tx, p, &now)?,
+        Some(p) => ensure_subproject_rows(&tx, config, p, &now)?,
         None => None,
     };
 
@@ -503,6 +505,7 @@ fn file_stem_from_title(title: &str) -> Result<String> {
 pub fn rename_document(
     project_root: &Path,
     conn: &mut Connection,
+    config: &ProjectConfig,
     doc_ref: &str,
     new_title: &str,
 ) -> Result<DocumentRecord> {
@@ -514,22 +517,31 @@ pub fn rename_document(
         Some((dir, _)) => format!("{dir}/{stem}.md"),
         None => format!("{stem}.md"),
     };
-    relocate_document(project_root, conn, record, &new_rel_path, Some(title))
+    relocate_document(
+        project_root,
+        conn,
+        config,
+        record,
+        &new_rel_path,
+        Some(title),
+    )
 }
 
 pub fn move_document(
     project_root: &Path,
     conn: &mut Connection,
+    config: &ProjectConfig,
     doc_ref: &str,
     new_raw_rel_path: &str,
 ) -> Result<DocumentRecord> {
     let record = resolve_document_row(conn, doc_ref)?;
-    relocate_document(project_root, conn, record, new_raw_rel_path, None)
+    relocate_document(project_root, conn, config, record, new_raw_rel_path, None)
 }
 
 fn relocate_document(
     project_root: &Path,
     conn: &mut Connection,
+    config: &ProjectConfig,
     record: DocumentRecord,
     new_raw_rel_path: &str,
     new_title: Option<&str>,
@@ -596,7 +608,7 @@ fn relocate_document(
     }
 
     let new_subproject_id = match &new_parent {
-        Some(p) => ensure_subproject_rows(&tx, p, &now)?,
+        Some(p) => ensure_subproject_rows(&tx, config, p, &now)?,
         None => None,
     };
 
