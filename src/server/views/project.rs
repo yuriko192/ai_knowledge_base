@@ -7,6 +7,7 @@ use crate::{
     ordering::{ProjectEntry, ordered_children},
     server::views::{
         components::inline_rename_name_heading,
+        icons,
         layout::{ShellContext, render_shell},
     },
 };
@@ -60,32 +61,9 @@ pub fn render_project_error(shell: &ShellContext, summary: &DiscoveredProjectSum
 }
 
 fn entry_icon(entry: ProjectEntry<'_>) -> Markup {
-    let (label, path) = match entry {
-        ProjectEntry::Document(_) => (
-            "Document",
-            "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6",
-        ),
-        ProjectEntry::Subproject(_) => (
-            "Subproject",
-            "M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z",
-        ),
-    };
-    html! {
-        svg
-            class="entry-icon"
-            width="16"
-            height="16"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            role="img"
-            aria-label=(label)
-        {
-            path d=(path) {}
-        }
+    match entry {
+        ProjectEntry::Document(_) => icons::document(),
+        ProjectEntry::Subproject(_) => icons::folder(),
     }
 }
 

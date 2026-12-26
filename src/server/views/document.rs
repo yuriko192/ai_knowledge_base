@@ -5,7 +5,8 @@ use crate::{
     document::DocumentWithContent,
     markdown::RenderedMarkdown,
     server::views::{
-        components::{editor_mode_toolbar, rename_pencil_svg, render_preview_fragment},
+        components::{editor_mode_toolbar, render_preview_fragment},
+        icons,
         layout::{ShellContext, render_shell},
     },
 };
@@ -54,7 +55,7 @@ pub fn render_document_view(
                         aria-label="Rename document"
                         title="Rename"
                     {
-                        (rename_pencil_svg())
+                        (icons::rename_pencil())
                     }
                 }
                 form
@@ -152,20 +153,7 @@ pub fn render_document_view(
                         data-close-move-modal
                         aria-label="Close"
                     {
-                        svg
-                            width="16"
-                            height="16"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            stroke-width="2"
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                            aria-hidden="true"
-                        {
-                            line x1="18" y1="6" x2="6" y2="18" {}
-                            line x1="6" y1="6" x2="18" y2="18" {}
-                        }
+                        (icons::close())
                     }
                 }
 

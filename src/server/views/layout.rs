@@ -5,7 +5,10 @@ use maud::{DOCTYPE, Markup, PreEscaped, html};
 use crate::{
     discovery::{DiscoveredProjectSummary, IssueSeverity, ProjectHealth},
     document::DocumentRecord,
-    server::views::components::{health_banner, sidebar_entry_tree, tree_chevron_svg},
+    server::views::{
+        components::{health_banner, sidebar_entry_tree},
+        icons,
+    },
 };
 
 #[derive(Debug, Clone)]
@@ -94,20 +97,7 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                                 aria-controls="workspace-sidebar"
                                 title="Collapse sidebar"
                             {
-                                svg
-                                    class="sidebar-toggle-icon"
-                                    width="16"
-                                    height="16"
-                                    viewBox="0 0 24 24"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    stroke-width="2"
-                                    stroke-linecap="round"
-                                    stroke-linejoin="round"
-                                    aria-hidden="true"
-                                {
-                                    polyline points="15 18 9 12 15 6" {}
-                                }
+                                (icons::sidebar_toggle())
                             }
                             a href="/" class="brand" {
                                 span class="brand-mark" { "ak" }
@@ -218,7 +208,7 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                                                             aria-expanded="true"
                                                             aria-label=(format!("Toggle {project_name}"))
                                                         {
-                                                            (tree_chevron_svg())
+                                                            (icons::tree_chevron())
                                                         }
                                                     }
                                                     a
@@ -240,20 +230,7 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                                                                 aria-label="Project settings"
                                                                 title="Settings"
                                                             {
-                                                                svg
-                                                                    width="14"
-                                                                    height="14"
-                                                                    viewBox="0 0 24 24"
-                                                                    fill="none"
-                                                                    stroke="currentColor"
-                                                                    stroke-width="2"
-                                                                    stroke-linecap="round"
-                                                                    stroke-linejoin="round"
-                                                                    aria-hidden="true"
-                                                                {
-                                                                    circle cx="12" cy="12" r="3" {}
-                                                                    path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" {}
-                                                                }
+                                                                (icons::settings())
                                                             }
                                                             div class="menu-anchor" {
                                                                 button
@@ -266,20 +243,7 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                                                                     aria-label="Add to project"
                                                                     title="Add..."
                                                                 {
-                                                                    svg
-                                                                        width="14"
-                                                                        height="14"
-                                                                        viewBox="0 0 24 24"
-                                                                        fill="none"
-                                                                        stroke="currentColor"
-                                                                        stroke-width="2"
-                                                                        stroke-linecap="round"
-                                                                        stroke-linejoin="round"
-                                                                        aria-hidden="true"
-                                                                    {
-                                                                        line x1="12" y1="5" x2="12" y2="19" {}
-                                                                        line x1="5" y1="12" x2="19" y2="12" {}
-                                                                    }
+                                                                    (icons::plus())
                                                                 }
                                                                 div
                                                                     id="active-project-add-menu"

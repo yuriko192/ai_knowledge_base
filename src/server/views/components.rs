@@ -5,6 +5,7 @@ use crate::{
     document::DocumentRecord,
     markdown::{RenderWarning, RenderedMarkdown},
     ordering::{ProjectEntry, ordered_children},
+    server::views::icons,
 };
 
 pub fn health_banner(issues: &[(&str, &HealthIssue)], has_errors: bool) -> Markup {
@@ -70,25 +71,6 @@ pub fn render_preview_fragment(rendered: &RenderedMarkdown) -> Markup {
     }
 }
 
-pub fn tree_chevron_svg() -> Markup {
-    html! {
-        svg
-            class="tree-chevron-icon"
-            width="13"
-            height="13"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2.2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-        {
-            polyline points="6 9 12 15 18 9" {}
-        }
-    }
-}
-
 /// Renders the entries directly inside `parent` (`None` for the project root), recursing into
 /// subprojects.
 pub fn sidebar_entry_tree(
@@ -135,7 +117,7 @@ pub fn sidebar_entry_tree(
                                             aria-expanded="true"
                                             aria-label=(format!("Toggle {sub_name}"))
                                         {
-                                            (tree_chevron_svg())
+                                            (icons::tree_chevron())
                                         }
                                         a
                                             href=(format!("/projects/{project_id}/subprojects/{sub_id}"))
@@ -161,25 +143,6 @@ pub fn sidebar_entry_tree(
     }
 }
 
-pub fn rename_pencil_svg() -> Markup {
-    html! {
-        svg
-            width="15"
-            height="15"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-        {
-            path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" {}
-            path d="m15 5 4 4" {}
-        }
-    }
-}
-
 pub fn inline_rename_name_heading(
     title: &str,
     hint_label: &str,
@@ -197,7 +160,7 @@ pub fn inline_rename_name_heading(
                 aria-label=(input_aria_label)
                 title="Rename"
             {
-                (rename_pencil_svg())
+                (icons::rename_pencil())
             }
         }
         form
