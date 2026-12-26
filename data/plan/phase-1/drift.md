@@ -55,9 +55,9 @@ New modules missing from the spec 2.1 layout: `ordering.rs`, `db/global.rs`, `ma
 - `spec.md` line 4 and `README.md` line 5 still describe Phase 1 as not yet implemented.
 - `spec.md` line 519 lists the preview trigger as `load`; the code uses a custom `refresh-preview` event.
 
-## 5. Before Phase 5
+## 5. Root config in Git (resolved)
 
-`data/config.yaml` is now tracked by Git (`9ffdff8`). Phase 5 will write the wrapped vault key and the encrypted Confluence credentials to that file, so it should be untracked or moved before then.
+`data/config.yaml` was tracked by Git (`9ffdff8`), but Phase 5 will write the wrapped vault key and the encrypted Confluence credentials to it. It is now ignored, and `data/config.yaml.template` is tracked instead.
 
 ## 6. Commits to review
 

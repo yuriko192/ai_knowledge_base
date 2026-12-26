@@ -72,6 +72,8 @@ All global settings and project knowledge live under a single root directory (`-
     └── notes.md
 ```
 
+The root `config.yaml` is not tracked by Git, because it will hold encrypted credentials. The app creates it with defaults on first run, or you can copy [`data/config.yaml.template`](data/config.yaml.template).
+
 ## Planned Tech Stack
 
 | Layer | Technology |
