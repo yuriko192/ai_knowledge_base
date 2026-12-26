@@ -70,7 +70,7 @@ pub fn render_preview_fragment(rendered: &RenderedMarkdown) -> Markup {
 }
 
 pub fn sidebar_subproject_tree(
-    project_slug: &str,
+    project_id: &str,
     subprojects: &[SubprojectInfo],
     docs: &[DocumentRecord],
     active_doc_id: Option<&str>,
@@ -81,7 +81,7 @@ pub fn sidebar_subproject_tree(
                 @let active = active_doc_id == Some(doc.id.as_str());
                 li {
                     a
-                        href=(format!("/projects/{project_slug}/doc/{}", doc.id))
+                        href=(format!("/projects/{project_id}/doc/{}", doc.id))
                         class=(if active { "tree-doc-link is-active" } else { "tree-doc-link" })
                         title=(doc.rel_path)
                     {
@@ -90,14 +90,14 @@ pub fn sidebar_subproject_tree(
                 }
             }
             @for sub in subprojects.iter().filter(|s| s.parent_id.is_none()) {
-                (render_subproject_branch(project_slug, sub, subprojects, docs, active_doc_id))
+                (render_subproject_branch(project_id, sub, subprojects, docs, active_doc_id))
             }
         }
     }
 }
 
 fn render_subproject_branch(
-    project_slug: &str,
+    project_id: &str,
     node: &SubprojectInfo,
     all_subs: &[SubprojectInfo],
     docs: &[DocumentRecord],
@@ -108,7 +108,7 @@ fn render_subproject_branch(
             div class="tree-folder-label" title=(node.relative_path) {
                 span class="tree-item-label" { (node.name) }
                 a
-                    href=(format!("/projects/{project_slug}/new?subproject={}", node.id))
+                    href=(format!("/projects/{project_id}/new?subproject={}", node.id))
                     class="badge badge-neutral"
                     title="New document in subproject"
                 {
@@ -120,7 +120,7 @@ fn render_subproject_branch(
                     @let active = active_doc_id == Some(doc.id.as_str());
                     li {
                         a
-                            href=(format!("/projects/{project_slug}/doc/{}", doc.id))
+                            href=(format!("/projects/{project_id}/doc/{}", doc.id))
                             class=(if active { "tree-doc-link is-active" } else { "tree-doc-link" })
                             title=(doc.rel_path)
                         {
@@ -129,7 +129,7 @@ fn render_subproject_branch(
                     }
                 }
                 @for child in all_subs.iter().filter(|s| s.parent_id.as_deref() == Some(node.id.as_str())) {
-                    (render_subproject_branch(project_slug, child, all_subs, docs, active_doc_id))
+                    (render_subproject_branch(project_id, child, all_subs, docs, active_doc_id))
                 }
             }
         }

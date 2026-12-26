@@ -33,12 +33,12 @@ pub fn render_document_view(
                 }
             }
             div class="page-actions" {
-                a href=(format!("/projects/{}/doc/{}/edit", project.slug, doc.id)) class="btn btn-primary" { "Edit" }
+                a href=(format!("/projects/{}/doc/{}/edit", project.id, doc.id)) class="btn btn-primary" { "Edit" }
                 button type="button" class="btn" data-toggle-target="move-doc-panel" { "Move / Rename" }
                 button
                     type="button"
                     class="btn btn-danger"
-                    hx-delete=(format!("/api/projects/{}/documents/{}", project.slug, doc.id))
+                    hx-delete=(format!("/api/projects/{}/documents/{}", project.id, doc.id))
                     hx-confirm=(format!("Delete '{}' from disk and index?", doc.rel_path))
                     hx-swap="none"
                 {
@@ -50,7 +50,7 @@ pub fn render_document_view(
         div id="move-doc-panel" class="inline-panel" hidden {
             form
                 class="form-stack"
-                hx-post=(format!("/api/projects/{}/documents/{}/move", project.slug, doc.id))
+                hx-post=(format!("/api/projects/{}/documents/{}/move", project.id, doc.id))
                 hx-swap="none"
             {
                 div class="form-error" data-form-error hidden {}
@@ -80,7 +80,7 @@ pub fn render_document_edit(
     doc: &DocumentWithContent,
     rendered: &RenderedMarkdown,
 ) -> Markup {
-    let view_url = format!("/projects/{}/doc/{}", project.slug, doc.id);
+    let view_url = format!("/projects/{}/doc/{}", project.id, doc.id);
     let content = html! {
         div class="page-header" {
             div {
@@ -97,7 +97,7 @@ pub fn render_document_edit(
             data-editor-workspace
             data-editor-mode="split"
             data-editor-form
-            hx-put=(format!("/api/projects/{}/documents/{}", project.slug, doc.id))
+            hx-put=(format!("/api/projects/{}/documents/{}", project.id, doc.id))
             hx-swap="none"
         {
             div class="form-error" data-form-error hidden {}
@@ -137,7 +137,7 @@ pub fn render_new_document(
     project: &DiscoveredProjectSummary,
     preselected_subproject: Option<&str>,
 ) -> Markup {
-    let cancel_url = format!("/projects/{}", project.slug);
+    let cancel_url = format!("/projects/{}", project.id);
     let content = html! {
         div class="page-header" {
             div {
@@ -152,7 +152,7 @@ pub fn render_new_document(
             data-editor-mode="split"
             data-editor-form
             data-doc-create-form
-            hx-post=(format!("/api/projects/{}/documents", project.slug))
+            hx-post=(format!("/api/projects/{}/documents", project.id))
             hx-swap="none"
         {
             div class="form-error" data-form-error hidden {}

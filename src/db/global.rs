@@ -1,0 +1,92 @@
+use std::path::Path;
+
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use uuid::Uuid;
+
+use crate::{
+    db::database::utc_now_rfc3339,
+    error::{EngineError, Result},
+    path::GLOBAL_DB_FILE,
+};
+
+const GLOBAL_SCHEMA_SQL: &str = "
+CREATE TABLE IF NOT EXISTS projects (
+    id         TEXT PRIMARY KEY,
+    slug       TEXT NOT NULL UNIQUE,
+    name       TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+";
+
+/// Opens (or creates) `<data_dir>/global.db`, applies SQLite PRAGMAs, runs
+/// `PRAGMA quick_check(1)`, and ensures the `projects` mapping table exists.
+pub fn open_global_db(data_dir: &Path) -> Result<Connection> {
+    let db_path = data_dir.join(GLOBAL_DB_FILE);
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+        | OpenFlags::SQLITE_OPEN_CREATE
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+
+    let conn = Connection::open_with_flags(&db_path, flags).map_err(|e| {
+        EngineError::DatabaseCorruption(format!("{}: {e}", db_path.display()))
+    })?;
+
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA busy_timeout = 5000;
+         PRAGMA temp_store = MEMORY;",
+    )
+    .map_err(|e| EngineError::DatabaseCorruption(format!("{}: {e}", db_path.display())))?;
+
+    let check: String = conn
+        .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
+        .map_err(|e| EngineError::DatabaseCorruption(format!("{}: {e}", db_path.display())))?;
+
+    if check != "ok" {
+        return Err(EngineError::DatabaseCorruption(format!(
+            "{}: quick_check failed: {check}",
+            db_path.display()
+        )));
+    }
+
+    conn.execute_batch(GLOBAL_SCHEMA_SQL).map_err(|e| {
+        EngineError::DatabaseCorruption(format!("{}: {e}", db_path.display()))
+    })?;
+
+    Ok(conn)
+}
+
+/// Ensures a project directory `slug` has a stable UUID in `global.db`, updating
+/// its stored display `name` if it changed, and returns the project's UUID.
+pub fn ensure_project_id(conn: &Connection, slug: &str, name: &str) -> Result<String> {
+    let existing: Option<(String, String)> = conn
+        .query_row(
+            "SELECT id, name FROM projects WHERE slug = ?1",
+            params![slug],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+
+    let now = utc_now_rfc3339();
+    match existing {
+        Some((id, stored_name)) => {
+            if stored_name != name {
+                conn.execute(
+                    "UPDATE projects SET name = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![name, now, id],
+                )?;
+            }
+            Ok(id)
+        }
+        None => {
+            let id = Uuid::new_v4().to_string();
+            conn.execute(
+                "INSERT INTO projects (id, slug, name, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?4)",
+                params![id, slug, name, now],
+            )?;
+            Ok(id)
+        }
+    }
+}

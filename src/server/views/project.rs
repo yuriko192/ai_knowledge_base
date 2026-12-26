@@ -70,7 +70,7 @@ pub fn render_project_overview(
                 }
             }
             div class="page-actions" {
-                a href=(format!("/projects/{}/settings", summary.slug)) class="btn" { "Settings" }
+                a href=(format!("/projects/{}/settings", summary.id)) class="btn" { "Settings" }
                 div class="menu-anchor" {
                     button
                         type="button"
@@ -89,7 +89,7 @@ pub fn render_project_overview(
                         hidden
                     {
                         a
-                            href=(format!("/projects/{}/new", summary.slug))
+                            href=(format!("/projects/{}/new", summary.id))
                             class="dropdown-menu-item"
                             role="menuitem"
                         {
@@ -115,7 +115,7 @@ pub fn render_project_overview(
                 div class="empty-state" {
                     h2 { "No documents yet" }
                     p { "Create a live Markdown document to get started." }
-                    a href=(format!("/projects/{}/new", summary.slug)) class="btn btn-primary" { "+ New Document" }
+                    a href=(format!("/projects/{}/new", summary.id)) class="btn btn-primary" { "+ New Document" }
                 }
             } @else {
                 table class="data-table" {
@@ -131,7 +131,7 @@ pub fn render_project_overview(
                             tr {
                                 td {
                                     div class="doc-title-cell" {
-                                        a href=(format!("/projects/{}/doc/{}", summary.slug, doc.id)) {
+                                        a href=(format!("/projects/{}/doc/{}", summary.id, doc.id)) {
                                             strong { (doc.title) }
                                         }
                                         span class="doc-path mono" { (doc.rel_path) }
@@ -181,7 +181,7 @@ pub fn render_project_overview(
                                 td class="mono" { (sub.relative_path) }
                                 td {
                                     a
-                                        href=(format!("/projects/{}/new?subproject={}", summary.slug, sub.id))
+                                        href=(format!("/projects/{}/new?subproject={}", summary.id, sub.id))
                                         class="btn btn-sm"
                                     {
                                         "+ New Doc"
@@ -228,13 +228,13 @@ pub fn render_project_settings(
                 }
             }
             div class="page-actions" {
-                a href=(format!("/projects/{}", summary.slug)) class="btn" { "Back to Project" }
+                a href=(format!("/projects/{}", summary.id)) class="btn" { "Back to Project" }
             }
         }
 
         form
             class="card form-stack"
-            hx-put=(format!("/api/projects/{}/config", summary.slug))
+            hx-put=(format!("/api/projects/{}/config", summary.id))
             hx-swap="none"
         {
             div class="form-error" data-form-error hidden {}
@@ -293,7 +293,7 @@ pub fn render_project_settings(
 
             div class="form-actions" {
                 button type="submit" class="btn btn-primary" { "Save Config" }
-                a href=(format!("/projects/{}", summary.slug)) class="btn" { "Cancel" }
+                a href=(format!("/projects/{}", summary.id)) class="btn" { "Cancel" }
             }
         }
     };

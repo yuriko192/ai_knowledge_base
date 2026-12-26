@@ -4,15 +4,15 @@ use std::{
     sync::Arc,
 };
 
-use rusqlite::params;
-use tokio::sync::RwLock;
+use rusqlite::{Connection, params};
+use tokio::sync::{Mutex, RwLock};
 
 use crate::{
     config::{
         ProjectConfig, RootConfig, SubprojectConfig, load_or_create_root_config,
         load_root_config, save_project_config,
     },
-    db::utc_now_rfc3339,
+    db::{ensure_project_id, open_global_db, utc_now_rfc3339},
     discovery::{
         DiscoveredProject, DiscoveredProjectSummary, HealthIssue, ProjectHandle, ProjectHealth,
         SubprojectInfo, discover_all, discover_project, list_subprojects_from_db,
@@ -29,8 +29,25 @@ use crate::{
 
 pub struct KnowledgeEngine {
     data_dir: PathBuf,
+    global_db: Mutex<Connection>,
     root_config: RwLock<RootConfig>,
     projects: RwLock<BTreeMap<String, DiscoveredProject>>,
+    slug_to_id: RwLock<BTreeMap<String, String>>,
+    id_to_slug: RwLock<BTreeMap<String, String>>,
+}
+
+fn sync_project_registry(
+    global_conn: &Connection,
+    projects: &BTreeMap<String, DiscoveredProject>,
+) -> Result<(BTreeMap<String, String>, BTreeMap<String, String>)> {
+    let mut slug_to_id = BTreeMap::new();
+    let mut id_to_slug = BTreeMap::new();
+    for p in projects.values() {
+        let id = ensure_project_id(global_conn, &p.slug, &p.name)?;
+        slug_to_id.insert(p.slug.clone(), id.clone());
+        id_to_slug.insert(id, p.slug.clone());
+    }
+    Ok((slug_to_id, id_to_slug))
 }
 
 impl KnowledgeEngine {
@@ -42,16 +59,51 @@ impl KnowledgeEngine {
         };
         let (root_config, created) = load_or_create_root_config(&abs_dir)?;
         let abs_dir = abs_dir.canonicalize().unwrap_or(abs_dir);
+        let global_conn = open_global_db(&abs_dir)?;
         let projects = discover_all(&abs_dir, &root_config)?;
+        let (slug_to_id, id_to_slug) = sync_project_registry(&global_conn, &projects)?;
 
         Ok((
             Self {
                 data_dir: abs_dir,
+                global_db: Mutex::new(global_conn),
                 root_config: RwLock::new(root_config),
                 projects: RwLock::new(projects),
+                slug_to_id: RwLock::new(slug_to_id),
+                id_to_slug: RwLock::new(id_to_slug),
             },
             created,
         ))
+    }
+
+    /// Resolves a project route reference (UUID id or directory slug) to `(id, slug)`.
+    pub async fn resolve_project_ref(&self, project_ref: &str) -> Result<(String, String)> {
+        {
+            let id_to_slug = self.id_to_slug.read().await;
+            if let Some(slug) = id_to_slug.get(project_ref) {
+                return Ok((project_ref.to_string(), slug.clone()));
+            }
+        }
+        {
+            let slug_to_id = self.slug_to_id.read().await;
+            if let Some(id) = slug_to_id.get(project_ref) {
+                return Ok((id.clone(), project_ref.to_string()));
+            }
+        }
+        Err(EngineError::ProjectNotFound(project_ref.to_string()))
+    }
+
+    pub async fn resolve_project_slug(&self, project_ref: &str) -> Result<String> {
+        let (_, slug) = self.resolve_project_ref(project_ref).await?;
+        Ok(slug)
+    }
+
+    pub async fn resolve_project_id(&self, slug: &str) -> Result<String> {
+        let slug_to_id = self.slug_to_id.read().await;
+        slug_to_id
+            .get(slug)
+            .cloned()
+            .ok_or_else(|| EngineError::ProjectNotFound(slug.to_string()))
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -76,22 +128,33 @@ impl KnowledgeEngine {
     pub async fn refresh_all(&self) -> Result<Vec<DiscoveredProjectSummary>> {
         let new_root_cfg = load_root_config(&self.data_dir)?;
         let new_projects = discover_all(&self.data_dir, &new_root_cfg)?;
+        let (new_slug_to_id, new_id_to_slug) = {
+            let global_conn = self.global_db.lock().await;
+            sync_project_registry(&global_conn, &new_projects)?
+        };
         {
             *self.root_config.write().await = new_root_cfg;
         }
         {
             *self.projects.write().await = new_projects;
         }
+        {
+            *self.slug_to_id.write().await = new_slug_to_id;
+            *self.id_to_slug.write().await = new_id_to_slug;
+        }
         Ok(self.list_project_summaries().await)
     }
 
     pub async fn list_project_summaries(&self) -> Vec<DiscoveredProjectSummary> {
-        let snapshot: Vec<(String, String, ProjectHealth, Vec<HealthIssue>, Option<Arc<ProjectHandle>>)> = {
+        let snapshot: Vec<(String, String, String, ProjectHealth, Vec<HealthIssue>, Option<Arc<ProjectHandle>>)> = {
             let guard = self.projects.read().await;
+            let slug_to_id = self.slug_to_id.read().await;
             guard
                 .values()
                 .map(|p| {
+                    let id = slug_to_id.get(&p.slug).cloned().unwrap_or_else(|| p.slug.clone());
                     (
+                        id,
                         p.slug.clone(),
                         p.name.clone(),
                         p.health,
@@ -103,7 +166,7 @@ impl KnowledgeEngine {
         };
 
         let mut out = Vec::with_capacity(snapshot.len());
-        for (slug, name, health, issues, handle) in snapshot {
+        for (id, slug, name, health, issues, handle) in snapshot {
             let (document_count, subprojects) = match handle {
                 Some(h) => {
                     let conn = h.conn.lock().await;
@@ -117,6 +180,7 @@ impl KnowledgeEngine {
                 None => (0, Vec::new()),
             };
             out.push(DiscoveredProjectSummary {
+                id,
                 slug,
                 name,
                 health,
@@ -129,12 +193,14 @@ impl KnowledgeEngine {
     }
 
     pub async fn get_project_summary(&self, slug: &str) -> Result<DiscoveredProjectSummary> {
-        let (name, health, issues, handle) = {
+        let (id, name, health, issues, handle) = {
             let guard = self.projects.read().await;
+            let slug_to_id = self.slug_to_id.read().await;
             let p = guard
                 .get(slug)
                 .ok_or_else(|| EngineError::ProjectNotFound(slug.to_string()))?;
-            (p.name.clone(), p.health, p.issues.clone(), p.handle.clone())
+            let id = slug_to_id.get(slug).cloned().unwrap_or_else(|| slug.to_string());
+            (id, p.name.clone(), p.health, p.issues.clone(), p.handle.clone())
         };
 
         let (document_count, subprojects) = match handle {
@@ -151,6 +217,7 @@ impl KnowledgeEngine {
         };
 
         Ok(DiscoveredProjectSummary {
+            id,
             slug: slug.to_string(),
             name,
             health,
@@ -234,11 +301,23 @@ impl KnowledgeEngine {
 
         let root_cfg = self.root_config.read().await.clone();
         let discovered = discover_project(&root_cfg, &project_dir, slug);
+        let id = {
+            let global_conn = self.global_db.lock().await;
+            ensure_project_id(&global_conn, &discovered.slug, &discovered.name)?
+        };
         {
             self.projects
                 .write()
                 .await
                 .insert(slug.to_string(), discovered);
+            self.slug_to_id
+                .write()
+                .await
+                .insert(slug.to_string(), id.clone());
+            self.id_to_slug
+                .write()
+                .await
+                .insert(id, slug.to_string());
         }
         self.get_project_summary(slug).await
     }
@@ -341,6 +420,10 @@ impl KnowledgeEngine {
 
         let root_cfg = self.root_config.read().await.clone();
         let refreshed = discover_project(&root_cfg, &handle.root_dir, project_slug);
+        {
+            let global_conn = self.global_db.lock().await;
+            ensure_project_id(&global_conn, &refreshed.slug, &refreshed.name)?;
+        }
         self.projects
             .write()
             .await

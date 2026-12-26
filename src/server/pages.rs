@@ -1,6 +1,6 @@
 use axum::{
     extract::{Path, Query, State},
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Redirect, Response},
 };
 use serde::Deserialize;
 
@@ -47,6 +47,9 @@ async fn build_shell_with_assets(
             .unwrap_or_default(),
         None => Vec::new(),
     };
+    let active_project_id = active_project
+        .and_then(|slug| projects.iter().find(|p| p.slug == slug))
+        .map(|p| p.id.clone());
     let confluence_profiles = state.engine.confluence_profile_names().await;
 
     ShellContext {
@@ -55,7 +58,7 @@ async fn build_shell_with_assets(
         page_scripts,
         breadcrumbs,
         projects,
-        active_project: active_project.map(ToString::to_string),
+        active_project: active_project_id,
         active_doc_id: active_doc_id.map(ToString::to_string),
         active_docs,
         confluence_profiles,
@@ -88,8 +91,26 @@ fn project_display_path(state: &AppState, slug: &str) -> String {
 
 pub async fn project_overview(
     State(state): State<AppState>,
-    Path(slug): Path<String>,
+    Path(project_id): Path<String>,
 ) -> Response {
+    let (resolved_id, slug) = match state.engine.resolve_project_ref(&project_id).await {
+        Ok(pair) => pair,
+        Err(err) => {
+            let shell = build_shell(
+                &state,
+                None,
+                None,
+                vec![Breadcrumb::current("Not Found")],
+                "Project Not Found",
+            )
+            .await;
+            return (err.status_code(), render_error_page(&shell, &err)).into_response();
+        }
+    };
+    if project_id != resolved_id {
+        return Redirect::temporary(&format!("/projects/{resolved_id}")).into_response();
+    }
+
     let summary = match state.engine.get_project_summary(&slug).await {
         Ok(s) => s,
         Err(err) => {
@@ -133,8 +154,26 @@ pub async fn project_overview(
 
 pub async fn project_settings(
     State(state): State<AppState>,
-    Path(slug): Path<String>,
+    Path(project_id): Path<String>,
 ) -> Response {
+    let (resolved_id, slug) = match state.engine.resolve_project_ref(&project_id).await {
+        Ok(pair) => pair,
+        Err(err) => {
+            let shell = build_shell(
+                &state,
+                None,
+                None,
+                vec![Breadcrumb::current("Error")],
+                "Error",
+            )
+            .await;
+            return (err.status_code(), render_error_page(&shell, &err)).into_response();
+        }
+    };
+    if project_id != resolved_id {
+        return Redirect::temporary(&format!("/projects/{resolved_id}/settings")).into_response();
+    }
+
     let summary = match state.engine.get_project_summary(&slug).await {
         Ok(s) => s,
         Err(err) => {
@@ -151,7 +190,7 @@ pub async fn project_settings(
     };
 
     let breadcrumbs = vec![
-        Breadcrumb::link(&summary.name, format!("/projects/{slug}")),
+        Breadcrumb::link(&summary.name, format!("/projects/{}", summary.id)),
         Breadcrumb::current("Settings"),
     ];
     let shell = build_shell_with_assets(
@@ -185,9 +224,31 @@ pub struct NewDocQuery {
 
 pub async fn new_document_page(
     State(state): State<AppState>,
-    Path(slug): Path<String>,
+    Path(project_id): Path<String>,
     Query(query): Query<NewDocQuery>,
 ) -> Response {
+    let (resolved_id, slug) = match state.engine.resolve_project_ref(&project_id).await {
+        Ok(pair) => pair,
+        Err(err) => {
+            let shell = build_shell(
+                &state,
+                None,
+                None,
+                vec![Breadcrumb::current("Error")],
+                "Error",
+            )
+            .await;
+            return (err.status_code(), render_error_page(&shell, &err)).into_response();
+        }
+    };
+    if project_id != resolved_id {
+        let target = match &query.subproject {
+            Some(sp) => format!("/projects/{resolved_id}/new?subproject={sp}"),
+            None => format!("/projects/{resolved_id}/new"),
+        };
+        return Redirect::temporary(&target).into_response();
+    }
+
     let summary = match state.engine.get_project_summary(&slug).await {
         Ok(s) => s,
         Err(err) => {
@@ -204,7 +265,7 @@ pub async fn new_document_page(
     };
 
     let breadcrumbs = vec![
-        Breadcrumb::link(&summary.name, format!("/projects/{slug}")),
+        Breadcrumb::link(&summary.name, format!("/projects/{}", summary.id)),
         Breadcrumb::current("New Document"),
     ];
     let shell = build_shell_with_assets(
@@ -227,8 +288,26 @@ pub async fn new_document_page(
 
 pub async fn document_view(
     State(state): State<AppState>,
-    Path((slug, id)): Path<(String, String)>,
+    Path((project_id, id)): Path<(String, String)>,
 ) -> Response {
+    let (resolved_id, slug) = match state.engine.resolve_project_ref(&project_id).await {
+        Ok(pair) => pair,
+        Err(err) => {
+            let shell = build_shell(
+                &state,
+                None,
+                None,
+                vec![Breadcrumb::current("Error")],
+                "Error",
+            )
+            .await;
+            return (err.status_code(), render_error_page(&shell, &err)).into_response();
+        }
+    };
+    if project_id != resolved_id {
+        return Redirect::temporary(&format!("/projects/{resolved_id}/doc/{id}")).into_response();
+    }
+
     let summary = match state.engine.get_project_summary(&slug).await {
         Ok(s) => s,
         Err(err) => {
@@ -264,7 +343,7 @@ pub async fn document_view(
                 Some(&slug),
                 None,
                 vec![
-                    Breadcrumb::link(&summary.name, format!("/projects/{slug}")),
+                    Breadcrumb::link(&summary.name, format!("/projects/{}", summary.id)),
                     Breadcrumb::current("Document Not Found"),
                 ],
                 "Document Not Found",
@@ -274,7 +353,7 @@ pub async fn document_view(
         }
     };
 
-    let mut breadcrumbs = vec![Breadcrumb::link(&summary.name, format!("/projects/{slug}"))];
+    let mut breadcrumbs = vec![Breadcrumb::link(&summary.name, format!("/projects/{}", summary.id))];
     if let Some(sp) = &doc.subproject_id {
         for part in sp.split('/') {
             breadcrumbs.push(Breadcrumb::current(part));
@@ -300,8 +379,27 @@ pub async fn document_view(
 
 pub async fn document_edit(
     State(state): State<AppState>,
-    Path((slug, id)): Path<(String, String)>,
+    Path((project_id, id)): Path<(String, String)>,
 ) -> Response {
+    let (resolved_id, slug) = match state.engine.resolve_project_ref(&project_id).await {
+        Ok(pair) => pair,
+        Err(err) => {
+            let shell = build_shell(
+                &state,
+                None,
+                None,
+                vec![Breadcrumb::current("Error")],
+                "Error",
+            )
+            .await;
+            return (err.status_code(), render_error_page(&shell, &err)).into_response();
+        }
+    };
+    if project_id != resolved_id {
+        return Redirect::temporary(&format!("/projects/{resolved_id}/doc/{id}/edit"))
+            .into_response();
+    }
+
     let summary = match state.engine.get_project_summary(&slug).await {
         Ok(s) => s,
         Err(err) => {
@@ -337,7 +435,7 @@ pub async fn document_edit(
                 Some(&slug),
                 None,
                 vec![
-                    Breadcrumb::link(&summary.name, format!("/projects/{slug}")),
+                    Breadcrumb::link(&summary.name, format!("/projects/{}", summary.id)),
                     Breadcrumb::current("Document Not Found"),
                 ],
                 "Document Not Found",
@@ -349,8 +447,8 @@ pub async fn document_edit(
 
     let file_name = doc.rel_path.rsplit('/').next().unwrap_or(&doc.rel_path);
     let breadcrumbs = vec![
-        Breadcrumb::link(&summary.name, format!("/projects/{slug}")),
-        Breadcrumb::link(file_name, format!("/projects/{slug}/doc/{}", doc.id)),
+        Breadcrumb::link(&summary.name, format!("/projects/{}", summary.id)),
+        Breadcrumb::link(file_name, format!("/projects/{}/doc/{}", summary.id, doc.id)),
         Breadcrumb::current("Edit"),
     ];
 

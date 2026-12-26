@@ -10,6 +10,7 @@ use crate::error::{EngineError, Result};
 pub const RESERVED_ASSETS_DIR: &str = "_assets";
 pub const PROJECT_CONFIG_FILE: &str = "config.yaml";
 pub const PROJECT_DB_FILE: &str = "knowledge.db";
+pub const GLOBAL_DB_FILE: &str = "global.db";
 
 /// Normalized relative path inside a project directory.
 /// Always uses forward slashes, has no leading/trailing slash, no empty/`.`/`..` segments,

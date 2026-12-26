@@ -77,6 +77,7 @@ pub struct SubprojectInfo {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DiscoveredProjectSummary {
+    pub id: String,
     pub slug: String,
     pub name: String,
     pub health: ProjectHealth,

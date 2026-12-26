@@ -179,17 +179,18 @@ pub async fn create_project(
         .await?;
 
     if is_htmx(&headers) {
-        return Ok(hx_redirect(&format!("/projects/{}", summary.slug)));
+        return Ok(hx_redirect(&format!("/projects/{}", summary.id)));
     }
     Ok((StatusCode::CREATED, Json(summary)).into_response())
 }
 
 pub async fn update_project_config(
     State(state): State<AppState>,
-    Path(slug): Path<String>,
+    Path(project_id): Path<String>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response> {
+    let (resolved_id, slug) = state.engine.resolve_project_ref(&project_id).await?;
     let updated: ProjectConfig = if is_json_content_type(&headers) {
         serde_json::from_slice(&body)
             .map_err(|e| EngineError::InvalidConfig(format!("invalid JSON payload: {e}")))?
@@ -233,7 +234,7 @@ pub async fn update_project_config(
 
     let saved = state.engine.update_project_config(&slug, updated).await?;
     if is_htmx(&headers) {
-        return Ok(hx_redirect(&format!("/projects/{slug}/settings")));
+        return Ok(hx_redirect(&format!("/projects/{resolved_id}/settings")));
     }
     Ok(Json(saved).into_response())
 }
@@ -247,10 +248,11 @@ struct CreateSubprojectRequest {
 
 pub async fn create_subproject(
     State(state): State<AppState>,
-    Path(slug): Path<String>,
+    Path(project_id): Path<String>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response> {
+    let (resolved_id, slug) = state.engine.resolve_project_ref(&project_id).await?;
     let req: CreateSubprojectRequest = parse_payload(&headers, &body)?;
     let info = state
         .engine
@@ -258,7 +260,7 @@ pub async fn create_subproject(
         .await?;
 
     if is_htmx(&headers) {
-        return Ok(hx_redirect(&format!("/projects/{slug}")));
+        return Ok(hx_redirect(&format!("/projects/{resolved_id}")));
     }
     Ok((StatusCode::CREATED, Json(info)).into_response())
 }
@@ -271,9 +273,10 @@ pub struct ListDocumentsQuery {
 
 pub async fn list_documents(
     State(state): State<AppState>,
-    Path(slug): Path<String>,
+    Path(project_id): Path<String>,
     Query(query): Query<ListDocumentsQuery>,
 ) -> Result<Response> {
+    let slug = state.engine.resolve_project_slug(&project_id).await?;
     let recursive = query.recursive.unwrap_or(true);
     let docs = state
         .engine
@@ -296,10 +299,11 @@ struct CreateDocumentRequest {
 
 pub async fn create_document(
     State(state): State<AppState>,
-    Path(slug): Path<String>,
+    Path(project_id): Path<String>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response> {
+    let (resolved_id, slug) = state.engine.resolve_project_ref(&project_id).await?;
     let req: CreateDocumentRequest = parse_payload(&headers, &body)?;
     let rel_path = if !req.rel_path.trim().is_empty() {
         req.rel_path.trim().to_string()
@@ -332,15 +336,16 @@ pub async fn create_document(
         .await?;
 
     if is_htmx(&headers) {
-        return Ok(hx_redirect(&format!("/projects/{slug}/doc/{}", created.id)));
+        return Ok(hx_redirect(&format!("/projects/{resolved_id}/doc/{}", created.id)));
     }
     Ok((StatusCode::CREATED, Json(created)).into_response())
 }
 
 pub async fn read_document(
     State(state): State<AppState>,
-    Path((slug, id)): Path<(String, String)>,
+    Path((project_id, id)): Path<(String, String)>,
 ) -> Result<Response> {
+    let slug = state.engine.resolve_project_slug(&project_id).await?;
     let doc = state.engine.read_document(&slug, &id).await?;
     Ok(Json(doc).into_response())
 }
@@ -353,10 +358,11 @@ struct UpdateDocumentRequest {
 
 pub async fn update_document(
     State(state): State<AppState>,
-    Path((slug, id)): Path<(String, String)>,
+    Path((project_id, id)): Path<(String, String)>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response> {
+    let (resolved_id, slug) = state.engine.resolve_project_ref(&project_id).await?;
     let req: UpdateDocumentRequest = parse_payload(&headers, &body)?;
     let updated = state
         .engine
@@ -364,7 +370,7 @@ pub async fn update_document(
         .await?;
 
     if is_htmx(&headers) {
-        return Ok(hx_redirect(&format!("/projects/{slug}/doc/{}", updated.id)));
+        return Ok(hx_redirect(&format!("/projects/{resolved_id}/doc/{}", updated.id)));
     }
     Ok(Json(updated).into_response())
 }
@@ -376,10 +382,11 @@ struct MoveDocumentRequest {
 
 pub async fn move_document(
     State(state): State<AppState>,
-    Path((slug, id)): Path<(String, String)>,
+    Path((project_id, id)): Path<(String, String)>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response> {
+    let (resolved_id, slug) = state.engine.resolve_project_ref(&project_id).await?;
     let req: MoveDocumentRequest = parse_payload(&headers, &body)?;
     let moved = state
         .engine
@@ -387,19 +394,20 @@ pub async fn move_document(
         .await?;
 
     if is_htmx(&headers) {
-        return Ok(hx_redirect(&format!("/projects/{slug}/doc/{}", moved.id)));
+        return Ok(hx_redirect(&format!("/projects/{resolved_id}/doc/{}", moved.id)));
     }
     Ok(Json(moved).into_response())
 }
 
 pub async fn delete_document(
     State(state): State<AppState>,
-    Path((slug, id)): Path<(String, String)>,
+    Path((project_id, id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Result<Response> {
+    let (resolved_id, slug) = state.engine.resolve_project_ref(&project_id).await?;
     let deleted = state.engine.delete_document(&slug, &id).await?;
     if is_htmx(&headers) {
-        return Ok(hx_redirect(&format!("/projects/{slug}")));
+        return Ok(hx_redirect(&format!("/projects/{resolved_id}")));
     }
     Ok(Json(serde_json::json!({ "deleted": deleted })).into_response())
 }

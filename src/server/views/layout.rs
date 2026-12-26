@@ -57,7 +57,7 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
     let active_summary = ctx
         .active_project
         .as_deref()
-        .and_then(|slug| ctx.projects.iter().find(|p| p.slug == slug));
+        .and_then(|id| ctx.projects.iter().find(|p| p.id == id));
 
     html! {
         (DOCTYPE)
@@ -198,11 +198,11 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                                 } @else {
                                     ul class="sidebar-list" {
                                         @for p in &ctx.projects {
-                                            @let is_active = ctx.active_project.as_deref() == Some(p.slug.as_str());
+                                            @let is_active = ctx.active_project.as_deref() == Some(p.id.as_str());
                                             li {
                                                 div class=(if is_active { "sidebar-item is-active" } else { "sidebar-item" }) {
                                                     a
-                                                        href=(format!("/projects/{}", p.slug))
+                                                        href=(format!("/projects/{}", p.id))
                                                         class="sidebar-item-link"
                                                     {
                                                         span class="tree-item-label" { (p.name) }
@@ -215,7 +215,7 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                                                     @if is_active && p.health != ProjectHealth::Error {
                                                         div class="sidebar-item-actions" {
                                                             a
-                                                                href=(format!("/projects/{}/settings", p.slug))
+                                                                href=(format!("/projects/{}/settings", p.id))
                                                                 class="sidebar-icon-btn"
                                                                 aria-label="Project settings"
                                                                 title="Settings"
@@ -268,7 +268,7 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                                                                     hidden
                                                                 {
                                                                     a
-                                                                        href=(format!("/projects/{}/new", p.slug))
+                                                                        href=(format!("/projects/{}/new", p.id))
                                                                         class="dropdown-menu-item"
                                                                         role="menuitem"
                                                                     {
@@ -304,7 +304,7 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                                         div id="new-subproject-panel" class="inline-panel" hidden {
                                             form
                                                 class="form-stack"
-                                                hx-post=(format!("/api/projects/{}/subprojects", active.slug))
+                                                hx-post=(format!("/api/projects/{}/subprojects", active.id))
                                                 hx-swap="none"
                                             {
                                                 div class="form-error" data-form-error hidden {}
@@ -325,7 +325,7 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                                         }
 
                                         (sidebar_subproject_tree(
-                                            &active.slug,
+                                            &active.id,
                                             &active.subprojects,
                                             &ctx.active_docs,
                                             ctx.active_doc_id.as_deref(),

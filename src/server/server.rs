@@ -24,30 +24,30 @@ pub fn build_router(state: AppState) -> Router {
         .route("/static/{*path}", get(assets::serve_static))
         // Server-rendered HTML pages (Maud)
         .route("/", get(pages::dashboard))
-        .route("/projects/{slug}", get(pages::project_overview))
-        .route("/projects/{slug}/settings", get(pages::project_settings))
-        .route("/projects/{slug}/new", get(pages::new_document_page))
-        .route("/projects/{slug}/doc/{id}", get(pages::document_view))
-        .route("/projects/{slug}/doc/{id}/edit", get(pages::document_edit))
+        .route("/projects/{project_id}", get(pages::project_overview))
+        .route("/projects/{project_id}/settings", get(pages::project_settings))
+        .route("/projects/{project_id}/new", get(pages::new_document_page))
+        .route("/projects/{project_id}/doc/{id}", get(pages::document_view))
+        .route("/projects/{project_id}/doc/{id}/edit", get(pages::document_edit))
         // API & HTMX endpoints (Phase 5 wraps /api/* with Cookie + Ed25519 signing)
         .route("/api/system/projects", get(api::list_projects))
         .route("/api/system/projects/refresh", post(api::refresh_projects))
         .route("/api/preview", post(api::preview_markdown))
         .route("/api/projects", post(api::create_project))
-        .route("/api/projects/{slug}/config", put(api::update_project_config))
-        .route("/api/projects/{slug}/subprojects", post(api::create_subproject))
+        .route("/api/projects/{project_id}/config", put(api::update_project_config))
+        .route("/api/projects/{project_id}/subprojects", post(api::create_subproject))
         .route(
-            "/api/projects/{slug}/documents",
+            "/api/projects/{project_id}/documents",
             get(api::list_documents).post(api::create_document),
         )
         .route(
-            "/api/projects/{slug}/documents/{id}",
+            "/api/projects/{project_id}/documents/{id}",
             get(api::read_document)
                 .put(api::update_document)
                 .delete(api::delete_document),
         )
         .route(
-            "/api/projects/{slug}/documents/{id}/move",
+            "/api/projects/{project_id}/documents/{id}/move",
             post(api::move_document),
         )
         .with_state(state)
