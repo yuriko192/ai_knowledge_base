@@ -335,16 +335,18 @@ mod tests {
         }
     }
 
+    // EXPECTED FAILURE (phase 1 spec 7): the line is treated as one comment.
+    // Ask the user before you change the code, the spec or this test.
     #[test]
-    #[ignore = "spec 7: the line is treated as one comment"]
     fn handlers_between_two_comments_are_still_reported() {
         assert!(has_script_warning(
             "<!-- a --><img src=x onerror=alert(1)><!-- b -->"
         ));
     }
 
+    // EXPECTED FAILURE (phase 1 spec 7): names like oncut are not detected.
+    // Ask the user before you change the code, the spec or this test.
     #[test]
-    #[ignore = "spec 7: names like oncut are not detected"]
     fn handlers_with_short_names_are_reported() {
         assert!(has_script_warning("<input oncut=alert(1)>"));
     }

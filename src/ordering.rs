@@ -277,8 +277,9 @@ mod tests {
         assert_eq!(parse_order(text), ["a.md", "folder", "sub/b.md"]);
     }
 
+    // EXPECTED FAILURE (phase 1 spec 3.5): CRLF becomes LF.
+    // Ask the user before you change the code, the spec or this test.
     #[test]
-    #[ignore = "spec 3.5: CRLF becomes LF"]
     fn reordering_keeps_windows_line_endings() {
         let a = doc("a.md");
         assert_eq!(

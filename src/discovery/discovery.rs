@@ -459,6 +459,19 @@ mod tests {
             Connection::open(self.db_path()).unwrap()
         }
 
+        /// SQLite gives the `-wal` and `-shm` files the mode of the database, so all of them change.
+        #[cfg(unix)]
+        fn set_db_mode(&self, mode: u32) {
+            use std::os::unix::fs::PermissionsExt;
+
+            for suffix in ["", "-wal", "-shm"] {
+                let path = self.dir.path().join(format!("{PROJECT_DB_FILE}{suffix}"));
+                if path.exists() {
+                    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+                }
+            }
+        }
+
         fn stored_id(&self) -> String {
             self.db()
                 .query_row("SELECT id FROM documents", [], |row| row.get(0))
@@ -490,8 +503,9 @@ mod tests {
         assert_eq!(no_table.issue_code(), HealthIssueCode::CorruptedDatabase);
     }
 
+    // EXPECTED FAILURE (phase 2 spec 2.1): a write lock is reported as corruption.
+    // Ask the user before you change the code, the spec or this test.
     #[test]
-    #[ignore = "phase 2 spec 2.1: a write lock is reported as corruption"]
     fn a_database_with_a_write_lock_is_not_corrupted() {
         let project = Project::new();
         let other = project.db();
@@ -502,8 +516,9 @@ mod tests {
         assert_ne!(code, HealthIssueCode::CorruptedDatabase);
     }
 
+    // EXPECTED FAILURE (phase 2 spec 2.1): an exclusive lock is reported as corruption.
+    // Ask the user before you change the code, the spec or this test.
     #[test]
-    #[ignore = "phase 2 spec 2.1: an exclusive lock is reported as corruption"]
     fn a_database_with_an_exclusive_lock_is_not_corrupted() {
         let project = Project::new();
         let other = project.db();
@@ -516,25 +531,24 @@ mod tests {
         assert_ne!(code, HealthIssueCode::CorruptedDatabase);
     }
 
+    // EXPECTED FAILURE (phase 2 spec 2.1): a permission error is reported as corruption,
+    // which phase 1 spec 4.1 still asks for.
+    // Ask the user before you change the code, the spec or this test.
     #[cfg(unix)]
     #[test]
-    #[ignore = "phase 2 spec 2.1: a permission error is reported as corruption"]
     fn a_database_without_permission_is_not_corrupted() {
-        use std::os::unix::fs::PermissionsExt;
-
         let project = Project::new();
-        let set_mode = |mode| {
-            fs::set_permissions(project.db_path(), fs::Permissions::from_mode(mode)).unwrap();
-        };
-        set_mode(0o000);
+        project.set_db_mode(0o000);
         let code = project.issue_code();
-        set_mode(0o644);
+        project.set_db_mode(0o644);
         project.assert_loads_with_the_same_data();
         assert_ne!(code, HealthIssueCode::CorruptedDatabase);
     }
 
+    // EXPECTED FAILURE (phase 2 spec 2.1): a newer version is reported as corruption,
+    // which phase 1 spec 4.1 still asks for.
+    // Ask the user before you change the code, the spec or this test.
     #[test]
-    #[ignore = "phase 2 spec 2.1: a newer schema version is reported as corruption"]
     fn a_database_from_a_newer_version_is_not_corrupted() {
         let project = Project::new();
         let set_version = |version: &str| {
@@ -549,6 +563,36 @@ mod tests {
         set_version("3");
         let code = project.issue_code();
         set_version("2");
+        project.assert_loads_with_the_same_data();
+        assert_ne!(code, HealthIssueCode::CorruptedDatabase);
+    }
+
+    // EXPECTED FAILURE (not in the phase 2 spec yet): the project looks healthy, but every save fails.
+    // Ask the user before you change the code, the spec or this test.
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_database_is_reported() {
+        let project = Project::new();
+        project.set_db_mode(0o444);
+        let health = project.discover().health;
+        project.set_db_mode(0o644);
+        project.assert_loads_with_the_same_data();
+        assert_ne!(health, ProjectHealth::Healthy);
+    }
+
+    // EXPECTED FAILURE (phase 2 spec 2.1): a read-only file is reported as corruption when a scan
+    // has something to write.
+    // Ask the user before you change the code, the spec or this test.
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_database_with_pending_changes_is_not_corrupted() {
+        let project = Project::new();
+        let added = project.dir.path().join("b.md");
+        fs::write(&added, "y").unwrap();
+        project.set_db_mode(0o444);
+        let code = project.issue_code();
+        project.set_db_mode(0o644);
+        fs::remove_file(added).unwrap();
         project.assert_loads_with_the_same_data();
         assert_ne!(code, HealthIssueCode::CorruptedDatabase);
     }

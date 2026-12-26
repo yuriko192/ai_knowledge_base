@@ -236,8 +236,9 @@ mod tests {
         assert_eq!(normalize_timestamp("yesterday"), None);
     }
 
+    // EXPECTED FAILURE (phase 1 spec 5.1): trailing zeros of the milliseconds are dropped.
+    // Ask the user before you change the code, the spec or this test.
     #[test]
-    #[ignore = "spec 5.1: trailing zeros of the milliseconds are dropped"]
     fn timestamps_always_have_three_fraction_digits() {
         for (raw, stored) in [
             ("2026-12-26T06:13:25.12Z", "2026-12-26T06:13:25.120Z"),
