@@ -22,24 +22,7 @@ pub struct RelPath(String);
 
 impl RelPath {
     pub fn parse(raw: &str) -> Result<Self> {
-        if raw.is_empty() {
-            return Err(EngineError::InvalidPath("path cannot be empty".into()));
-        }
-        if raw.contains('\0') {
-            return Err(EngineError::InvalidPath(
-                "path cannot contain null bytes".into(),
-            ));
-        }
-        if raw.contains('\\') {
-            return Err(EngineError::InvalidPath(
-                "path must use forward slashes ('/') only".into(),
-            ));
-        }
-        if raw.starts_with('/') || raw.ends_with('/') {
-            return Err(EngineError::InvalidPath(format!(
-                "path '{raw}' must not have a leading or trailing '/'"
-            )));
-        }
+        validate_raw_path(raw)?;
 
         let segments: Vec<&str> = raw.split('/').collect();
         for (idx, seg) in segments.iter().enumerate() {
@@ -150,6 +133,28 @@ impl AsRef<str> for RelPath {
     fn as_ref(&self) -> &str {
         &self.0
     }
+}
+
+fn validate_raw_path(raw: &str) -> Result<()> {
+    if raw.is_empty() {
+        return Err(EngineError::InvalidPath("path cannot be empty".into()));
+    }
+    if raw.contains('\0') {
+        return Err(EngineError::InvalidPath(
+            "path cannot contain null bytes".into(),
+        ));
+    }
+    if raw.contains('\\') {
+        return Err(EngineError::InvalidPath(
+            "path must use forward slashes ('/') only".into(),
+        ));
+    }
+    if raw.starts_with('/') || raw.ends_with('/') {
+        return Err(EngineError::InvalidPath(format!(
+            "path '{raw}' must not have a leading or trailing '/'"
+        )));
+    }
+    Ok(())
 }
 
 /// Validates a top-level project slug (immediate directory name under `<data_dir>`).
