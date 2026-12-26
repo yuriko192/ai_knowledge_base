@@ -192,6 +192,7 @@ pub fn validate_project_slug(slug: &str) -> Result<()> {
     Ok(())
 }
 
+// split given path to 2 value common prefix, and trailing path in reverse vector format
 fn split_at_existing_ancestor(candidate: &Path) -> (PathBuf, Vec<OsString>) {
     let mut existing = candidate.to_path_buf();
     let mut trailing = Vec::new();
