@@ -11,9 +11,7 @@ use crate::{
     config::{ProjectConfig, RootConfig, load_project_config},
     db::{open_project_db, utc_now_rfc3339},
     discovery::{
-        health::{
-            HealthIssue, HealthIssueCode, IssueSeverity, ProjectHealth, SubprojectInfo,
-        },
+        health::{HealthIssue, HealthIssueCode, IssueSeverity, ProjectHealth, SubprojectInfo},
         reconcile::reconcile_documents,
     },
     error::{EngineError, Result},
@@ -51,12 +49,7 @@ pub fn walk_subprojects(project_root: &Path) -> Result<Vec<RelPath>> {
     Ok(out)
 }
 
-fn walk_subprojects_inner(
-    project_root: &Path,
-    dir: &Path,
-    is_root: bool,
-    out: &mut Vec<RelPath>,
-) {
+fn walk_subprojects_inner(project_root: &Path, dir: &Path, is_root: bool, out: &mut Vec<RelPath>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -102,7 +95,11 @@ pub fn sync_subprojects_table(
     {
         let mut stmt = tx.prepare("SELECT id, parent_id, name FROM subprojects")?;
         let rows = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get(1)?, row.get::<_, String>(2)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get(1)?,
+                row.get::<_, String>(2)?,
+            ))
         })?;
         for r in rows {
             let (id, parent_id, name) = r?;
@@ -383,7 +380,10 @@ pub fn discover_project(
     }
 }
 
-pub fn discover_all(data_dir: &Path, root_config: &RootConfig) -> Result<BTreeMap<String, DiscoveredProject>> {
+pub fn discover_all(
+    data_dir: &Path,
+    root_config: &RootConfig,
+) -> Result<BTreeMap<String, DiscoveredProject>> {
     let entries = std::fs::read_dir(data_dir)
         .map_err(|e| EngineError::io_path(data_dir.display().to_string(), e))?;
 

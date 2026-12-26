@@ -31,7 +31,16 @@ async fn build_shell(
     breadcrumbs: Vec<Breadcrumb>,
     page_title: &str,
 ) -> ShellContext {
-    build_shell_with_assets(state, active_project, active_doc_id, breadcrumbs, page_title, vec![], vec![]).await
+    build_shell_with_assets(
+        state,
+        active_project,
+        active_doc_id,
+        breadcrumbs,
+        page_title,
+        vec![],
+        vec![],
+    )
+    .await
 }
 
 async fn build_shell_with_assets(
@@ -92,7 +101,12 @@ fn project_display_path(state: &AppState, slug: &str) -> String {
     let project_dir = state.engine.data_dir().join(slug);
     std::env::current_dir()
         .ok()
-        .and_then(|cwd| project_dir.strip_prefix(&cwd).ok().map(std::path::PathBuf::from))
+        .and_then(|cwd| {
+            project_dir
+                .strip_prefix(&cwd)
+                .ok()
+                .map(std::path::PathBuf::from)
+        })
         .map(|p| p.to_string_lossy().replace('\\', "/"))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| slug.to_string())
@@ -214,11 +228,7 @@ pub async fn subproject_overview(
         return render_project_error(&shell, &summary).into_response();
     }
 
-    let Some(subproject) = summary
-        .subprojects
-        .iter()
-        .find(|s| s.id == subproject_path)
-    else {
+    let Some(subproject) = summary.subprojects.iter().find(|s| s.id == subproject_path) else {
         let err = crate::error::EngineError::SubprojectNotFound(subproject_path);
         let shell = build_shell(
             &state,
@@ -234,7 +244,10 @@ pub async fn subproject_overview(
         return (err.status_code(), render_error_page(&shell, &err)).into_response();
     };
 
-    let mut breadcrumbs = vec![Breadcrumb::link(&summary.name, format!("/projects/{}", summary.id))];
+    let mut breadcrumbs = vec![Breadcrumb::link(
+        &summary.name,
+        format!("/projects/{}", summary.id),
+    )];
     let parts: Vec<&str> = subproject.id.split('/').collect();
     for (idx, part) in parts.iter().enumerate() {
         if idx + 1 < parts.len() {
@@ -271,8 +284,7 @@ pub async fn subproject_overview(
         .await
         .unwrap_or_default();
 
-    render_subproject_overview(&shell, &summary, subproject, &docs, &display_path)
-        .into_response()
+    render_subproject_overview(&shell, &summary, subproject, &docs, &display_path).into_response()
 }
 
 pub async fn project_settings(
@@ -476,7 +488,10 @@ pub async fn document_view(
         }
     };
 
-    let mut breadcrumbs = vec![Breadcrumb::link(&summary.name, format!("/projects/{}", summary.id))];
+    let mut breadcrumbs = vec![Breadcrumb::link(
+        &summary.name,
+        format!("/projects/{}", summary.id),
+    )];
     if let Some(sp) = &doc.subproject_id {
         let parts: Vec<&str> = sp.split('/').collect();
         for (idx, part) in parts.iter().enumerate() {
@@ -576,7 +591,10 @@ pub async fn document_edit(
     let file_name = doc.rel_path.rsplit('/').next().unwrap_or(&doc.rel_path);
     let breadcrumbs = vec![
         Breadcrumb::link(&summary.name, format!("/projects/{}", summary.id)),
-        Breadcrumb::link(file_name, format!("/projects/{}/doc/{}", summary.id, doc.id)),
+        Breadcrumb::link(
+            file_name,
+            format!("/projects/{}/doc/{}", summary.id, doc.id),
+        ),
         Breadcrumb::current("Edit"),
     ];
 

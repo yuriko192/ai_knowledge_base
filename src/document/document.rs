@@ -274,7 +274,10 @@ pub fn create_document(
     let tags = fm.tags;
     let tags_json = serde_json::to_string(&tags).unwrap_or_else(|_| "[]".to_string());
     let id = Uuid::new_v4().to_string();
-    let subproject_id = parent_rel.as_ref().map(RelPath::as_str).map(ToString::to_string);
+    let subproject_id = parent_rel
+        .as_ref()
+        .map(RelPath::as_str)
+        .map(ToString::to_string);
     let now = utc_now_rfc3339();
     let final_content = upsert_frontmatter_metadata(
         content,
@@ -457,10 +460,7 @@ pub fn move_document(
 
     if case_only {
         let temp_name = format!(".rename-tmp-{}.md", Uuid::new_v4());
-        let temp_path = old_path
-            .parent()
-            .unwrap_or(project_root)
-            .join(temp_name);
+        let temp_path = old_path.parent().unwrap_or(project_root).join(temp_name);
         std::fs::rename(&old_path, &temp_path)
             .map_err(|e| EngineError::io_path(old_path.display().to_string(), e))?;
         if let Err(e) = std::fs::rename(&temp_path, &new_path) {

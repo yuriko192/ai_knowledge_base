@@ -13,7 +13,9 @@ use crate::{
     config::{ProjectConfig, SubprojectConfig},
     error::{EngineError, Result},
     markdown::render_html,
-    server::{links::render_document_html, server::AppState, views::components::render_preview_fragment},
+    server::{
+        links::render_document_html, server::AppState, views::components::render_preview_fragment,
+    },
 };
 
 fn is_htmx(headers: &HeaderMap) -> bool {
@@ -48,9 +50,8 @@ fn is_json_content_type(headers: &HeaderMap) -> bool {
 /// Parses either `application/json` or `application/x-www-form-urlencoded` payloads cleanly.
 fn parse_payload<T: DeserializeOwned>(headers: &HeaderMap, body: &Bytes) -> Result<T> {
     if is_json_content_type(headers) {
-        serde_json::from_slice(body).map_err(|e| {
-            EngineError::InvalidConfig(format!("invalid JSON payload: {e}"))
-        })
+        serde_json::from_slice(body)
+            .map_err(|e| EngineError::InvalidConfig(format!("invalid JSON payload: {e}")))
     } else {
         let parsed = parse_form_pairs(body);
         let json_val = serde_json::Value::Object(
@@ -59,9 +60,8 @@ fn parse_payload<T: DeserializeOwned>(headers: &HeaderMap, body: &Bytes) -> Resu
                 .map(|(k, v)| (k, serde_json::Value::String(v)))
                 .collect(),
         );
-        serde_json::from_value(json_val).map_err(|e| {
-            EngineError::InvalidConfig(format!("invalid form payload: {e}"))
-        })
+        serde_json::from_value(json_val)
+            .map_err(|e| EngineError::InvalidConfig(format!("invalid form payload: {e}")))
     }
 }
 
@@ -437,7 +437,10 @@ pub async fn create_document(
         .await?;
 
     if is_htmx(&headers) {
-        return Ok(hx_redirect(&format!("/projects/{resolved_id}/doc/{}", created.id)));
+        return Ok(hx_redirect(&format!(
+            "/projects/{resolved_id}/doc/{}",
+            created.id
+        )));
     }
     Ok((StatusCode::CREATED, Json(created)).into_response())
 }
@@ -471,7 +474,10 @@ pub async fn update_document(
         .await?;
 
     if is_htmx(&headers) {
-        return Ok(hx_redirect(&format!("/projects/{resolved_id}/doc/{}", updated.id)));
+        return Ok(hx_redirect(&format!(
+            "/projects/{resolved_id}/doc/{}",
+            updated.id
+        )));
     }
     Ok(Json(updated).into_response())
 }
@@ -513,7 +519,10 @@ pub async fn move_document(
     };
 
     let moved = if target_slug == slug {
-        state.engine.move_document(&slug, &id, &new_rel_path).await?
+        state
+            .engine
+            .move_document(&slug, &id, &new_rel_path)
+            .await?
     } else {
         state
             .engine

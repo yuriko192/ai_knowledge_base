@@ -30,9 +30,8 @@ pub fn open_project_db(project_dir: &Path) -> Result<Connection> {
         | OpenFlags::SQLITE_OPEN_CREATE
         | OpenFlags::SQLITE_OPEN_NO_MUTEX;
 
-    let mut conn = Connection::open_with_flags(&db_path, flags).map_err(|e| {
-        EngineError::DatabaseCorruption(format!("{}: {e}", db_path.display()))
-    })?;
+    let mut conn = Connection::open_with_flags(&db_path, flags)
+        .map_err(|e| EngineError::DatabaseCorruption(format!("{}: {e}", db_path.display())))?;
 
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;

@@ -5,10 +5,19 @@ use clap::{Parser, Subcommand};
 use tracing_subscriber::{EnvFilter, fmt};
 
 #[derive(Debug, Parser)]
-#[command(name = "ai_knowledge", version, about = "Local-first knowledge server for humans and AI agents")]
+#[command(
+    name = "ai_knowledge",
+    version,
+    about = "Local-first knowledge server for humans and AI agents"
+)]
 struct Cli {
     /// Root data directory containing config.yaml and projects
-    #[arg(long, env = "AI_KNOWLEDGE_DIR", default_value = "./data", global = true)]
+    #[arg(
+        long,
+        env = "AI_KNOWLEDGE_DIR",
+        default_value = "./data",
+        global = true
+    )]
     data_dir: PathBuf,
 
     #[command(subcommand)]

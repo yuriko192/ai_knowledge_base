@@ -299,7 +299,9 @@ pub fn render_project_settings(
         subproject_keys.insert(sp.relative_path.clone(), configured_name);
     }
     for (k, v) in &config.subprojects {
-        subproject_keys.entry(k.clone()).or_insert_with(|| v.name.clone());
+        subproject_keys
+            .entry(k.clone())
+            .or_insert_with(|| v.name.clone());
     }
 
     let content = html! {

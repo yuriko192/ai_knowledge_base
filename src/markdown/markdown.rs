@@ -245,7 +245,12 @@ mod tests {
                 .html
                 .contains(r#"target="_blank""#)
         };
-        for href in ["https://a.dev", "HTTP://a.dev", "//a.dev/x", "mailto:a@b.dev"] {
+        for href in [
+            "https://a.dev",
+            "HTTP://a.dev",
+            "//a.dev/x",
+            "mailto:a@b.dev",
+        ] {
             assert!(new_tab(href), "{href}");
         }
         for href in ["../notes.md", "missing.md", "/projects/p/doc/d", "#top"] {

@@ -40,7 +40,12 @@ struct DbDoc {
     tags_json: String,
 }
 
-fn collect_markdown_files(project_root: &Path, dir: &Path, is_root: bool, out: &mut Vec<DiskDoc>) -> Result<()> {
+fn collect_markdown_files(
+    project_root: &Path,
+    dir: &Path,
+    is_root: bool,
+    out: &mut Vec<DiskDoc>,
+) -> Result<()> {
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) => {
