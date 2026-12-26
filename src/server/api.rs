@@ -90,7 +90,7 @@ fn parse_json<T: DeserializeOwned>(body: &Bytes) -> Result<T> {
 
 fn parse_form<T: DeserializeOwned>(body: &Bytes) -> Result<T> {
     let json_val = serde_json::Value::Object(
-        parse_form_pairs(body)
+        parse_form_pairs(body)?
             .into_iter()
             .map(|(k, v)| (k, serde_json::Value::String(v)))
             .collect(),
@@ -99,13 +99,17 @@ fn parse_form<T: DeserializeOwned>(body: &Bytes) -> Result<T> {
         .map_err(|e| EngineError::InvalidConfig(format!("invalid form payload: {e}")))
 }
 
-fn parse_form_pairs(body: &Bytes) -> Vec<(String, String)> {
+fn parse_form_pairs(body: &Bytes) -> Result<Vec<(String, String)>> {
     let s = String::from_utf8_lossy(body);
     s.split('&')
         .filter(|pair| !pair.is_empty())
-        .filter_map(|pair| {
+        .map(|pair| {
             let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-            Some((percent_decode_plus(k)?, percent_decode_plus(v)?))
+            percent_decode_plus(k)
+                .zip(percent_decode_plus(v))
+                .ok_or_else(|| {
+                    EngineError::InvalidConfig(format!("invalid form encoding in field '{k}'"))
+                })
         })
         .collect()
 }
@@ -243,7 +247,7 @@ async fn config_from_form(state: &AppState, slug: &str, body: &Bytes) -> Result<
     let mut default_confluence_profile: Option<String> = None;
     let mut subprojects: BTreeMap<String, SubprojectConfig> = BTreeMap::new();
 
-    for (k, v) in parse_form_pairs(body) {
+    for (k, v) in parse_form_pairs(body)? {
         if k == "name" {
             name = v;
         } else if k == "default_confluence_profile" {
