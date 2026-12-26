@@ -1034,8 +1034,9 @@ mod tests {
         f.assert_consistent("proj").await;
     }
 
+    // EXPECTED FAILURE (phase 1 spec 6.2): fails on case-insensitive filesystems.
+    // Ask the user before you change the code, the spec or this test.
     #[tokio::test]
-    #[ignore = "spec 6.2: fails on case-insensitive filesystems"]
     async fn a_case_only_rename_works_for_non_ascii_names() {
         let f = Fixture::new().await;
         let doc = f.create("École.md", "x").await;
@@ -1118,8 +1119,9 @@ mod tests {
         assert_eq!(list(None, true).await.len(), 4);
     }
 
+    // EXPECTED FAILURE (phase 1 spec 9): an empty list is returned.
+    // Ask the user before you change the code, the spec or this test.
     #[tokio::test]
-    #[ignore = "spec 9: an empty list is returned"]
     async fn listing_an_unknown_subproject_is_an_error() {
         let f = Fixture::new().await;
         assert!(matches!(
@@ -1187,8 +1189,9 @@ mod tests {
         );
     }
 
+    // EXPECTED FAILURE (phase 1 spec 4.2): the folder name is stored until a rescan.
+    // Ask the user before you change the code, the spec or this test.
     #[tokio::test]
-    #[ignore = "spec 4.2: the folder name is stored until the next rescan"]
     async fn a_document_in_a_configured_folder_uses_its_display_name() {
         let f = Fixture::new().await;
         fs::write(
@@ -1201,8 +1204,9 @@ mod tests {
         assert_eq!(f.subproject("billing").await.name, "Billing Service");
     }
 
+    // EXPECTED FAILURE (phase 1 spec 6.2): the second rename overwrites the first.
+    // Ask the user before you change the code, the spec or this test.
     #[tokio::test]
-    #[ignore = "spec 6.2: the second rename overwrites the first"]
     async fn simultaneous_renames_are_all_saved() {
         let f = Fixture::new().await;
         let a = f.engine.create_subproject("proj", "a", None).await.unwrap();

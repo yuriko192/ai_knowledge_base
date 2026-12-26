@@ -300,8 +300,9 @@ mod tests {
         }
     }
 
+    // EXPECTED FAILURE (phase 1 spec 6.1): the fences are rewritten.
+    // Ask the user before you change the code, the spec or this test.
     #[test]
-    #[ignore = "spec 6.1: the fences are rewritten"]
     fn a_field_edit_keeps_the_line_endings_of_other_lines() {
         for raw in [
             "---\nupdated_at: old\n---\nwindows\r\nline\n",

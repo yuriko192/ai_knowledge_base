@@ -171,9 +171,9 @@ Targets **Confluence Cloud** (`*.atlassian.net`, e.g., `https://borobudur.atlass
   - **User-triggered agent merge (Scoped, Single-Agent, Encrypted, Revocable Merge Token)**:
     1. Authenticated user clicks **"Generate Merge Token"** (with optional 1-click **"Copy Merge Prompt"**) on a drifted document in the Web UI.
     2. The token is scoped to `(project, document_id, target_remote_version)`, has a short TTL (e.g., 30 min), is stored encrypted & MAC-authenticated under the Master Vault Key (so it cannot be read or forged via direct SQLite access), and can be **revoked at any time** by the user in the Web UI.
-    3. **Single-agent lock**: On first use (or pre-bound to an active MCP session), the token locks to that specific MCP client session (`Mcp-Session-Id` + agent identity). Any other agent/session trying to use the token is rejected.
-    4. Using the token, the bound agent calls `get_confluence_drift` (server verifies the token and decrypts the 3-way `base` / `local_live` / `latest_remote` CFM + diff in memory), applies the merge via `update_document(target: "live")`, and calls `resolve_confluence_drift` with the same token to mark drift resolved.
-    5. `resolve_confluence_drift` verifies the token is active, not revoked/expired, bound to the calling session, and that `target_remote_version` still matches `latest_remote_version` (guarding against mid-merge remote changes). On success, it advances the synced baseline, clears the drift alert, logs a `drift_resolved` audit entry, and marks the token `used`.
+    3. **Single-agent lock**: The first `get_confluence_drift` call claims the token and returns a random `merge_handle`. Every later call with that token must also send the handle, so an agent that only has the token is rejected. If the handle is lost, the user revokes the token and generates a new one. The lock does not use `Mcp-Session-Id`, because MCP 2026-07-28 removed protocol sessions.
+    4. Using the token, the bound agent calls `get_confluence_drift` (server verifies the token, decrypts `base` and `latest_remote` in memory, and returns the diffs, or one full version on request), applies the merge via `update_document(target: "live")`, and calls `resolve_confluence_drift` with the same token and `merge_handle` to mark drift resolved.
+    5. `resolve_confluence_drift` verifies the token is active, not revoked/expired, that `merge_handle` matches, and that `target_remote_version` still matches `latest_remote_version` (guarding against mid-merge remote changes). On success, it advances the synced baseline, clears the drift alert, logs a `drift_resolved` audit entry, and marks the token `used`.
 - **Publishing to Confluence (Draft & Live — Human-Triggered Only)**:
   - **Blocked while drifted**: Publishing is strictly blocked until drift is resolved (and performs a live pre-flight version check right before pushing to prevent clobbering concurrent remote edits).
   - **Publish as Draft (`status: "draft"`)**: Pushes converted Confluence Storage XHTML (plus any new/modified referenced local attachments) as an unpublished draft (supports both updating an existing page's draft and creating a new draft page under a pasted parent URL).
@@ -183,7 +183,8 @@ Targets **Confluence Cloud** (`*.atlassian.net`, e.g., `https://borobudur.atlass
 - **Active Working-Tree Storage (`_assets/`)**: `<project>/_assets/<doc-slug>/<short-id>-<filename>` stores **only active assets** referenced by current **Local Live** documents and **Local Drafts** (linked via relative Markdown: `![Architecture](./_assets/architecture/a1b2-flow.png)` or `[Spec PDF](./_assets/spec/c3d4-spec.pdf)`). Using a short ID prefix prevents filename collisions with existing live images and eliminates link rewriting when promoting drafts.
 - **Draft -> Live / Discard Attachment Lifecycle**:
   - **During Edit Mode (Draft)**: Uploaded/pasted assets are written to `_assets/` and inserted into `attachments` with `draft_id = <draft_id>` (not yet added to `blobs` or Merkle DAG `trees`, and excluded from default MCP attachment tools).
-  - **On "Save to Live" (Atomic Promotion)**:
+  - **Draft-only uploads**: New files can be attached only to a draft, by users and agents alike, so every file that is not live yet belongs to a draft and is cleaned up with it. A direct live write can link only files that are already live.
+  - **On "Save to Live" or `save_draft_to_live` (Atomic Promotion)**:
     1. After passing the `base_blob_hash` stale check, parse referenced `_assets/` links in the saved Markdown.
     2. **Kept draft assets**: Write binary snapshot into `blobs` (`content_type = 'binary'`, `storage_kind = 'snapshot'`, `compression = 'none'` for PNG/JPEG/WebP/ZIP/PDF) and promote in `attachments` (`document_id = <doc_id>`, `draft_id = NULL`).
     3. **Abandoned draft assets** (removed from Markdown before saving): Delete from `attachments` and delete from `_assets/` on disk (never enters `blobs`).
@@ -196,7 +197,10 @@ Targets **Confluence Cloud** (`*.atlassian.net`, e.g., `https://borobudur.atlass
   - **Import / Poll**: Fetches attachments for both **Confluence Live** and **Confluence Draft** (`GET /wiki/api/v2/pages/{id}/attachments`) and maps `<ac:image><ri:attachment ri:filename="..."/></ac:image>` <-> `![...](./_assets/...)` and `<ac:link><ri:attachment .../></ac:link>` <-> `[...](./_assets/...)`.
   - **Confluence Mode Previews (Encrypted at Rest)**: Unmerged Confluence Live/Draft attachments are cached **AEAD-encrypted** in `confluence_attachments` (never written plaintext to `_assets/` until imported/merged into Local Live) and decrypted on the fly when viewing **Confluence Mode (Live / Draft)** in the browser.
   - **Publish (Draft or Live)**: Uploads new or hash-changed local attachments referenced by the page via Confluence Cloud's attachment API (`POST /wiki/rest/api/content/{id}/child/attachment`) and emits `<ac:image>` / `<ri:attachment>` tags in Storage XHTML.
-- **MCP Agent Access**: Agents can list live attachments, inspect live images (returned as MCP image content so vision-capable agents can read diagrams/screenshots), and add attachments/images to a document.
+- **MCP Agent Access**: Agents can list live attachments, inspect live images (returned as MCP image content so vision-capable agents can read diagrams/screenshots), and add attachments/images to a draft.
+  - **Upload by URL, not base64**: `add_attachment` takes a `draft_id` and filename and returns the upload URL. It fails with a clear error if the draft does not exist. The agent sends the file itself, for example `curl -T flow.png <upload_url>`, so the model never writes file content as tokens. The agent therefore needs a shell or another way to send HTTP requests.
+  - **Upload endpoint**: `PUT <mcp_path>/attachments/<project_id>/<draft_id>/<filename>`, a plain endpoint without tokens or expiry. It is outside `/api/*` because agents cannot sign requests.
+  - **Checks**: the server enforces a size limit while receiving, detects the MIME type from the content, and writes to `_assets/` only after the full file has arrived. The response returns the relative Markdown link, size and `blob_hash`.
 
 ---
 
@@ -244,7 +248,7 @@ All sensitive artifacts use AEAD (`XChaCha20-Poly1305` / `AES-256-GCM`) with uni
 
 1. **Confluence credentials in `config.yaml`**: `email_enc` and `api_token_enc` per Confluence profile (entered/updated in the Web UI settings—no plaintext secrets or env vars needed).
 2. **Cached Confluence page snapshots in `knowledge.db`**: `base_remote_xhtml_enc`, `base_remote_cfm_enc`, `latest_remote_xhtml_enc`, and `latest_remote_cfm_enc` (AAD bound to `document_id` + `remote_version`). Even if an agent or local process opens `knowledge.db` directly, cached remote changes are unreadable.
-3. **Merge tokens in `knowledge.db`**: Looked up via `token_mac = HMAC-SHA256(vault_key, raw_token)` with token metadata/scope/session binding encrypted in `payload_enc` (AAD bound to `document_id` + `target_remote_version`). Prevents both reading active tokens from disk **and** forging/tampering with a `merge_tokens` row directly in SQLite.
+3. **Merge tokens in `knowledge.db`**: Looked up via `token_mac = HMAC-SHA256(vault_key, raw_token)` with token metadata, scope and handle MAC encrypted in `payload_enc` (AAD bound to `document_id` + `target_remote_version`). Prevents both reading active tokens from disk **and** forging/tampering with a `merge_tokens` row directly in SQLite.
 
 ### 4.5 Locked vs. Unlocked Server Behavior
 - **Unlocked (after user logs in once in the browser)**: Master Vault Key is held in memory -> Web UI is accessible, background 30-min Confluence polling decrypts credentials in memory and writes encrypted snapshots to disk, and valid merge tokens can decrypt drift content on demand.
@@ -260,8 +264,8 @@ All sensitive artifacts use AEAD (`XChaCha20-Poly1305` / `AES-256-GCM`) with uni
   - In the Web UI, editing a document opens a dedicated **Edit Mode** where work-in-progress changes auto-save as a **draft** in SQLite—**not** written to the `.md` file on disk, **not** indexed in search, and **not visible** to MCP searches or default `read_document` calls.
   - Clicking **Save** in Edit Mode applies the draft to the live `.md` file, records a Merkle DAG commit, updates FTS5/embeddings, clears the draft, and returns to View Mode. (If the live file changed while the draft was open, `base_blob_hash` mismatch surfaces a conflict diff before overwriting.)
 - **AI Agent Live & Draft Access**:
-  - AI agents can write directly to **live** (`target: "live"`, immediate disk write + Merkle commit + full auditability/revert) **or** write to a document's **draft** (`target: "draft"`, leaving live untouched for the user to review and click **Save to Live** in Edit Mode).
-  - Drafts are excluded from MCP search and default reads so unpublished work never leaks into agent context unintentionally, but agents can explicitly inspect a draft via `read_document(target: "draft")` when asked to review or continue editing it (returning draft content and its `hash` for safe `expected_hash` updates).
+  - AI agents can write directly to **live** (`target: "live"`, immediate disk write + Merkle commit + full auditability/revert) **or** write to a document's **draft** (`target: "draft"`, leaving live untouched until the user clicks **Save to Live** in Edit Mode or an agent calls `save_draft_to_live`).
+  - Drafts are excluded from MCP search and default reads so unpublished work never leaks into agent context unintentionally, but agents can explicitly inspect a draft via `read_document(target: "draft")` when asked to review or continue editing it (returning draft content, its `draft_id` and its `hash`, which `save_draft_to_live` requires).
 
 ### 5.2 Content-Addressed Merkle DAG History in SQLite
 Instead of tracking each file independently, the entire project (parent + all subprojects) is versioned as a **BLAKE3 content-addressed Merkle DAG** inside `<project>/knowledge.db`:
@@ -289,10 +293,10 @@ HEAD ──► Commit C2 (parent: C1, author: agent, summary: "Split auth docs")
 To prevent simultaneous or stale writes from silently overwriting another agent's or user's edits:
 - **Optimistic Lock (Compare-And-Swap)**:
   - `read_document` (both `target: "live"` and `target: "draft"`) and write tools (`create_document`, `update_document`) return a unified `hash` field (`blob_hash` for live, `draft_hash` for draft), plus `commit_hash` on live reads/writes.
-  - `update_document` **requires `expected_hash`** (checked against live `blob_hash` when `target: "live"`, or against `draft_hash`—or live `blob_hash` if no draft exists yet—when `target: "draft"`), and whole-project operations/reverts require `expected_commit_hash`.
+  - `update_document` **requires `expected_hash`** (checked against live `blob_hash`) when `target: "live"`; draft edits do not need it (section 5.6). `save_draft_to_live` requires it against `draft_hash`, `move_document` and `delete_document` require it against live `blob_hash`, and whole-project operations/reverts require `expected_commit_hash`.
   - If the current hash no longer matches -> **reject immediately with `409 Conflict (STALE_VERSION)`**, prompting the caller to re-read and re-apply cleanly.
 - **Non-Blocking In-Flight Lock (`try_lock`)**:
-  - Per-file in-memory `Mutex::try_lock()` around the `(write file -> update Merkle DAG -> commit SQLite)` critical section rejects true simultaneous writes to the same file immediately with `409 Conflict (WRITE_IN_PROGRESS)`.
+  - Per-file in-memory `Mutex::try_lock()` around the `(write file -> update Merkle DAG -> commit SQLite)` critical section rejects true simultaneous writes to the same file immediately with `409 Conflict (WRITE_IN_PROGRESS)`. MCP tools first wait up to 1 second for the lock, then check `expected_hash` as usual, so an agent rarely sees this error.
   - Concurrent writes to *different* files serialize their `<1ms` SQLite `HEAD` commit cleanly with zero false conflicts.
 
 ### 5.4 External File System Edits
@@ -305,9 +309,24 @@ To prevent simultaneous or stale writes from silently overwriting another agent'
 - **Commit & File Diff View**: Inspect all files changed in a commit or compare any two commits/versions side-by-side (unchanged subtrees skipped in O(1) via `tree_hash`).
 - **One-Click Revert (Commit or Single File)**: Non-destructively restores either a whole commit or a single file's blob to disk and records a new revert commit in the DAG.
 
+### 5.6 Editing a Draft Together
+The user and agents can edit the same draft at the same time. The design follows operational transformation (OT) with the server as the central authority, as in Google Docs.
+
+- **Changes, not full text**: the editor sends small changes, such as "insert this text at this position", with the draft version they are based on. Each accepted change increases `document_drafts.version`.
+- **Server**: accepts a change only if it is based on the current version. Otherwise it rejects it, and the browser applies the changes it missed, shifts its own unsent changes and sends them again. The new text and version are stored in `document_drafts` before the server confirms the change, so a confirmed change survives a restart.
+- **Browser**: CodeMirror 6 with `@codemirror/collab`, which does the shifting. The cursor stays in place, and undo covers only the user's own changes.
+- **Agent edits**: `update_document(target: "draft")` finds `old_string` in the current draft and turns the edit into the same kind of change, on the server and under the same per-draft lock. It needs no `expected_hash`, because the hash changes while the user types and the exact match is the check. If the user changed that text, the edit fails and the agent reads the draft again.
+- **Same spot**: if both write at the same position, both texts are kept and no conflict screen is shown.
+- **Receiving changes**: an open editor keeps one response stream open under `/api/*` and gets every change over it. It opens the stream with `fetch`, because `EventSource` cannot send the signature headers from section 4.2.
+- **Reconnecting**: recent changes are kept in memory only. If the server no longer has the ones an editor missed, the editor compares its last confirmed text with the current draft and treats the difference as one change, so unsent text is not lost.
+- **Positions**: count UTF-16 code units and one unit per line break, as CodeMirror does. The server converts them to its own text and keeps the line endings of the document.
+- **Save or discard while an editor is open**: agents may call `save_draft_to_live` while the user is editing. It requires the current `draft_hash`, so it fails if the user typed after the agent's last read. The open editor is told that the draft was saved or discarded. If it still has unsent changes, it keeps them and offers to start a new draft with them.
+
 ---
 
 ## 6. Hybrid Search (Full-Text + Semantic Vector)
+
+All search ships in Phase 7, before the MCP server, so agents have it from the start.
 
 ### 6.1 Indexing Pipeline
 On document create/update (or initial project scan):
@@ -326,7 +345,13 @@ On document create/update (or initial project scan):
 1. Accept query + optional filters (`project`, `subproject`, `tags`, `path_prefix`, `confluence_synced`).
 2. Run **FTS5 BM25** search and **vector cosine similarity** search in parallel.
 3. Combine results using **Reciprocal Rank Fusion (RRF)** (or configurable hybrid weighting).
-4. Return matched chunks with surrounding context, document metadata, section heading, and relevance scores.
+4. Return matched chunks with surrounding context, document metadata, section heading, line range, and relevance scores.
+
+While Ollama is unreachable, only the FTS5 search runs and its BM25 order is the result order.
+
+### 6.3 Exact Text Search (`grep_documents`)
+- Scans the live `.md` files on disk line by line with a regular expression (Rust `regex` crate). It needs no index, and it never searches drafts.
+- It complements ranked search: use it for exact names, config keys and error messages.
 
 ---
 
@@ -366,31 +391,51 @@ On document create/update (or initial project scan):
 ```
 
 ### 7.2 MCP Server Surface (Streamable HTTP)
-Exposed on the local server (e.g., `POST/GET /mcp` per the MCP Streamable HTTP transport spec).
+Exposed on the local server as `POST /mcp`, per the Streamable HTTP transport of MCP 2026-07-28. Access is open to any client that can reach the server, without authentication. The server is stateless: it issues no session IDs, and `GET` and `DELETE` return `405`.
+
+**Tool errors**: when a tool fails, the HTTP status stays `200` and the tool result has `isError: true`, because an agent reads tool results but may never see an HTTP status. The text is `<status> <CODE>: <what happened>. <next step>.`, with the same status numbers and codes as `/api/*`. Every `409` in this section means this format. Real HTTP error statuses are only for protocol errors, such as an unsupported MCP version.
+
+```json
+{
+  "isError": true,
+  "content": [{
+    "type": "text",
+    "text": "409 STALE_VERSION: the document changed since you read it. Read it again, then retry with the new hash."
+  }]
+}
+```
+
+**Output limits**: one call returns at most 50 KB of text. A cut or paged result says so and tells the agent how to get the rest, so that it never takes a partial result for the full one. Lists use `limit` and `cursor`, and return `next_cursor` while more items remain.
 
 **Proposed MCP Tools:**
 - **Projects & Discovery**
   - `list_projects` — list registered root projects and their subprojects.
-  - `create_project` — create a new top-level project (`slug`, `name`, optional `default_confluence_profile`), atomically writing `<project>/config.yaml` and initializing `<project>/knowledge.db` (fails with `409 Conflict` if the directory already exists).
+  - `create_project` — create a new top-level project (`slug`, `name`, optional `default_confluence_profile`), atomically writing `<project>/config.yaml` and initializing `<project>/knowledge.db` (fails with `409 ALREADY_EXISTS` if the directory already exists).
   - `create_subproject` — create a subproject (including nested paths) inside an existing project with an optional display name in `<project>/config.yaml`.
-  - `list_documents` — list/browse document tree within a project or subproject.
+  - `list_documents` — list/browse document tree within a project or subproject. Returns only ID, path and title per document, plus the total count. Paged with `limit` (default 100) and `cursor`.
 - **Search & Read**
-  - `search_knowledge` — hybrid (FTS + vector) search over **live documents only** (drafts are never indexed/returned), with optional mode (`hybrid` | `keyword` | `semantic`), project/subproject, and tag filters. Includes `confluence_drift` flag on matched docs.
-  - `read_document` — accepts `target: "live" | "draft"` (default `"live"`). Default `"live"` returns the live document, metadata, tags, `hash` (`blob_hash`), `commit_hash`, and `confluence_drift` alert metadata (remote version/timestamp only—never returns remote Confluence body without a merge token). Explicit `target: "draft"` returns the document's current unpublished draft content, `hash` (`draft_hash`), and `base_blob_hash` (or not-found if no draft exists).
+  - `search_knowledge` — ranked search over **live documents only** (drafts are never indexed/returned), with project/subproject and tag filters. Optional mode: `hybrid` (default), `keyword` or `semantic`. Returns the line range of each match, so the agent can read only that part. Includes `confluence_drift` flag on matched docs (from Phase 9).
+  - `grep_documents` — find exact text or a regular expression in live documents. Takes `pattern`, optional `project` / `subproject`, `ignore_case` (default `false`) and `limit` (default 100 matches). Returns document ID, path, line number and matching line, and says when more matches exist.
+  - `read_document` — accepts `target: "live" | "draft"` (default `"live"`). Default `"live"` returns the live document, metadata, tags, `hash` (`blob_hash`), `commit_hash`, and `confluence_drift` alert metadata (remote version/timestamp only—never returns remote Confluence body without a merge token). Explicit `target: "draft"` returns the document's current unpublished draft content, `draft_id`, `hash` (`draft_hash`), and `base_blob_hash` (or not-found if no draft exists).
+    - **Partial reads**: optional `offset` (first line, 1-based) and `limit` (default 2000 lines). One call returns at most 50 KB; a single longer line is cut and marked. The result includes the total line count and, if text remains, the next `offset`. `hash` always covers the whole document.
+    - **Line numbers**: count from the first line of the raw file, including frontmatter, and match `grep_documents` and `search_knowledge`. They are a prefix on each returned line, not part of the text, so they must not appear in `old_string`.
 - **Write & Maintain**
-  - `create_document` — create a new document (`target: "live" | "draft"`, default `"live"`) in a project/child path with summary/reason; returns the resulting `hash` (live creates a Merkle commit; draft creates an unpublished draft in SQLite).
-  - `update_document` — update full content or apply targeted section/patch edit to either **live** (`target: "live"`, default) or **draft** (`target: "draft"`). **Requires `expected_hash`** (matched against live `blob_hash` for live, or `draft_hash` / live `blob_hash` when starting a new draft) to reject stale or simultaneous writes with `409 Conflict`, returns the new `hash`, records `author_name` and `change_summary`, is always allowed during drift, and never clears drift state.
-  - `batch_update_documents` — atomically create/update/move/delete multiple live documents in a single Merkle commit (requires `expected_hash` per modified file).
-  - `move_document` / `delete_document` — reorganize or delete (same-project moves preserve `documents.id` and are captured in tree diff; cross-project moves perform add-then-delete across isolated project databases; all changes remain recoverable from each project's DAG history).
+  - `create_document` — create a new document (`target: "live" | "draft"`, default `"live"`) in a project/child path with summary/reason; returns the resulting `hash` (live creates a Merkle commit; draft creates an unpublished draft in SQLite and also returns its `draft_id`).
+  - `update_document` — edit either **live** (`target: "live"`, default) or **draft** (`target: "draft"`), in the edit format below. Live edits **require `expected_hash`** (the live `blob_hash`) to reject stale or simultaneous writes with `409 STALE_VERSION` or `409 WRITE_IN_PROGRESS`, returns the new `hash`, records `author_name` and `change_summary`, is always allowed during drift, and never clears drift state. Draft edits need no `expected_hash`, work while the user edits the same draft (section 5.6), and also return the `draft_id`.
+    - **Edit**: `old_string`, `new_string` and optional `replace_all` (default `false`), the format that coding agents already use to edit files. `old_string` must match the raw file text exactly, including frontmatter and whitespace; only line endings may differ, and the file keeps its own. The call fails without changing anything if `old_string` is missing, or if it occurs more than once and `replace_all` is `false`. An empty `new_string` deletes the text. An empty `old_string` is allowed only when the document is empty.
+    - **No full replacement**: the tool does not accept the whole document as `content`, so an agent cannot drop frontmatter by leaving it out. Only `create_document` takes full content. The first edit of a new draft applies to a copy of the live content.
+  - `save_draft_to_live` — make a draft live, with the same steps as **Save to Live** in the Web UI (section 3.4): write the `.md`, promote linked attachments, delete unlinked ones, create one Merkle commit, and delete the draft. Takes `draft_id`, `expected_hash` (the `draft_hash`), `author_name` and `change_summary`, and returns the live `hash` and `commit_hash`. Rejects with `409 STALE_VERSION` if live changed since the draft's `base_blob_hash`; the agent then reads live, merges it into the draft with `update_document(target: "draft", base_blob_hash: <live hash>)`, and tries again. This changes only the local document and never publishes to Confluence.
+  - `batch_update_documents` — atomically create/update/move/delete multiple live documents in a single Merkle commit (requires `expected_hash` for every updated, moved or deleted file; updates use the same edit format as `update_document`).
+  - `move_document` / `delete_document` — reorganize or delete. Both **require `expected_hash`** (the live `blob_hash`) and reject a stale version, so an agent cannot move or delete a version it has not read (same-project moves preserve `documents.id` and are captured in tree diff; cross-project moves perform add-then-delete across isolated project databases; all changes remain recoverable from each project's DAG history).
 - **Attachments & Images**
   - `list_attachments` — list images and file attachments linked to a document or project.
   - `read_attachment` — read attachment metadata and content (returns MCP image content for images so vision-capable agents can inspect diagrams/screenshots).
-  - `add_attachment` — upload/save an image or file attachment into a document's `_assets/` folder and return its relative Markdown link.
+  - `add_attachment` — return the upload URL for a new image or file on a draft (`draft_id` required). The agent sends the file to that URL with HTTP `PUT` and gets the relative Markdown link in the response (see section 3.4); the tool does not accept base64 content.
 - **History & Token-Gated Confluence Drift Resolution**
-  - `get_document_history` / `get_project_history` — inspect recent commits, changed files, and diffs.
+  - `get_document_history` / `get_project_history` — list commits, newest first, with hash, author, date, summary and changed paths, but no diffs. Paged with `limit` (default 20) and `cursor` (the last commit hash, so new commits do not shift the pages). With `commit_hash`, return the diff of that commit instead, optionally for one file.
   - `get_confluence_sync_status` — check drift/sync state metadata (informs agent to notify the user if drifted; never exposes remote body or allows publishing).
-  - `get_confluence_drift` — **requires a valid `merge_token`**; locks token to the calling MCP session on first use and returns 3-way `base` / `local` / `latest_remote` CFM + diffs.
-  - `resolve_confluence_drift` — **requires the same bound `merge_token`**; validates session lock, revocation/expiry, and remote version match, then advances baseline, clears drift, logs audit entry, and consumes the token.
+  - `get_confluence_drift` — **requires a valid `merge_token`**; the first call claims the token and also returns a `merge_handle`, which later calls must send. By default, returns two diffs: `base` to `latest_remote` (changes in Confluence) and `base` to `local` (changes here). With `version: "base" | "latest_remote"`, returns that full CFM text instead, with `offset` and `limit` as in `read_document`; the local text is available through `read_document`.
+  - `resolve_confluence_drift` — **requires the same `merge_token` and its `merge_handle`**; validates the handle, revocation/expiry, and remote version match, then advances baseline, clears drift, logs audit entry, and consumes the token.
 
 ### 7.3 Web UI Features
 - **Single-User Password Login & Vault Controls**: First-run master password setup, password-only login screen, change password (re-wraps vault key), manual **"Lock Vault"** button, and Confluence profile credential management (encrypts email & API token into `config.yaml`).
@@ -402,7 +447,7 @@ Exposed on the local server (e.g., `POST/GET /mcp` per the MCP Streamable HTTP t
   - **Primary Mode**: **Local Mode** (default) <-> **Confluence Mode** (available on Confluence-linked pages).
   - **Local Mode**:
     - **Live (Default View)**: Clean read-only rendered Confluence-Flavored Markdown view (with Confluence macro/panel rendering), metadata/tags, backlinks, Confluence sync badge, inline title rename, a **"Move"** modal popup (project selector at top, navigable file-picker directory list below, **Move File** / **Cancel** footer for same-project and cross-project moves), an **"Edit"** button, and a banner if an unpublished local draft exists (*"Draft available — Resume Editing"*).
-    - **Draft / Editor (Distinct Editor View)**: Dedicated Markdown editor with 3 switchable view modes (**Code Only**, **Side by Side**, **Preview**) + server-rendered HTMX live preview (`POST /api/preview`, sharing the exact same Rust CFM renderer as View Mode) + frontmatter/tag editor + drag-and-drop / paste image upload & Attachments drawer. Auto-saves work-in-progress to `document_drafts` (invisible to MCP and Local Live view); includes **"Save to Live"** (writes `.md` to disk, creates Merkle commit, re-indexes, returns to Local Live; warns with diff if live changed since `base_blob_hash`) and **"Discard Draft"**.
+    - **Draft / Editor (Distinct Editor View)**: Dedicated Markdown editor (CodeMirror 6, shared live with agents, see section 5.6) with 3 switchable view modes (**Code Only**, **Side by Side**, **Preview**) + server-rendered HTMX live preview (`POST /api/preview`, sharing the exact same Rust CFM renderer as View Mode) + frontmatter/tag editor + drag-and-drop / paste image upload & Attachments drawer. Auto-saves work-in-progress to `document_drafts` (invisible to MCP and Local Live view); includes **"Save to Live"** (writes `.md` to disk, creates Merkle commit, re-indexes, returns to Local Live; warns with diff if live changed since `base_blob_hash`) and **"Discard Draft"**.
   - **Confluence Mode** *(on Confluence-linked pages; always diffs against **Local Live**)*:
     - **Live**: Read-only Confluence-styled preview of the latest cached live Confluence page (`status=current`), with remote version/last-checked timestamp and optional diff vs. **Local Live**.
     - **Draft**: Read-only Confluence-styled preview of the latest cached unpublished Confluence draft (`status=draft`, if one exists), with version/timestamp and optional diff vs. **Local Live**.
@@ -487,7 +532,8 @@ All tables in 8.1 to 8.3 live inside `<project>/knowledge.db` (WAL mode). The on
 | `rel_path` | `TEXT` | `NOT NULL UNIQUE` | Target path relative to project root |
 | `base_blob_hash` | `TEXT` | `NULL` | Ref: `blobs.blob_hash` — live hash when draft started (detects stale live changes) |
 | `content` | `TEXT` | `NOT NULL` | Unpublished CFM draft content |
-| `draft_hash` | `TEXT` | `NOT NULL` | BLAKE3 of `content` (used as `expected_hash` for draft updates) |
+| `draft_hash` | `TEXT` | `NOT NULL` | BLAKE3 of `content` (used as `expected_hash` by `save_draft_to_live`) |
+| `version` | `INTEGER` | `NOT NULL` | Increases with every accepted change (section 5.6) |
 | `updated_by_type` | `TEXT` | `NOT NULL` | `'user'` \| `'agent'` |
 | `updated_by_name` | `TEXT` | `NOT NULL` | User or agent identifier |
 | `created_at` | `TEXT` | `NOT NULL` | ISO-8601 UTC timestamp |
@@ -639,7 +685,7 @@ All tables in 8.1 to 8.3 live inside `<project>/knowledge.db` (WAL mode). The on
 | `token_mac` | `BLOB` | `PRIMARY KEY` | `HMAC-SHA256(vault_key, raw_token)` (prevents reading & forgery) |
 | `document_id` | `TEXT` | `NOT NULL` | Ref: `documents.id` — scoped drifted document |
 | `target_remote_version` | `INTEGER` | `NOT NULL` | Remote version being merged (guards against mid-merge changes) |
-| `payload_enc` | `BLOB` | `NOT NULL` | AEAD blob (`bound_session_id`, `bound_agent_name`, scope metadata) |
+| `payload_enc` | `BLOB` | `NOT NULL` | AEAD blob (`merge_handle_mac`, `bound_agent_name` as reported by the client, scope metadata) |
 | `status` | `TEXT` | `NOT NULL` | `'active'` \| `'used'` \| `'revoked'` \| `'expired'` |
 | `expires_at` | `TEXT` | `NOT NULL` | Short TTL expiry timestamp |
 | `revoked_at` | `TEXT` | `NULL` | Set if user revokes in Web UI |
@@ -696,8 +742,9 @@ All tables in 8.1 to 8.3 live inside `<project>/knowledge.db` (WAL mode). The on
   - Server (Rust): `argon2` (KDF), `chacha20poly1305` or `aes-gcm` (AEAD envelope encryption), `ed25519-dalek` (browser request signature verification), `hmac` + `sha2` (token MAC), `zeroize`, `rand`
   - Browser (TypeScript): `@noble/curves` (Ed25519), `@noble/ciphers` (XChaCha20-Poly1305), `@noble/hashes` (bundled via `esbuild`; works over plain HTTP on LAN IPs)
 - **Outbound HTTP**: `reqwest` (standard Confluence Cloud HTTPS API & local Ollama `/api/embed`)
-- **MCP**: `rmcp` (official Rust MCP SDK with Streamable HTTP transport)
+- **MCP**: `rmcp` 3.x (official Rust MCP SDK with Streamable HTTP transport; supports MCP 2026-07-28)
 - **Database & Hybrid Search**: `rusqlite` (bundled SQLite + FTS5) + `sqlite-vec`
+- **Exact Text Search**: `regex` (`grep_documents`)
 - **Embeddings**: Local Ollama (`embeddinggemma:300m`) called via `reqwest` (`/api/embed`)
 - **File Watching**: `notify` + `notify-debouncer-mini`
 - **Markdown / Confluence Conversion**: `pulldown-cmark` + `quick-xml` / `scraper` / `html5ever` for lossless XHTML <-> Markdown conversion
@@ -707,6 +754,7 @@ All tables in 8.1 to 8.3 live inside `<project>/knowledge.db` (WAL mode). The on
   - Frontend assets authored in **TypeScript** and **SCSS** under `frontend/`, managed exclusively with **`pnpm`** (not `npm`), compiled/minified/watched with **`esbuild` CLI** + **Dart `sass` CLI** (type-checked via `tsc --noEmit`) into `static/dist/{app.js,app.css}` plus one bundle per page in `static/dist/pages/`, and embedded into the single Rust binary via `rust-embed` (zero runtime Node or CDN dependency).
   - TypeScript client bundle hooks `htmx:configRequest` to automatically sign every `/api/*` HTMX request with the in-memory Ed25519 key (`@noble/curves` + `@noble/ciphers` + `@noble/hashes`).
   - `axum::extract::Multipart` for image/attachment uploads.
+  - Draft editor: CodeMirror 6 (`@codemirror/state`, `view`, `commands`, `lang-markdown`, `collab`). None of these packages is deprecated on npm (checked on 2026-12-27). Their GitHub repositories are archived only because development moved to `code.haverbeke.berlin/codemirror`.
 
 ---
 
@@ -722,9 +770,9 @@ Implementation is broken into **12 incremental phases**, designed so **Phase 1 s
 | **Phase 4** | Merkle DAG History, Concurrency, Drafts & Attachments | Full Local Live vs. Draft editing, `_assets/` uploads, `expected_hash` + `try_lock` concurrency, and Web UI activity/diff/revert powered by the BLAKE3 Merkle DAG. |
 | **Phase 5** | Auth, Request Signing & Vault Encryption | Single-user browser login, Argon2id vault encryption, encrypted Confluence credential settings, and per-request Ed25519 signing protecting all `/api/*` routes. |
 | **Phase 6** | File Watcher | Debounced `notify` watcher captures external IDE edits, folder changes, and content-identical renames as `external_fs` commits visible live in the Web UI. |
-| **Phase 7** | MCP Server (Streamable HTTP) | Concurrent AI agents connect to `/mcp` for project/subproject creation & discovery, Live/Draft read/write with `expected_hash`, attachments, and history—all reviewable in the Web UI. |
-| **Phase 8** | Confluence Cloud Sync, Drift & Publishing | Lossless CFM <-> Storage XHTML sync, encrypted Live/Draft drift polling, Confluence Mode previews, 3-way diff, single-agent merge tokens, and Draft/Live publishing in the Web UI. |
-| **Phase 9** | Hybrid Search | Web UI Hybrid Search Bar and MCP `search_knowledge` powered by FTS5 + Ollama `sqlite-vec` (RRF) with incremental re-indexing and offline backfill. |
+| **Phase 7** | Text & Hybrid Search | Web UI Search Bar with FTS5 keyword search, Ollama `sqlite-vec` semantic search and hybrid ranking (RRF), plus exact text search, with incremental re-indexing and offline backfill. |
+| **Phase 8** | MCP Server (Streamable HTTP) | Concurrent AI agents connect to `/mcp` for project/subproject creation & discovery, text and hybrid search, Live/Draft read/write with `expected_hash`, attachments, and history—all reviewable in the Web UI. |
+| **Phase 9** | Confluence Cloud Sync, Drift & Publishing | Lossless CFM <-> Storage XHTML sync, encrypted Live/Draft drift polling, Confluence Mode previews, 3-way diff, single-agent merge tokens, and Draft/Live publishing in the Web UI. |
 | **Phase 10** | Performance: Partial Page Rendering & Sidebar Refresh | Navigation re-renders only the page content; the sidebar loads separately and refreshes on rescan, after in-app changes, and periodically. |
 | **Phase 11** | Custom Web UI Themes | Built-in Light/Dark/System themes plus validated custom CSS-token themes in `<data_dir>/themes/` with a live Web UI Theme Editor, YAML import/export, and zero-FOUC switching. |
 | **Phase 12** | Embedding Model Switching *(Last / Low Priority)* | Zero-downtime global or per-project embedding model changes from Web UI/config with live `chunks_vec` migration and background re-embedding status. |
@@ -763,7 +811,7 @@ Implementation is broken into **12 incremental phases**, designed so **Phase 1 s
 - **Structured Confluence directives**: Extend the Rust Markdown renderer with Confluence-styled rendering for panel blocks (`:::info`, `:::note`, `:::warning`, `:::tip`, `:::success`) and collapsible `:::expand[Title] ... :::` blocks.
 - **Inline macros & TOC**: Render status badges (`:status[APPROVED]{color=green}`), Jira issue badges (`:jira[KEY-123]`), and auto-generated table of contents (`::toc`) derived from document headings.
 - **Lossless fallback block rendering**: Render raw HTML complex `<table>` blocks (merged cells, cell shading) cleanly and display verbatim ` ```confluence-xml ` escape-hatch blocks as distinct styled cards in the preview.
-- **Consistent shared rendering**: Apply the CFM renderer uniformly across Local Live View and editor HTMX live preview (`POST /api/preview`), preserving the visible HTML-escaped comment rule (no hidden comments) and establishing the shared rendering pipeline reused by Draft Editor (Phase 4) and Confluence Mode (Phase 8).
+- **Consistent shared rendering**: Apply the CFM renderer uniformly across Local Live View and editor HTMX live preview (`POST /api/preview`), preserving the visible HTML-escaped comment rule (no hidden comments) and establishing the shared rendering pipeline reused by Draft Editor (Phase 4) and Confluence Mode (Phase 9).
 
 **Milestone:**
 - Opening any CFM document in Local Live View or editing it in the Web UI preview renders panels, expand blocks, status badges, Jira links, TOC, complex HTML tables, `confluence-xml` blocks, and visible comment text with Confluence-like fidelity directly in the browser.
@@ -775,6 +823,7 @@ Implementation is broken into **12 incremental phases**, designed so **Phase 1 s
 - **BLAKE3 Merkle DAG & revert**: Add DAG tables (`blobs`, `trees`, `commits`, `refs`, `commit_changes`) with `zstd` + `reverse_diff` text storage (~20-edit snapshot keyframes and write-time hash verification), binary `snapshot` support, structural-sharing `trees`, O(1) rename-spanning file history, subtree-skipping commit diffs, atomic multi-file batch operations, and non-destructive commit/single-file revert (also hooking initial DAG creation into Phase 2's `knowledge.db` rebuild flow).
 - **Two-layer concurrency control**: Optimistic locking (`expected_hash` / `expected_commit_hash` -> `409 Conflict (STALE_VERSION)`), non-blocking per-file `Mutex::try_lock()` (`409 Conflict (WRITE_IN_PROGRESS)`), and serialized `<1ms` per-project `HEAD` commits.
 - **Local Live vs. Draft Editor (`document_drafts`)**: Upgrade the Web UI editor to the dedicated **Draft / Editor Mode**—auto-saving work-in-progress to `document_drafts` in SQLite (invisible to search and default MCP reads), adding the *"Draft available — Resume Editing"* banner on Live View, **"Save to Live"** (with `base_blob_hash` conflict diff warning), and **"Discard Draft"**.
+- **Shared draft editing (OT)**: Replace the Phase 1 `<textarea>` with CodeMirror 6 and `@codemirror/collab`, send versioned changes instead of full text, and stream changes to open editors (section 5.6). Agent edits join in Phase 8; until then, two browser tabs can test it.
 - **Attachments & images (`attachments` + `_assets/`)**: Drag-and-drop & clipboard paste (`Cmd/Ctrl+V`) uploads (`axum::extract::Multipart`) into `<project>/_assets/<doc-slug>/<short-id>-<filename>`, per-document Attachments drawer, atomic Draft -> Live asset promotion into `blobs` (`compression = 'none'` for already-compressed formats), abandoned/discarded draft cleanup, and historical/reverted asset restoration from `blobs`.
 - **Web UI Review & History panel**: Filterable commit/activity feed (project, subproject, `agent` vs. `user`, unreviewed toggle with **"Mark Reviewed"**), side-by-side commit & per-file diff viewer, and one-click whole-commit or single-file revert.
 
@@ -800,50 +849,54 @@ Implementation is broken into **12 incremental phases**, designed so **Phase 1 s
 - **Debounced filesystem watcher (`notify`)**: Monitor `<data_dir>` and project directories (~500ms debounce via `notify-debouncer-mini`), ignoring hidden files/dirs and `knowledge.db*`.
 - **External `.md` change & rename detection**: Capture external IDE/filesystem creates, edits, and deletions, automatically pairing deleted + added files with the same frontmatter `id`, identical `blob_hash`, or matching frontmatter `confluence_page_id` as **renames** that preserve `documents.id`.
 - **Project/subproject & config live sync**: Automatically sync newly created/removed subproject folders and refresh project health diagnostics when `<project>/config.yaml` or project directories change on disk.
-- **Merkle DAG commits & re-index hook**: Record debounced external changes as clean `external_fs` commits in the Merkle DAG (and expose a post-commit hook that Phase 9 connects to incremental FTS5 + embedding re-indexing).
+- **Merkle DAG commits & re-index hook**: Record debounced external changes as clean `external_fs` commits in the Merkle DAG (and expose a post-commit hook that Phase 7 connects to incremental FTS5 + embedding re-indexing).
 
 **Milestone:**
 - Editing, creating, deleting, or renaming `.md` files or subprojects externally in an IDE automatically updates the Web UI sidebar/view and records clean `external_fs` commits (preserving document history across renames) in the Web UI History panel.
 
 ---
 
-### Phase 7: MCP Server (Streamable HTTP)
+### Phase 7: Text & Hybrid Search
 **What it does:**
-- **Streamable HTTP `/mcp` server (`rmcp`)**: Hosted on the same Axum LAN server (`http://<LAN>:6900/mcp`) for concurrent multi-agent connections, with strict route isolation (never exposing login, vault unlock, `/api/auth/session-key`, merge-token minting, or Confluence publish endpoints).
-- **Project, discovery & read tools**: `list_projects`, `create_project`, `create_subproject`, `list_documents`, and `read_document(target: "live" | "draft")` returning unified `hash` (`blob_hash` or `draft_hash`) and `commit_hash` *(Confluence drift metadata & tools are added in Phase 8; `search_knowledge` is added in Phase 9)*.
-- **Write & maintenance tools**: `create_document` and `update_document` supporting `target: "live" | "draft"` with mandatory `expected_hash` (`409 Conflict` on stale/concurrent writes), `batch_update_documents`, `move_document`, and `delete_document` — all recording `author_name` and `change_summary`.
-- **Attachment & history tools**: `list_attachments`, `read_attachment` (returning MCP image content for vision-capable agents), `add_attachment`, `get_document_history`, and `get_project_history`.
-- **Vault-locked compatibility**: Local project/subproject creation, discovery, read, and write MCP tools continue functioning cleanly even when the vault is locked.
+- **Heading-aware chunking & SQLite FTS5**: Split live documents into heading-aware chunks (`chunks`) with heading breadcrumbs, line offsets, and `content_hash`, and index immediately into `chunks_fts` for BM25 keyword search. Re-index incrementally on live document writes, watcher changes, and Phase 2's `knowledge.db` rebuild; existing documents are indexed on the first start.
+- **Exact text search**: `grep_documents` engine function (section 6.3), exposed as an MCP tool in Phase 8.
+- **Ollama semantic embeddings (`sqlite-vec`)**: Batch-embed modified chunks via local Ollama (`POST /api/embed`, default `embeddinggemma:300m`, 768-dim vectors) using EmbeddingGemma document/query prompts, store vectors in `chunks_vec`, honor per-project `config.yaml` embedding overrides with root fallback, and record active `embedding_model` / `embedding_dim` in `project_parameters`.
+- **Offline Ollama resilience**: Mark unembedded chunks as `pending_embedding` when Ollama is unreachable so edits and FTS5 search continue uninterrupted, with automatic background backfill (and status visibility in the Web UI) once Ollama returns.
+- **Hybrid RRF query pipeline**: Execute FTS5 BM25 and `sqlite-vec` cosine similarity in parallel, combine with **Reciprocal Rank Fusion (RRF)**, and support mode (`hybrid` | `keyword` | `semantic`) plus filters (`project`, `subproject`, `tags`, `path_prefix`; Phase 9 adds `confluence_synced`).
+- **Web UI Search Bar**: Instant search in all modes, with highlighted section snippets and scope filters. Phase 8 exposes the same search to agents as `search_knowledge`.
 
 **Milestone:**
-- Multiple AI agents connect concurrently over Streamable HTTP (`/mcp`) to create or discover projects/subprojects and documents, inspect images, read and write Live documents or Drafts with strict `expected_hash` concurrency safety, and query history—while the user can review every agent edit (with `agent` attribution, side-by-side diffs, **"Mark Reviewed"**, and one-click revert) and every agent-created draft directly in the Web UI.
+- Users can run fast hybrid, keyword, and semantic search with highlighted section snippets and scope filters across projects and subprojects, in the Web UI Search Bar, with live incremental re-indexing on UI and IDE edits and graceful FTS5 fallback + automatic vector backfill when Ollama goes offline/online.
 
 ---
 
-### Phase 8: Confluence Cloud Sync, Drift & Publishing
+### Phase 8: MCP Server (Streamable HTTP)
+**What it does:**
+- **Streamable HTTP `/mcp` server (`rmcp`)**: Hosted on the same Axum LAN server (`http://<LAN>:6900/mcp`) as a stateless, POST-only endpoint for concurrent multi-agent connections, with strict route isolation (never exposing login, vault unlock, `/api/auth/session-key`, merge-token minting, or Confluence publish endpoints).
+- **Project, discovery & read tools**: `list_projects`, `create_project`, `create_subproject`, `list_documents`, `search_knowledge` (hybrid, keyword and semantic search from Phase 7), `grep_documents`, and `read_document(target: "live" | "draft")` with `offset` / `limit`, returning unified `hash` (`blob_hash` or `draft_hash`) and `commit_hash` *(Confluence drift metadata & tools are added in Phase 9)*.
+- **Write & maintenance tools**: `create_document` and `update_document` (exact `old_string` / `new_string` edits only, no full replacement) supporting `target: "live" | "draft"`, with mandatory `expected_hash` for live edits (`409 STALE_VERSION` on stale writes) and draft edits that join the user's open editor (section 5.6), `save_draft_to_live`, `batch_update_documents`, `move_document`, and `delete_document` (also with mandatory `expected_hash`) — all recording `author_name` and `change_summary`.
+- **Output limits**: At most 50 KB per call, paging for `list_documents` and the history tools, and commit diffs only on request (section 7.2).
+- **Readable tool errors**: Failed tools return `isError: true` with status number, code and next step in the text (section 7.2), and wait up to 1 second before `WRITE_IN_PROGRESS`.
+- **Attachment & history tools**: `list_attachments`, `read_attachment` (returning MCP image content for vision-capable agents), `add_attachment` (returning the upload URL, served at `PUT <mcp_path>/attachments/<project_id>/<draft_id>/<filename>`; drafts only), `get_document_history`, and `get_project_history`.
+- **Vault-locked compatibility**: Local project/subproject creation, discovery, read, and write MCP tools continue functioning cleanly even when the vault is locked.
+
+**Milestone:**
+- Multiple AI agents connect concurrently over Streamable HTTP (`/mcp`) to create or discover projects/subprojects and documents, search them, inspect images, read and write Live documents or Drafts with strict `expected_hash` concurrency safety, and query history—while the user can review every agent edit (with `agent` attribution, side-by-side diffs, **"Mark Reviewed"**, and one-click revert) and every agent-created draft directly in the Web UI.
+
+---
+
+### Phase 9: Confluence Cloud Sync, Drift & Publishing
 **What it does:**
 - **Lossless CFM <-> Confluence Storage XHTML converter**: Bidirectional conversion (`pulldown-cmark` + `quick-xml` / `scraper` / `html5ever`) supporting GFM, task lists, code macros, structured directives (`:::info`, `:::expand`, `:status`, `:jira`, `::toc`), raw HTML complex tables, verbatim `confluence-xml` blocks, and `<ac:image>` / `<ac:link>` `<ri:attachment>` mapping.
 - **Single-page URL import & attachment sync**: Paste a Confluence Cloud page URL in the Web UI to fetch that single page and its Live/Draft attachments via REST API v2 (`/wiki/api/v2/pages/{id}`), write the page `title` and link metadata to frontmatter, and store AEAD-encrypted baselines in `confluence_pages` and remote attachments in `confluence_attachments`.
 - **Encrypted non-destructive drift polling**: Periodic (30-min) and manual checks fetch both Confluence Live (`?body-format=storage`) and Draft (`?get-draft=true&body-format=storage`) while unlocked, encrypt snapshots at rest, never auto-overwrite local `.md`, raise drift alerts in Web UI and MCP `read_document` metadata (never exposing remote body without a token), and keep local editing unblocked during drift.
+- **Search integration**: Add the `confluence_synced` filter to search and the `confluence_drift` flag to `search_knowledge` results.
 - **Confluence Mode (Live / Draft) & 3-way diff UI**: 2-level document mode switcher (`Local` <-> `Confluence`, each with `Live` / `Draft`) decrypting remote previews and attachments on the fly, 3-way diff (`base` / `local_live` / `latest_remote`), and manual **"Mark Drift Resolved"**.
-- **Scoped, single-agent, revocable merge tokens (`merge_tokens`)**: HMAC-indexed (`token_mac`), AEAD-encrypted (`payload_enc`) short-TTL tokens minted/revoked in the Web UI (with 1-click **"Copy Merge Prompt"**), locked to one MCP session on first use, enabling the Confluence MCP tools (`get_confluence_sync_status`, `get_confluence_drift`, `resolve_confluence_drift`).
+- **Scoped, single-agent, revocable merge tokens (`merge_tokens`)**: HMAC-indexed (`token_mac`), AEAD-encrypted (`payload_enc`) short-TTL tokens minted/revoked in the Web UI (with 1-click **"Copy Merge Prompt"**), locked on first use to the agent that receives the `merge_handle`, enabling the Confluence MCP tools (`get_confluence_sync_status`, `get_confluence_drift`, `resolve_confluence_drift`).
 - **Human-triggered Draft & Live publishing**: Strictly blocked while drifted + live pre-flight version check, Storage XHTML diff preview from **Local Live**, attachment upload via Confluence Cloud's attachment API, supporting **Publish as Draft (`status: "draft"`)** (update or create under a pasted parent URL) and **Publish Live (`status: "current"`)** with baseline advancement and history logging.
 
 **Milestone:**
 - Directly from the Web UI, the user can import/link individual Confluence Cloud pages by URL, inspect encrypted remote Live and Draft previews in Confluence Mode, review drift alerts and 3-way diffs, resolve drift manually or mint/revoke a single-agent MCP merge token, and publish **Local Live** documents and attachments back to Confluence as Draft or Live with lossless format fidelity.
-
----
-
-### Phase 9: Hybrid Search
-**What it does:**
-- **Heading-aware chunking & SQLite FTS5**: Split live documents into heading-aware chunks (`chunks`) with heading breadcrumbs, line offsets, and `content_hash`, and index immediately into `chunks_fts` for BM25 keyword search.
-- **Ollama semantic embeddings (`sqlite-vec`)**: Batch-embed modified chunks via local Ollama (`POST /api/embed`, default `embeddinggemma:300m`, 768-dim vectors) using EmbeddingGemma document/query prompts, store vectors in `chunks_vec`, honor per-project `config.yaml` embedding overrides with root fallback, and record active `embedding_model` / `embedding_dim` in `project_parameters`.
-- **Offline Ollama resilience**: Mark unembedded chunks as `pending_embedding` when Ollama is unreachable so edits and FTS5 search continue uninterrupted, with automatic background backfill (and status visibility in the Web UI) once Ollama returns.
-- **Hybrid RRF query pipeline**: Execute FTS5 BM25 and `sqlite-vec` cosine similarity in parallel, combine with **Reciprocal Rank Fusion (RRF)**, and support mode (`hybrid` | `keyword` | `semantic`) plus filters (`project`, `subproject`, `tags`, `path_prefix`, `confluence_synced`).
-- **Web UI, MCP & incremental re-indexing integration**: Wire the instant **Hybrid Search Bar** (with highlighted section snippets and scope filters) into the Web UI, expose `search_knowledge` (live docs only, drafts excluded, including `confluence_drift` flag) on `/mcp`, and hook incremental re-indexing into live document writes, Phase 6's file watcher, and Phase 2's `knowledge.db` rebuild flow.
-
-**Milestone:**
-- Both humans (via the Web UI Hybrid Search Bar) and AI agents (via MCP `search_knowledge`) can run fast hybrid, keyword, and semantic search with highlighted section snippets and scope filters across projects and subprojects, with live incremental re-indexing on UI/MCP/IDE edits and graceful FTS5 fallback + automatic vector backfill when Ollama goes offline/online.
 
 ---
 
