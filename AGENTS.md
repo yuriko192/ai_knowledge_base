@@ -12,3 +12,7 @@
 
 - Create plans and specs in `data/plan/` (for example, `data/plan/phase-2/spec.md`).
 - Design notes are in `data/plan/notes.md`.
+
+## Testing
+
+- Do not add unit tests unless the user asks for them.
