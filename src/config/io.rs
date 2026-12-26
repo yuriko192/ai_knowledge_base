@@ -10,11 +10,9 @@ pub fn yaml_error_message(err: &impl std::fmt::Display) -> String {
 }
 
 pub fn write_bytes_atomic(target: &Path, bytes: &[u8]) -> Result<()> {
+    let target_file = target.display();
     let parent = target.parent().ok_or_else(|| {
-        EngineError::InvalidPath(format!(
-            "target '{}' has no parent directory",
-            target.display()
-        ))
+        EngineError::InvalidPath(format!("target '{target_file}' has no parent directory"))
     })?;
     std::fs::create_dir_all(parent)
         .map_err(|e| EngineError::io_path(parent.display().to_string(), e))?;
@@ -32,11 +30,11 @@ pub fn write_bytes_atomic(target: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 pub fn write_yaml_atomic<T: Serialize>(target: &Path, value: &T) -> Result<()> {
+    let target_file = target.display();
     let yaml = serde_saphyr::to_string(value).map_err(|e| {
+        let reason = yaml_error_message(&e);
         EngineError::InvalidConfig(format!(
-            "failed to serialize YAML for {}: {}",
-            target.display(),
-            yaml_error_message(&e)
+            "failed to serialize YAML for {target_file}: {reason}"
         ))
     })?;
     write_bytes_atomic(target, yaml.as_bytes())

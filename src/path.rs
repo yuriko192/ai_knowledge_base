@@ -213,6 +213,8 @@ fn split_at_existing_ancestor(candidate: &Path) -> (PathBuf, Vec<OsString>) {
 /// Ensures that `candidate` (and its existing ancestors) resolve strictly inside `root`
 /// and do not escape via symlinks or `..`.
 pub fn ensure_within_root(root: &Path, candidate: &Path) -> Result<()> {
+    let candidate_path = candidate.display();
+    let root_path = root.display();
     let canonical_root = root
         .canonicalize()
         .map_err(|e| EngineError::io_path(root.display().to_string(), e))?;
@@ -226,9 +228,7 @@ pub fn ensure_within_root(root: &Path, candidate: &Path) -> Result<()> {
 
     if !canonical_existing.starts_with(&canonical_root) {
         return Err(EngineError::InvalidPath(format!(
-            "path '{}' escapes project root '{}'",
-            candidate.display(),
-            root.display()
+            "path '{candidate_path}' escapes project root '{root_path}'"
         )));
     }
 
@@ -240,8 +240,7 @@ pub fn ensure_within_root(root: &Path, candidate: &Path) -> Result<()> {
                 Component::Normal(s) => check.push(s),
                 _ => {
                     return Err(EngineError::InvalidPath(format!(
-                        "path '{}' contains invalid component",
-                        candidate.display()
+                        "path '{candidate_path}' contains invalid component"
                     )));
                 }
             }
@@ -250,9 +249,7 @@ pub fn ensure_within_root(root: &Path, candidate: &Path) -> Result<()> {
 
     if !check.starts_with(&canonical_root) {
         return Err(EngineError::InvalidPath(format!(
-            "path '{}' escapes project root '{}'",
-            candidate.display(),
-            root.display()
+            "path '{candidate_path}' escapes project root '{root_path}'"
         )));
     }
 
@@ -265,9 +262,7 @@ pub fn ensure_within_root(root: &Path, candidate: &Path) -> Result<()> {
             .map_err(|e| EngineError::io_path(candidate.display().to_string(), e))?;
         if !target.starts_with(&canonical_root) {
             return Err(EngineError::InvalidPath(format!(
-                "symlink '{}' escapes project root '{}'",
-                candidate.display(),
-                root.display()
+                "symlink '{candidate_path}' escapes project root '{root_path}'"
             )));
         }
     }

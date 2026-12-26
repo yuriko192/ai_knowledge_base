@@ -121,18 +121,24 @@ fn render_contents_section(
                     {
                         @for entry in entries {
                             @let (href, name, tags, updated_at) = match entry {
-                                ProjectEntry::Document(doc) => (
-                                    format!("/projects/{project_id}/doc/{}", doc.id),
+                                ProjectEntry::Document(doc) => {
+                                    let doc_id = &doc.id;
+                                    (
+                                    format!("/projects/{project_id}/doc/{doc_id}"),
                                     &doc.title,
                                     doc.tags.as_slice(),
                                     &doc.updated_at,
-                                ),
-                                ProjectEntry::Subproject(sub) => (
-                                    format!("/projects/{project_id}/subprojects/{}", sub.id),
+                                    )
+                                }
+                                ProjectEntry::Subproject(sub) => {
+                                    let sub_id = &sub.id;
+                                    (
+                                    format!("/projects/{project_id}/subprojects/{sub_id}"),
                                     &sub.name,
                                     &[][..],
                                     &sub.updated_at,
-                                ),
+                                    )
+                                }
                             };
                             tr class="clickable-row" data-href=(href) data-order-item=(entry.path()) {
                                 td {
@@ -187,7 +193,8 @@ pub fn render_project_overview(
     docs: &[DocumentRecord],
     project_path: &str,
 ) -> Markup {
-    let new_doc_href = format!("/projects/{}/new", summary.id);
+    let project_id = &summary.id;
+    let new_doc_href = format!("/projects/{project_id}/new");
 
     let content = html! {
         div class="page-header" {
@@ -196,7 +203,7 @@ pub fn render_project_overview(
                     &summary.name,
                     "changing name from",
                     "Rename project",
-                    &format!("/api/projects/{}/rename", summary.id),
+                    &format!("/api/projects/{project_id}/rename"),
                     None,
                 ))
                 p class="page-subtitle" {
@@ -204,7 +211,7 @@ pub fn render_project_overview(
                 }
             }
             div class="page-actions" {
-                a href=(format!("/projects/{}/settings", summary.id)) class="btn" { "Settings" }
+                a href=(format!("/projects/{project_id}/settings")) class="btn" { "Settings" }
                 div class="menu-anchor" {
                     button
                         type="button"
@@ -256,7 +263,9 @@ pub fn render_subproject_overview(
     docs: &[DocumentRecord],
     subproject_path: &str,
 ) -> Markup {
-    let new_doc_href = format!("/projects/{}/new?subproject={}", summary.id, subproject.id);
+    let project_id = &summary.id;
+    let subproject_id = &subproject.id;
+    let new_doc_href = format!("/projects/{project_id}/new?subproject={subproject_id}");
     let content = html! {
         div class="page-header" {
             div {
@@ -264,7 +273,7 @@ pub fn render_subproject_overview(
                     &subproject.name,
                     "changing name from",
                     "Rename subproject",
-                    &format!("/api/projects/{}/subprojects/rename", summary.id),
+                    &format!("/api/projects/{project_id}/subprojects/rename"),
                     Some(("subproject_id", subproject.id.as_str())),
                 ))
                 p class="page-subtitle" {
@@ -288,6 +297,7 @@ pub fn render_project_settings(
     config: &ProjectConfig,
     config_path: &str,
 ) -> Markup {
+    let project_id = &summary.id;
     // Merge discovered subprojects with configured keys so user can edit all display names.
     let mut subproject_keys = std::collections::BTreeMap::<String, String>::new();
     for sp in &summary.subprojects {
@@ -314,13 +324,13 @@ pub fn render_project_settings(
                 }
             }
             div class="page-actions" {
-                a href=(format!("/projects/{}", summary.id)) class="btn" { "Back to Project" }
+                a href=(format!("/projects/{project_id}")) class="btn" { "Back to Project" }
             }
         }
 
         form
             class="card form-stack"
-            hx-put=(format!("/api/projects/{}/config", summary.id))
+            hx-put=(format!("/api/projects/{project_id}/config"))
             hx-swap="none"
         {
             div class="form-error" data-form-error hidden {}
@@ -379,7 +389,7 @@ pub fn render_project_settings(
 
             div class="form-actions" {
                 button type="submit" class="btn btn-primary" { "Save Config" }
-                a href=(format!("/projects/{}", summary.id)) class="btn" { "Cancel" }
+                a href=(format!("/projects/{project_id}")) class="btn" { "Cancel" }
             }
         }
     };

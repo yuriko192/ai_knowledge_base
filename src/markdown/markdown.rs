@@ -186,7 +186,8 @@ pub fn render_html_with_links(
                 let title_attr = if title.is_empty() {
                     String::new()
                 } else {
-                    format!(r#" title="{}""#, escape_html(&title))
+                    let escaped_title = escape_html(&title);
+                    format!(r#" title="{escaped_title}""#)
                 };
                 let open_tag = if is_external_url(&safe_dest) {
                     format!(

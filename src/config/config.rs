@@ -152,42 +152,37 @@ pub struct ConfluenceProfileConfig {
 
 impl RootConfig {
     pub fn validate(&self, path: &Path) -> Result<()> {
+        let file = path.display();
+        let mcp_path = &self.server.mcp_path;
         if self.server.host.trim().is_empty() {
             return Err(EngineError::InvalidConfig(format!(
-                "{}: server.host cannot be empty",
-                path.display()
+                "{file}: server.host cannot be empty"
             )));
         }
         if self.server.port == 0 {
             return Err(EngineError::InvalidConfig(format!(
-                "{}: server.port must be in 1..=65535",
-                path.display()
+                "{file}: server.port must be in 1..=65535"
             )));
         }
         if !self.server.mcp_path.starts_with('/') {
             return Err(EngineError::InvalidConfig(format!(
-                "{}: server.mcp_path '{}' must start with '/'",
-                path.display(),
-                self.server.mcp_path
+                "{file}: server.mcp_path '{mcp_path}' must start with '/'"
             )));
         }
         if self.confluence.poll_interval_seconds == 0 {
             return Err(EngineError::InvalidConfig(format!(
-                "{}: confluence.poll_interval_seconds must be >= 1",
-                path.display()
+                "{file}: confluence.poll_interval_seconds must be >= 1"
             )));
         }
         for (name, profile) in &self.confluence.profiles {
             if name.trim().is_empty() {
                 return Err(EngineError::InvalidConfig(format!(
-                    "{}: confluence profile name cannot be empty",
-                    path.display()
+                    "{file}: confluence profile name cannot be empty"
                 )));
             }
             if profile.base_url.trim().is_empty() {
                 return Err(EngineError::InvalidConfig(format!(
-                    "{}: confluence.profiles.{name}.base_url cannot be empty",
-                    path.display()
+                    "{file}: confluence.profiles.{name}.base_url cannot be empty"
                 )));
             }
         }
@@ -196,8 +191,7 @@ impl RootConfig {
             || self.embeddings.model.trim().is_empty()
         {
             return Err(EngineError::InvalidConfig(format!(
-                "{}: embeddings provider, base_url, and model must be non-empty",
-                path.display()
+                "{file}: embeddings provider, base_url, and model must be non-empty"
             )));
         }
         Ok(())
@@ -206,14 +200,12 @@ impl RootConfig {
 
 pub fn load_root_config(data_dir: &Path) -> Result<RootConfig> {
     let config_path = data_dir.join(PROJECT_CONFIG_FILE);
+    let config_file = config_path.display();
     let raw = std::fs::read_to_string(&config_path)
         .map_err(|e| EngineError::io_path(config_path.display().to_string(), e))?;
     let cfg: RootConfig = serde_saphyr::from_str(&raw).map_err(|e| {
-        EngineError::InvalidConfig(format!(
-            "{}: {}",
-            config_path.display(),
-            yaml_error_message(&e)
-        ))
+        let reason = yaml_error_message(&e);
+        EngineError::InvalidConfig(format!("{config_file}: {reason}"))
     })?;
     cfg.validate(&config_path)?;
     Ok(cfg)

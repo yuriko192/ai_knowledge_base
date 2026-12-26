@@ -659,10 +659,10 @@ fn validate_new_project_dir(project_dir: &Path, slug: &str) -> Result<()> {
 }
 
 fn validate_new_subproject_dir(target_dir: &Path, rel: &RelPath, project_slug: &str) -> Result<()> {
+    let rel_path = rel.as_str();
     if target_dir.exists() {
         return Err(EngineError::AlreadyExists(format!(
-            "subproject '{}' already exists in project '{project_slug}'",
-            rel.as_str()
+            "subproject '{rel_path}' already exists in project '{project_slug}'"
         )));
     }
     Ok(())

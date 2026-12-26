@@ -26,7 +26,8 @@ pub fn render_dashboard(shell: &ShellContext) -> Markup {
         } @else {
             div class="card-grid" {
                 @for p in &shell.projects {
-                    a href=(format!("/projects/{}", p.id)) class="card project-card" {
+                    @let project_id = &p.id;
+                    a href=(format!("/projects/{project_id}")) class="card project-card" {
                         div class="project-card-header" {
                             div {
                                 h2 { (p.name) }

@@ -201,9 +201,11 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                                 } @else {
                                     ul class="sidebar-list" {
                                         @for p in &ctx.projects {
+                                            @let project_id = &p.id;
+                                            @let project_name = &p.name;
                                             @let is_active = ctx.active_project.as_deref() == Some(p.id.as_str());
                                             @let is_project_active = is_active && ctx.active_subproject_id.is_none() && ctx.active_doc_id.is_none();
-                                            @let node_key = format!("proj:{}", p.id);
+                                            @let node_key = format!("proj:{project_id}");
                                             @let p_docs = ctx.project_docs.get(&p.id).map(Vec::as_slice).unwrap_or(&[]);
                                             @let has_tree = p.health != ProjectHealth::Error && (!p.subprojects.is_empty() || !p_docs.is_empty());
                                             li class="sidebar-project-node" {
@@ -214,13 +216,13 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                                                             class="tree-chevron-btn"
                                                             data-tree-toggle=(node_key)
                                                             aria-expanded="true"
-                                                            aria-label=(format!("Toggle {}", p.name))
+                                                            aria-label=(format!("Toggle {project_name}"))
                                                         {
                                                             (tree_chevron_svg())
                                                         }
                                                     }
                                                     a
-                                                        href=(format!("/projects/{}", p.id))
+                                                        href=(format!("/projects/{project_id}"))
                                                         class="sidebar-item-link"
                                                     {
                                                         span class="tree-item-label" { (p.name) }
@@ -233,7 +235,7 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                                                     @if is_active && p.health != ProjectHealth::Error {
                                                         div class="sidebar-item-actions" {
                                                             a
-                                                                href=(format!("/projects/{}/settings", p.id))
+                                                                href=(format!("/projects/{project_id}/settings"))
                                                                 class="sidebar-icon-btn"
                                                                 aria-label="Project settings"
                                                                 title="Settings"
@@ -286,7 +288,7 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                                                                     hidden
                                                                 {
                                                                     a
-                                                                        href=(format!("/projects/{}/new", p.id))
+                                                                        href=(format!("/projects/{project_id}/new"))
                                                                         class="dropdown-menu-item"
                                                                         role="menuitem"
                                                                     {
@@ -336,6 +338,7 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                     }
 
                     @if let Some(active) = active_summary {
+                        @let project_id = &active.id;
                         @if active.health != ProjectHealth::Error {
                             div
                                 id="new-subproject-modal"
@@ -362,7 +365,7 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                                         }
                                     }
                                     form
-                                        hx-post=(format!("/api/projects/{}/subprojects", active.id))
+                                        hx-post=(format!("/api/projects/{project_id}/subprojects"))
                                         hx-swap="none"
                                     {
                                         div class="modal-body" {

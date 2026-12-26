@@ -204,6 +204,7 @@ pub async fn subproject_overview(
             return (err.status_code(), render_error_page(&shell, &err)).into_response();
         }
     };
+    let project_id = &summary.id;
 
     if summary.health == ProjectHealth::Error {
         let shell = build_shell(
@@ -224,7 +225,7 @@ pub async fn subproject_overview(
             Some(&slug),
             None,
             vec![
-                Breadcrumb::link(&summary.name, format!("/projects/{}", summary.id)),
+                Breadcrumb::link(&summary.name, format!("/projects/{project_id}")),
                 Breadcrumb::current("Not Found"),
             ],
             "Subproject Not Found",
@@ -232,10 +233,12 @@ pub async fn subproject_overview(
         .await;
         return (err.status_code(), render_error_page(&shell, &err)).into_response();
     };
+    let subproject_name = &subproject.name;
+    let project_name = &summary.name;
 
     let mut breadcrumbs = vec![Breadcrumb::link(
         &summary.name,
-        format!("/projects/{}", summary.id),
+        format!("/projects/{project_id}"),
     )];
     let parts: Vec<&str> = subproject.id.split('/').collect();
     for (idx, part) in parts.iter().enumerate() {
@@ -243,7 +246,7 @@ pub async fn subproject_overview(
             let anc_id = parts[..=idx].join("/");
             breadcrumbs.push(Breadcrumb::link(
                 *part,
-                format!("/projects/{}/subprojects/{anc_id}", summary.id),
+                format!("/projects/{project_id}/subprojects/{anc_id}"),
             ));
         } else {
             breadcrumbs.push(Breadcrumb::current(&subproject.name));
@@ -255,18 +258,16 @@ pub async fn subproject_overview(
         Some(&slug),
         None,
         breadcrumbs,
-        &format!("{} — {}", subproject.name, summary.name),
+        &format!("{subproject_name} — {project_name}"),
         vec!["/static/pages/project.css"],
         vec![],
     )
     .await;
     shell.active_subproject_id = Some(subproject.id.clone());
 
-    let display_path = format!(
-        "{}/{}",
-        project_display_path(&state, &slug),
-        subproject.relative_path
-    );
+    let project_path = project_display_path(&state, &slug);
+    let sub_path = &subproject.relative_path;
+    let display_path = format!("{project_path}/{sub_path}");
     let docs = state
         .engine
         .list_documents(&slug, Some(&subproject.id), false)
@@ -308,9 +309,11 @@ pub async fn project_settings(
             return (err.status_code(), render_error_page(&shell, &err)).into_response();
         }
     };
+    let project_id = &summary.id;
+    let project_name = &summary.name;
 
     let breadcrumbs = vec![
-        Breadcrumb::link(&summary.name, format!("/projects/{}", summary.id)),
+        Breadcrumb::link(&summary.name, format!("/projects/{project_id}")),
         Breadcrumb::current("Settings"),
     ];
     let shell = build_shell_with_assets(
@@ -318,7 +321,7 @@ pub async fn project_settings(
         Some(&slug),
         None,
         breadcrumbs,
-        &format!("Settings — {}", summary.name),
+        &format!("Settings — {project_name}"),
         vec!["/static/pages/settings.css"],
         vec![],
     )
@@ -333,7 +336,8 @@ pub async fn project_settings(
         Err(err) => return (err.status_code(), render_error_page(&shell, &err)).into_response(),
     };
 
-    let config_path = format!("{}/config.yaml", project_display_path(&state, &slug));
+    let project_path = project_display_path(&state, &slug);
+    let config_path = format!("{project_path}/config.yaml");
     render_project_settings(&shell, &summary, &config, &config_path).into_response()
 }
 
@@ -375,9 +379,11 @@ pub async fn new_document_page(
             return (err.status_code(), render_error_page(&shell, &err)).into_response();
         }
     };
+    let project_id = &summary.id;
+    let project_name = &summary.name;
 
     let breadcrumbs = vec![
-        Breadcrumb::link(&summary.name, format!("/projects/{}", summary.id)),
+        Breadcrumb::link(&summary.name, format!("/projects/{project_id}")),
         Breadcrumb::current("New Document"),
     ];
     let shell = build_shell_with_assets(
@@ -385,7 +391,7 @@ pub async fn new_document_page(
         Some(&slug),
         None,
         breadcrumbs,
-        &format!("New Document — {}", summary.name),
+        &format!("New Document — {project_name}"),
         vec!["/static/pages/editor.css"],
         vec!["/static/pages/editor.js", "/static/pages/new-document.js"],
     )
@@ -430,6 +436,8 @@ pub async fn document_view(
             return (err.status_code(), render_error_page(&shell, &err)).into_response();
         }
     };
+    let project_id = &summary.id;
+    let project_name = &summary.name;
 
     if summary.health == ProjectHealth::Error {
         let shell = build_shell(
@@ -451,7 +459,7 @@ pub async fn document_view(
                 Some(&slug),
                 None,
                 vec![
-                    Breadcrumb::link(&summary.name, format!("/projects/{}", summary.id)),
+                    Breadcrumb::link(&summary.name, format!("/projects/{project_id}")),
                     Breadcrumb::current("Document Not Found"),
                 ],
                 "Document Not Found",
@@ -460,10 +468,11 @@ pub async fn document_view(
             return (err.status_code(), render_error_page(&shell, &err)).into_response();
         }
     };
+    let doc_title = &doc.title;
 
     let mut breadcrumbs = vec![Breadcrumb::link(
         &summary.name,
-        format!("/projects/{}", summary.id),
+        format!("/projects/{project_id}"),
     )];
     if let Some(sp) = &doc.subproject_id {
         let parts: Vec<&str> = sp.split('/').collect();
@@ -471,7 +480,7 @@ pub async fn document_view(
             let sp_id = parts[..=idx].join("/");
             breadcrumbs.push(Breadcrumb::link(
                 *part,
-                format!("/projects/{}/subprojects/{sp_id}", summary.id),
+                format!("/projects/{project_id}/subprojects/{sp_id}"),
             ));
         }
     }
@@ -483,7 +492,7 @@ pub async fn document_view(
         Some(&slug),
         Some(&doc.id),
         breadcrumbs,
-        &format!("{} — {}", doc.title, summary.name),
+        &format!("{doc_title} — {project_name}"),
         vec!["/static/pages/document.css"],
         vec!["/static/pages/document.js"],
     )
@@ -525,6 +534,8 @@ pub async fn document_edit(
             return (err.status_code(), render_error_page(&shell, &err)).into_response();
         }
     };
+    let project_id = &summary.id;
+    let project_name = &summary.name;
 
     if summary.health == ProjectHealth::Error {
         let shell = build_shell(
@@ -546,7 +557,7 @@ pub async fn document_edit(
                 Some(&slug),
                 None,
                 vec![
-                    Breadcrumb::link(&summary.name, format!("/projects/{}", summary.id)),
+                    Breadcrumb::link(&summary.name, format!("/projects/{project_id}")),
                     Breadcrumb::current("Document Not Found"),
                 ],
                 "Document Not Found",
@@ -555,14 +566,13 @@ pub async fn document_edit(
             return (err.status_code(), render_error_page(&shell, &err)).into_response();
         }
     };
+    let doc_id = &doc.id;
+    let doc_title = &doc.title;
 
     let file_name = doc.rel_path.rsplit('/').next().unwrap_or(&doc.rel_path);
     let breadcrumbs = vec![
-        Breadcrumb::link(&summary.name, format!("/projects/{}", summary.id)),
-        Breadcrumb::link(
-            file_name,
-            format!("/projects/{}/doc/{}", summary.id, doc.id),
-        ),
+        Breadcrumb::link(&summary.name, format!("/projects/{project_id}")),
+        Breadcrumb::link(file_name, format!("/projects/{project_id}/doc/{doc_id}")),
         Breadcrumb::current("Edit"),
     ];
 
@@ -571,7 +581,7 @@ pub async fn document_edit(
         Some(&slug),
         Some(&doc.id),
         breadcrumbs,
-        &format!("Edit {} — {}", doc.title, summary.name),
+        &format!("Edit {doc_title} — {project_name}"),
         vec!["/static/pages/editor.css"],
         vec!["/static/pages/editor.js"],
     )

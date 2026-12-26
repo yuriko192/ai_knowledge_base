@@ -210,10 +210,10 @@ fn ensure_subproject_rows(
 }
 
 fn validate_free_on_disk(label: &str, path: &Path, rel: &RelPath) -> Result<()> {
+    let rel_path = rel.as_str();
     if path.exists() {
         return Err(EngineError::AlreadyExists(format!(
-            "{label} '{}' already exists on disk",
-            rel.as_str()
+            "{label} '{rel_path}' already exists on disk"
         )));
     }
     Ok(())
@@ -225,6 +225,7 @@ fn validate_free_in_db(
     rel: &RelPath,
     exclude_id: Option<&str>,
 ) -> Result<()> {
+    let rel_path = rel.as_str();
     // `IS NOT` matches every row when there is no id to exclude.
     let conflict: Option<String> = tx
         .query_row(
@@ -235,8 +236,7 @@ fn validate_free_in_db(
         .optional()?;
     if conflict.is_some() {
         return Err(EngineError::AlreadyExists(format!(
-            "{label} '{}' already exists in database",
-            rel.as_str()
+            "{label} '{rel_path}' already exists in database"
         )));
     }
     Ok(())
@@ -459,7 +459,8 @@ pub fn move_document(
     )?;
 
     if case_only {
-        let temp_name = format!(".rename-tmp-{}.md", Uuid::new_v4());
+        let temp_id = Uuid::new_v4();
+        let temp_name = format!(".rename-tmp-{temp_id}.md");
         let temp_path = old_path.parent().unwrap_or(project_root).join(temp_name);
         std::fs::rename(&old_path, &temp_path)
             .map_err(|e| EngineError::io_path(old_path.display().to_string(), e))?;

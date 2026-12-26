@@ -34,8 +34,14 @@ impl<'a> ProjectEntry<'a> {
 
     fn to_list_item(self) -> String {
         match self {
-            Self::Document(doc) => format!("- {}", doc.rel_path),
-            Self::Subproject(sub) => format!("- {}/", sub.relative_path),
+            Self::Document(doc) => {
+                let rel_path = &doc.rel_path;
+                format!("- {rel_path}")
+            }
+            Self::Subproject(sub) => {
+                let sub_path = &sub.relative_path;
+                format!("- {sub_path}/")
+            }
         }
     }
 }

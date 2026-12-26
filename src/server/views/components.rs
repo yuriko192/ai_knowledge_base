@@ -112,8 +112,9 @@ pub fn sidebar_entry_tree(
                         div class="tree-item-slot-inner" {
                             @match entry {
                                 ProjectEntry::Document(doc) => {
+                                    @let doc_id = &doc.id;
                                     a
-                                        href=(format!("/projects/{project_id}/doc/{}", doc.id))
+                                        href=(format!("/projects/{project_id}/doc/{doc_id}"))
                                         class=(if active_doc_id == Some(doc.id.as_str()) { "tree-doc-link is-active" } else { "tree-doc-link" })
                                         title=(doc.rel_path)
                                         draggable="false"
@@ -122,7 +123,9 @@ pub fn sidebar_entry_tree(
                                     }
                                 }
                                 ProjectEntry::Subproject(sub) => {
-                                    @let node_key = format!("sub:{project_id}:{}", sub.id);
+                                    @let sub_id = &sub.id;
+                                    @let sub_name = &sub.name;
+                                    @let node_key = format!("sub:{project_id}:{sub_id}");
                                     @let is_active = active_doc_id.is_none() && active_subproject_id == Some(sub.id.as_str());
                                     div class="tree-folder-row" {
                                         button
@@ -130,12 +133,12 @@ pub fn sidebar_entry_tree(
                                             class="tree-chevron-btn"
                                             data-tree-toggle=(node_key)
                                             aria-expanded="true"
-                                            aria-label=(format!("Toggle {}", sub.name))
+                                            aria-label=(format!("Toggle {sub_name}"))
                                         {
                                             (tree_chevron_svg())
                                         }
                                         a
-                                            href=(format!("/projects/{project_id}/subprojects/{}", sub.id))
+                                            href=(format!("/projects/{project_id}/subprojects/{sub_id}"))
                                             class=(if is_active { "tree-folder-label is-active" } else { "tree-folder-label" })
                                             title=(sub.relative_path)
                                             draggable="false"

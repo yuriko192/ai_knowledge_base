@@ -236,7 +236,8 @@ pub async fn create_project(
         .await?;
 
     if is_htmx(&headers) {
-        return Ok(hx_redirect(&format!("/projects/{}", summary.id)));
+        let project_id = &summary.id;
+        return Ok(hx_redirect(&format!("/projects/{project_id}")));
     }
     Ok((StatusCode::CREATED, Json(summary)).into_response())
 }
@@ -339,9 +340,9 @@ pub async fn rename_subproject(
         .await?;
 
     if is_htmx(&headers) {
+        let subproject_id = &info.id;
         return Ok(hx_redirect(&format!(
-            "/projects/{project_id}/subprojects/{}",
-            info.id
+            "/projects/{project_id}/subprojects/{subproject_id}"
         )));
     }
     Ok(Json(info).into_response())
@@ -477,10 +478,8 @@ pub async fn create_document(
         .await?;
 
     if is_htmx(&headers) {
-        return Ok(hx_redirect(&format!(
-            "/projects/{project_id}/doc/{}",
-            created.id
-        )));
+        let doc_id = &created.id;
+        return Ok(hx_redirect(&format!("/projects/{project_id}/doc/{doc_id}")));
     }
     Ok((StatusCode::CREATED, Json(created)).into_response())
 }
@@ -513,10 +512,8 @@ pub async fn update_document(
         .await?;
 
     if is_htmx(&headers) {
-        return Ok(hx_redirect(&format!(
-            "/projects/{project_id}/doc/{}",
-            updated.id
-        )));
+        let doc_id = &updated.id;
+        return Ok(hx_redirect(&format!("/projects/{project_id}/doc/{doc_id}")));
     }
     Ok(Json(updated).into_response())
 }
@@ -568,9 +565,9 @@ pub async fn move_document(
     };
 
     if is_htmx(&headers) {
+        let doc_id = &moved.id;
         return Ok(hx_redirect(&format!(
-            "/projects/{target_project_id}/doc/{}",
-            moved.id
+            "/projects/{target_project_id}/doc/{doc_id}"
         )));
     }
     Ok(Json(moved).into_response())

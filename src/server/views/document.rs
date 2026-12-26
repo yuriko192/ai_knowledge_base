@@ -16,6 +16,9 @@ pub fn render_document_view(
     doc: &DocumentWithContent,
     rendered: &RenderedMarkdown,
 ) -> Markup {
+    let project_id = &project.id;
+    let doc_id = &doc.id;
+    let rel_path = &doc.rel_path;
     let (dir_prefix, file_stem) = match doc.rel_path.rsplit_once('/') {
         Some((dir, file)) => (
             format!("{dir}/"),
@@ -60,7 +63,7 @@ pub fn render_document_view(
                     data-inline-rename-mode="file"
                     data-dir-prefix=(dir_prefix)
                     data-original-rel-path=(doc.rel_path)
-                    hx-post=(format!("/api/projects/{}/documents/{}/move", project.id, doc.id))
+                    hx-post=(format!("/api/projects/{project_id}/documents/{doc_id}/move"))
                     hx-swap="none"
                     hidden
                 {
@@ -95,7 +98,7 @@ pub fn render_document_view(
             }
             div class="doc-header-side" {
                 div class="page-actions" {
-                    a href=(format!("/projects/{}/doc/{}/edit", project.id, doc.id)) class="btn btn-primary" { "Edit" }
+                    a href=(format!("/projects/{project_id}/doc/{doc_id}/edit")) class="btn btn-primary" { "Edit" }
                     button
                         type="button"
                         class="btn"
@@ -108,8 +111,8 @@ pub fn render_document_view(
                     button
                         type="button"
                         class="btn btn-danger"
-                        hx-delete=(format!("/api/projects/{}/documents/{}", project.id, doc.id))
-                        hx-confirm=(format!("Delete '{}' from disk and index?", doc.rel_path))
+                        hx-delete=(format!("/api/projects/{project_id}/documents/{doc_id}"))
+                        hx-confirm=(format!("Delete '{rel_path}' from disk and index?"))
                         hx-swap="none"
                     {
                         "Delete"
@@ -172,7 +175,7 @@ pub fn render_document_view(
                     data-current-project-id=(project.id)
                     data-current-subproject=(current_subproject)
                     data-current-filename=(current_filename)
-                    hx-post=(format!("/api/projects/{}/documents/{}/move", project.id, doc.id))
+                    hx-post=(format!("/api/projects/{project_id}/documents/{doc_id}/move"))
                     hx-swap="none"
                 {
                     input type="hidden" name="subproject_id" value=(current_subproject) data-move-subproject-input;
@@ -254,7 +257,9 @@ pub fn render_document_edit(
     doc: &DocumentWithContent,
     rendered: &RenderedMarkdown,
 ) -> Markup {
-    let view_url = format!("/projects/{}/doc/{}", project.id, doc.id);
+    let project_id = &project.id;
+    let doc_id = &doc.id;
+    let view_url = format!("/projects/{project_id}/doc/{doc_id}");
     let display_path = doc
         .subproject_id
         .as_deref()
@@ -277,7 +282,7 @@ pub fn render_document_edit(
             data-editor-workspace
             data-editor-mode="split"
             data-editor-form
-            hx-put=(format!("/api/projects/{}/documents/{}", project.id, doc.id))
+            hx-put=(format!("/api/projects/{project_id}/documents/{doc_id}"))
             hx-swap="none"
         {
             div class="form-error" data-form-error hidden {}
@@ -290,7 +295,7 @@ pub fn render_document_edit(
                         class="editor-textarea"
                         name="content"
                         data-editor-input
-                        hx-post=(format!("/api/preview?project_id={}&doc_id={}", project.id, doc.id))
+                        hx-post=(format!("/api/preview?project_id={project_id}&doc_id={doc_id}"))
                         hx-trigger="input changed delay:300ms, refresh-preview"
                         hx-target="#preview-pane"
                         hx-swap="innerHTML"
@@ -317,7 +322,8 @@ pub fn render_new_document(
     project: &DiscoveredProjectSummary,
     preselected_subproject: Option<&str>,
 ) -> Markup {
-    let cancel_url = format!("/projects/{}", project.id);
+    let project_id = &project.id;
+    let cancel_url = format!("/projects/{project_id}");
     let content = html! {
         div class="page-header" {
             div {
@@ -332,7 +338,7 @@ pub fn render_new_document(
             data-editor-mode="split"
             data-editor-form
             data-doc-create-form
-            hx-post=(format!("/api/projects/{}/documents", project.id))
+            hx-post=(format!("/api/projects/{project_id}/documents"))
             hx-swap="none"
         {
             div class="form-error" data-form-error hidden {}

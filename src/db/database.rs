@@ -26,12 +26,13 @@ pub fn utc_now_rfc3339() -> String {
 /// `CURRENT_SCHEMA_VERSION`.
 pub fn open_project_db(project_dir: &Path) -> Result<Connection> {
     let db_path = project_dir.join(PROJECT_DB_FILE);
+    let db_file = db_path.display();
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_CREATE
         | OpenFlags::SQLITE_OPEN_NO_MUTEX;
 
     let mut conn = Connection::open_with_flags(&db_path, flags)
-        .map_err(|e| EngineError::DatabaseCorruption(format!("{}: {e}", db_path.display())))?;
+        .map_err(|e| EngineError::DatabaseCorruption(format!("{db_file}: {e}")))?;
 
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
@@ -40,16 +41,15 @@ pub fn open_project_db(project_dir: &Path) -> Result<Connection> {
          PRAGMA foreign_keys = OFF;
          PRAGMA temp_store = MEMORY;",
     )
-    .map_err(|e| EngineError::DatabaseCorruption(format!("{}: {e}", db_path.display())))?;
+    .map_err(|e| EngineError::DatabaseCorruption(format!("{db_file}: {e}")))?;
 
     let check: String = conn
         .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
-        .map_err(|e| EngineError::DatabaseCorruption(format!("{}: {e}", db_path.display())))?;
+        .map_err(|e| EngineError::DatabaseCorruption(format!("{db_file}: {e}")))?;
 
     if check != "ok" {
         return Err(EngineError::DatabaseCorruption(format!(
-            "{}: quick_check failed: {check}",
-            db_path.display()
+            "{db_file}: quick_check failed: {check}"
         )));
     }
 

@@ -23,12 +23,13 @@ CREATE TABLE IF NOT EXISTS projects (
 /// `PRAGMA quick_check(1)`, and ensures the `projects` mapping table exists.
 pub fn open_global_db(data_dir: &Path) -> Result<Connection> {
     let db_path = data_dir.join(GLOBAL_DB_FILE);
+    let db_file = db_path.display();
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_CREATE
         | OpenFlags::SQLITE_OPEN_NO_MUTEX;
 
     let conn = Connection::open_with_flags(&db_path, flags)
-        .map_err(|e| EngineError::DatabaseCorruption(format!("{}: {e}", db_path.display())))?;
+        .map_err(|e| EngineError::DatabaseCorruption(format!("{db_file}: {e}")))?;
 
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
@@ -36,21 +37,20 @@ pub fn open_global_db(data_dir: &Path) -> Result<Connection> {
          PRAGMA busy_timeout = 5000;
          PRAGMA temp_store = MEMORY;",
     )
-    .map_err(|e| EngineError::DatabaseCorruption(format!("{}: {e}", db_path.display())))?;
+    .map_err(|e| EngineError::DatabaseCorruption(format!("{db_file}: {e}")))?;
 
     let check: String = conn
         .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
-        .map_err(|e| EngineError::DatabaseCorruption(format!("{}: {e}", db_path.display())))?;
+        .map_err(|e| EngineError::DatabaseCorruption(format!("{db_file}: {e}")))?;
 
     if check != "ok" {
         return Err(EngineError::DatabaseCorruption(format!(
-            "{}: quick_check failed: {check}",
-            db_path.display()
+            "{db_file}: quick_check failed: {check}"
         )));
     }
 
     conn.execute_batch(GLOBAL_SCHEMA_SQL)
-        .map_err(|e| EngineError::DatabaseCorruption(format!("{}: {e}", db_path.display())))?;
+        .map_err(|e| EngineError::DatabaseCorruption(format!("{db_file}: {e}")))?;
 
     Ok(conn)
 }
