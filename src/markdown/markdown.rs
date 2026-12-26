@@ -74,6 +74,13 @@ fn sanitize_url(raw: &str, script_warning: &mut bool) -> String {
     "#blocked-unsafe-url".to_string()
 }
 
+fn is_external_url(url: &str) -> bool {
+    let norm = normalize_url_scheme(url);
+    ["http:", "https:", "mailto:", "//"]
+        .iter()
+        .any(|prefix| norm.starts_with(prefix))
+}
+
 /// Detects active script markup such as `<script` tags or inline event handler
 /// attributes (`onerror=`, `onclick=`, `onload=`, etc.) inside raw HTML snippets.
 fn contains_script_markup(raw: &str) -> bool {
@@ -181,12 +188,12 @@ pub fn render_html_with_links(
                 } else {
                     format!(r#" title="{}""#, escape_html(&title))
                 };
-                let open_tag = if safe_dest.starts_with('#') {
-                    format!(r#"<a href="{escaped_href}"{title_attr}>"#)
-                } else {
+                let open_tag = if is_external_url(&safe_dest) {
                     format!(
                         r#"<a href="{escaped_href}"{title_attr} target="_blank" rel="noopener noreferrer">"#
                     )
+                } else {
+                    format!(r#"<a href="{escaped_href}"{title_attr}>"#)
                 };
                 events.push(Event::Html(CowStr::Boxed(open_tag.into_boxed_str())));
             }
@@ -224,5 +231,25 @@ pub fn render_html_with_links(
     RenderedMarkdown {
         html: out,
         warnings,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::render_html;
+
+    #[test]
+    fn only_external_links_open_in_a_new_tab() {
+        let new_tab = |href: &str| {
+            render_html(&format!("[x]({href})"))
+                .html
+                .contains(r#"target="_blank""#)
+        };
+        for href in ["https://a.dev", "HTTP://a.dev", "//a.dev/x", "mailto:a@b.dev"] {
+            assert!(new_tab(href), "{href}");
+        }
+        for href in ["../notes.md", "missing.md", "/projects/p/doc/d", "#top"] {
+            assert!(!new_tab(href), "{href}");
+        }
     }
 }
