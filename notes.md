@@ -21,7 +21,8 @@ All configuration and project knowledge live inside a **single root directory** 
 
 ```text
 <data_dir>/
-├── config.yaml                 # Global config only: server, Ollama, Confluence auth profiles
+├── config.yaml                 # Global config only: server, UI theme, Ollama, Confluence auth profiles
+├── themes/                     # Optional custom Web UI theme definitions (*.yaml)
 ├── big-project/
 │   ├── config.yaml             # Project marker + durable project/subproject & Confluence config
 │   ├── knowledge.db            # Local-only SQLite DB for big-project + all subprojects (never committed)
@@ -42,7 +43,7 @@ All configuration and project knowledge live inside a **single root directory** 
 ```
 
 **Key properties:**
-- **Global `config.yaml`** at the root holds only global app settings (server, Ollama embeddings, Confluence auth profiles)—no duplicate project registry to maintain.
+- **Global `config.yaml`** at the root holds only global app settings (server, default UI theme, Ollama embeddings, Confluence auth profiles)—no duplicate project registry to maintain. Optional custom Web UI themes live under `<data_dir>/themes/*.yaml` (ignored by project discovery).
 - **Per-project `<project>/config.yaml`** serves as both the **project marker file** and durable project configuration (managed primarily via the Web UI using atomic write-and-rename, and synced into SQLite).
 - **One local-only SQLite DB per top-level project** (`<project>/knowledge.db`): Holds search indexes (FTS5 + vectors), version history, and Confluence sync cache. Never committed if VCS (`git`/`jj`) is enabled in the future—it can always be rebuilt from `<project>/config.yaml` and the `.md` files.
 - **No plain subfolders — every subdirectory is a subproject**: Any subdirectory inside `<project>/` (except the reserved `_assets/` directory) is automatically treated as a **subproject** (supporting nested subprojects as well). Documents live directly under `<project>/*.md` (root project) or `<project>/<subproject>/*.md`.
@@ -65,6 +66,9 @@ server:
   host: 0.0.0.0               # Accessible on local network (LAN); serves both Web UI and /mcp
   port: 6900
   mcp_path: /mcp
+
+ui:
+  theme: default              # Built-in (default/light, dark, system) or custom slug from <data_dir>/themes/
 
 auth:
   kdf: argon2id
@@ -306,7 +310,7 @@ On document create/update (or initial project scan):
    - Batch multiple chunks in a single Ollama `/api/embed` call for speed.
    - Format inputs using EmbeddingGemma's recommended prompts (`title: <doc title + heading> | text: <chunk>` for documents; `task: search result | query: <query>` for queries) to maximize retrieval accuracy.
    - Store vectors in SQLite via `sqlite-vec`. If Ollama is temporarily offline, mark chunks as `pending_embedding` so edits and FTS5 search continue uninterrupted and vectors backfill automatically once Ollama is reachable.
-   - **Changing embedding models *(Last Phase / Low Priority)***: Switching a project's or global embedding model drops/recreates `chunks_vec` with the new vector dimensions, updates `project_parameters`, and re-embeds all chunks in the background while FTS5 search stays live.
+   - **Changing embedding models *(Low Priority)***: Switching a project's or global embedding model drops/recreates `chunks_vec` with the new vector dimensions, updates `project_parameters`, and re-embeds all chunks in the background while FTS5 search stays live.
 
 ### 6.2 Query & Ranking Pipeline
 1. Accept query + optional filters (`project`, `subproject`, `tags`, `path_prefix`, `confluence_synced`).
@@ -399,6 +403,9 @@ Exposed on the local server (e.g., `POST/GET /mcp` per the MCP Streamable HTTP t
   - Trigger manual drift check (alongside 30-min background polling) and view active drift alerts.
   - Inspect 3-way diffs (`base` / `local_live` / `latest_remote`), resolve manually, or **generate / copy prompt / revoke** single-agent merge tokens (showing bound agent & status).
   - Preview generated Confluence Storage XHTML diff (from **Local Live**) and **Publish as Draft** or **Publish Live** (blocked while drift is unresolved).
+- **Theme Switcher & Custom Theme Manager**:
+  - Switch between built-in themes (**Light**, **Dark**, **System**) and user-defined custom themes stored in `<data_dir>/themes/*.yaml`, with a global default in root `config.yaml` and optional per-browser preference.
+  - Create, duplicate, edit (color pickers, typography/radius tokens, and instant live preview), import/export (`.yaml`), and delete custom themes built on strictly validated CSS custom properties inheriting from `light` or `dark` base themes.
 
 ---
 
@@ -682,7 +689,7 @@ All tables live inside `<project>/knowledge.db` (WAL mode). No explicit SQLite `
 
 ## 10. Implementation Phases & Milestones
 
-Implementation is broken into **10 incremental phases**, designed so **Phase 1 ships the foundational Web UI right away**—allowing every subsequent phase's work to be reviewed and tested directly through the browser UI.
+Implementation is broken into **11 incremental phases**, designed so **Phase 1 ships the foundational Web UI right away**—allowing every subsequent phase's work to be reviewed and tested directly through the browser UI.
 
 | Phase | Focus | Primary Milestone |
 | --- | --- | --- |
@@ -695,7 +702,8 @@ Implementation is broken into **10 incremental phases**, designed so **Phase 1 s
 | **Phase 7** | MCP Server (Streamable HTTP) | Concurrent AI agents connect to `/mcp` for project/subproject creation & discovery, Live/Draft read/write with `expected_hash`, attachments, and history—all reviewable in the Web UI. |
 | **Phase 8** | Confluence Cloud Sync, Drift & Publishing | Lossless CFM <-> Storage XHTML sync, encrypted Live/Draft drift polling, Confluence Mode previews, 3-way diff, single-agent merge tokens, and Draft/Live publishing in the Web UI. |
 | **Phase 9** | Hybrid Search | Web UI Hybrid Search Bar and MCP `search_knowledge` powered by FTS5 + Ollama `sqlite-vec` (RRF) with incremental re-indexing and offline backfill. |
-| **Phase 10** | Embedding Model Switching *(Last / Low Priority)* | Zero-downtime global or per-project embedding model changes from Web UI/config with live `chunks_vec` migration and background re-embedding status. |
+| **Phase 10** | Embedding Model Switching *(Low Priority)* | Zero-downtime global or per-project embedding model changes from Web UI/config with live `chunks_vec` migration and background re-embedding status. |
+| **Phase 11** | Custom Web UI Themes | Built-in Light/Dark/System themes plus validated custom CSS-token themes in `<data_dir>/themes/` with a live Web UI Theme Editor, YAML import/export, and zero-FOUC switching. |
 
 ---
 
@@ -815,7 +823,7 @@ Implementation is broken into **10 incremental phases**, designed so **Phase 1 s
 
 ---
 
-### Phase 10: Embedding Model Switching *(Last Phase / Low Priority)*
+### Phase 10: Embedding Model Switching *(Low Priority)*
 **What it does:**
 - **Global & per-project model switching**: Allow changing the embedding model/endpoint in global `<data_dir>/config.yaml`, per-project `<project>/config.yaml`, or Web UI settings.
 - **Mismatch detection & safe vector migration**: Compare active config against `embedding_model` and `embedding_dim` in `project_parameters`; on change, drop and recreate `chunks_vec` with the new dimensions and update `project_parameters`.
@@ -823,3 +831,15 @@ Implementation is broken into **10 incremental phases**, designed so **Phase 1 s
 
 **Milestone:**
 - Switching the global or per-project embedding model from the Web UI (or config) shows live background re-embedding progress while reading, editing, and FTS5 search stay live, restoring full hybrid search once migration completes.
+
+---
+
+### Phase 11: Custom Web UI Themes
+**What it does:**
+- **Tokenized theme system & built-in presets**: Formalize CSS custom property tokens across the entire Web UI (surfaces, borders, text hierarchy, accents, status colors, radius/shadows, typography, code/diff colors, and CFM panels/macros) and ship built-in **Light** (`default`), **Dark**, and **System** (`prefers-color-scheme`) themes.
+- **Custom theme files (`<data_dir>/themes/*.yaml`)**: Discover user-defined themes under `<data_dir>/themes/<slug>.yaml` (ignored by project discovery), parsed with `serde-saphyr` and inheriting from a `light` or `dark` base theme so partial token overrides remain forward-compatible. Strictly validate all token names and values against an allowlist (blocking arbitrary CSS injection, external `url(...)`, and `@import` to preserve offline zero-CDN LAN security), surfacing invalid theme YAML errors cleanly without breaking the UI.
+- **Zero-FOUC resolution & persistence**: Persist the server-wide default theme in root `<data_dir>/config.yaml` (`ui.theme`) with optional per-browser override (`localStorage`), injecting resolved theme CSS variables pre-paint so full page loads, HTMX swaps, and the locked-vault login screen render with zero flash of unstyled content.
+- **Web UI Theme Switcher & Theme Editor**: Add a quick theme switcher plus a Theme Manager in Web UI settings to create, duplicate, edit (color pickers, typography/radius controls, and instant live preview), import/export (`.yaml`), and delete custom themes—writing files atomically (temp-file + rename) via authenticated Ed25519-signed `/api/*` endpoints.
+
+**Milestone:**
+- Users can switch smoothly between Light, Dark, System, and custom themes with zero FOUC (including on the login screen), customize Web UI and CFM styling live in the browser Theme Editor or by dropping validated `.yaml` files into `<data_dir>/themes/`, and import/export themes cleanly while maintaining full offline LAN security.
