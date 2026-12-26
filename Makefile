@@ -1,6 +1,6 @@
 .PHONY: help install build build-frontend build-release typecheck serve run dev init status clean
 
-DATA_DIR ?= ./data
+DATA_DIR ?= ./example
 HOST ?=
 PORT ?= 6901
 

@@ -1,5 +1,6 @@
 /target/
-/data/config.yaml
+/data/
+/example/config.yaml
 /frontend/node_modules/
 /static/dist/
 .DS_Store

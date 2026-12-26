@@ -2,7 +2,7 @@
 
 A local-first knowledge and document management server built in **Rust** for both **humans** and **AI agents** to store, search, review, and update project documentation.
 
-> **Project Status:** Design & specification phase. The full system design is documented in [`notes.md`](data/plan/notes.md), and the Phase 1 implementation specification is ready in [`plan/phase-1/spec.md`](data/plan/phase-1/spec.md).
+> **Project Status:** Design & specification phase. The full system design is documented in [`notes.md`](example/plan/notes.md), and the Phase 1 implementation specification is ready in [`plan/phase-1/spec.md`](example/plan/phase-1/spec.md).
 
 ## Key Features
 
@@ -50,7 +50,7 @@ A local-first knowledge and document management server built in **Rust** for bot
 
 ## Data Directory Layout
 
-All global settings and project knowledge live under a single root directory (`--data-dir` / `AI_KNOWLEDGE_DIR`, defaulting to `./data`):
+All global settings and project knowledge live under a single root directory (`--data-dir` / `AI_KNOWLEDGE_DIR`, defaulting to `./data`). In this repository, `make` uses [`example/`](example/), which holds the project's own plans:
 
 ```text
 <data_dir>/
@@ -72,7 +72,7 @@ All global settings and project knowledge live under a single root directory (`-
     └── notes.md
 ```
 
-The root `config.yaml` is not tracked by Git, because it will hold encrypted credentials. The app creates it with defaults on first run, or you can copy [`data/config.yaml.template`](data/config.yaml.template).
+The root `config.yaml` is not tracked by Git, because it will hold encrypted credentials. The app creates it with defaults on first run, or you can copy [`example/config.yaml.template`](example/config.yaml.template).
 
 ## Planned Tech Stack
 
@@ -93,7 +93,7 @@ Development is organized into 12 incremental phases so the base Web UI ships in 
 
 | Phase | Focus | Spec / Status |
 | --- | --- | --- |
-| **Phase 1** | Core Storage, Discovery & Base Web UI | [`plan/phase-1/spec.md`](data/plan/phase-1/spec.md) — Spec ready |
+| **Phase 1** | Core Storage, Discovery & Base Web UI | [`plan/phase-1/spec.md`](example/plan/phase-1/spec.md) — Spec ready |
 | **Phase 2** | Automated Project Health Recovery | Planned |
 | **Phase 3** | Confluence-Flavored Markdown (CFM) Renderer | Planned |
 | **Phase 4** | Merkle DAG History, Concurrency, Drafts & Attachments | Planned |
@@ -108,8 +108,8 @@ Development is organized into 12 incremental phases so the base Web UI ships in 
 
 ## Documentation
 
-- [`notes.md`](data/plan/notes.md) — Complete system design, security model, Confluence sync workflow, SQLite schema, MCP tool surface, and 12-phase roadmap.
-- [`plan/phase-1/spec.md`](data/plan/phase-1/spec.md) — Detailed Phase 1 specification (crate layout, CLI, YAML schemas, SQLite v1 migrations, GFM renderer, HTTP routes, and acceptance criteria).
+- [`notes.md`](example/plan/notes.md) — Complete system design, security model, Confluence sync workflow, SQLite schema, MCP tool surface, and 12-phase roadmap.
+- [`plan/phase-1/spec.md`](example/plan/phase-1/spec.md) — Detailed Phase 1 specification (crate layout, CLI, YAML schemas, SQLite v1 migrations, GFM renderer, HTTP routes, and acceptance criteria).
 
 ## License
 

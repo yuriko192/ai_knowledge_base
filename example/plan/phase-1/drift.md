@@ -57,7 +57,7 @@ New modules missing from the spec 2.1 layout: `ordering.rs`, `db/global.rs`, `ma
 
 ## 5. Root config in Git (resolved)
 
-`data/config.yaml` was tracked by Git (`9ffdff8`), but Phase 5 will write the wrapped vault key and the encrypted Confluence credentials to it. It is now ignored, and `data/config.yaml.template` is tracked instead.
+The root config, then at `data/config.yaml`, was tracked by Git (`9ffdff8`), but Phase 5 will write the wrapped vault key and the encrypted Confluence credentials to it. It is now ignored, and `example/config.yaml.template` is tracked instead.
 
 ## 6. Commits to review
 

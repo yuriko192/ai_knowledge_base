@@ -10,8 +10,8 @@
 
 ## Plans and notes
 
-- Create plans and specs in `data/plan/` (for example, `data/plan/phase-2/spec.md`).
-- Design notes are in `data/plan/notes.md`.
+- Create plans and specs in `example/plan/` (for example, `example/plan/phase-2/spec.md`).
+- Design notes are in `example/plan/notes.md`.
 
 ## Testing
 
