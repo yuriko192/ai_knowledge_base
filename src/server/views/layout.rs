@@ -243,7 +243,7 @@ pub fn render_webpage(ctx: &WebpageContext, content: Markup) -> Markup {
                 }
             }
             body {
-                div class="app-shell" {
+                div class="app-webpage" {
                     header class="topbar" {
                         div class="topbar-left" {
                             button
