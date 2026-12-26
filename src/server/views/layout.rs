@@ -37,6 +37,7 @@ pub struct ShellContext {
     pub breadcrumbs: Vec<Breadcrumb>,
     pub projects: Vec<DiscoveredProjectSummary>,
     pub active_project: Option<String>,
+    pub active_subproject_id: Option<String>,
     pub active_doc_id: Option<String>,
     pub project_docs: BTreeMap<String, Vec<DocumentRecord>>,
     pub confluence_profiles: Vec<String>,
@@ -201,11 +202,12 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                                     ul class="sidebar-list" {
                                         @for p in &ctx.projects {
                                             @let is_active = ctx.active_project.as_deref() == Some(p.id.as_str());
+                                            @let is_project_active = is_active && ctx.active_subproject_id.is_none() && ctx.active_doc_id.is_none();
                                             @let node_key = format!("proj:{}", p.id);
                                             @let p_docs = ctx.project_docs.get(&p.id).map(Vec::as_slice).unwrap_or(&[]);
                                             @let has_tree = p.health != ProjectHealth::Error && (!p.subprojects.is_empty() || !p_docs.is_empty());
                                             li class="sidebar-project-node" {
-                                                div class=(if is_active { "sidebar-item is-active" } else { "sidebar-item" }) {
+                                                div class=(if is_project_active { "sidebar-item is-active" } else { "sidebar-item" }) {
                                                     @if p.health != ProjectHealth::Error {
                                                         button
                                                             type="button"
@@ -311,6 +313,7 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                                                                 &p.id,
                                                                 &p.subprojects,
                                                                 p_docs,
+                                                                if is_active { ctx.active_subproject_id.as_deref() } else { None },
                                                                 if is_active { ctx.active_doc_id.as_deref() } else { None },
                                                             ))
                                                         }

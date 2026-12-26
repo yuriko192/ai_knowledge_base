@@ -67,6 +67,7 @@ async fn build_shell_with_assets(
         breadcrumbs,
         projects,
         active_project: active_project_id,
+        active_subproject_id: None,
         active_doc_id: active_doc_id.map(ToString::to_string),
         project_docs,
         confluence_profiles,
@@ -247,7 +248,7 @@ pub async fn subproject_overview(
         }
     }
 
-    let shell = build_shell_with_assets(
+    let mut shell = build_shell_with_assets(
         &state,
         Some(&slug),
         None,
@@ -257,6 +258,7 @@ pub async fn subproject_overview(
         vec![],
     )
     .await;
+    shell.active_subproject_id = Some(subproject.id.clone());
 
     let display_path = format!(
         "{}/{}",

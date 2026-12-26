@@ -317,21 +317,22 @@ html.sidebar-initializing {
   &.is-active {
     background: var(--bg-active);
     color: var(--accent);
-    font-weight: 600;
   }
 }
 
 .sidebar-item {
   padding: 5px 6px 5px 4px;
   gap: 4px;
+  font-weight: 600;
+  color: var(--text-primary);
 }
 
 .tree-folder-label {
   flex: 1;
   min-width: 0;
   padding: 4px 8px 4px 4px;
-  font-weight: 600;
-  color: var(--text-primary);
+  font-weight: 400;
+  color: var(--text-secondary);
 }
 
 .tree-item-label {

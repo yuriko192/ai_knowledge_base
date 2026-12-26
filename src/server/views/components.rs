@@ -92,6 +92,7 @@ pub fn sidebar_subproject_tree(
     project_id: &str,
     subprojects: &[SubprojectInfo],
     docs: &[DocumentRecord],
+    active_subproject_id: Option<&str>,
     active_doc_id: Option<&str>,
 ) -> Markup {
     html! {
@@ -109,7 +110,7 @@ pub fn sidebar_subproject_tree(
                 }
             }
             @for sub in subprojects.iter().filter(|s| s.parent_id.is_none()) {
-                (render_subproject_branch(project_id, sub, subprojects, docs, active_doc_id))
+                (render_subproject_branch(project_id, sub, subprojects, docs, active_subproject_id, active_doc_id))
             }
         }
     }
@@ -120,9 +121,11 @@ fn render_subproject_branch(
     node: &SubprojectInfo,
     all_subs: &[SubprojectInfo],
     docs: &[DocumentRecord],
+    active_subproject_id: Option<&str>,
     active_doc_id: Option<&str>,
 ) -> Markup {
     let node_key = format!("sub:{project_id}:{}", node.id);
+    let is_sub_active = active_doc_id.is_none() && active_subproject_id == Some(node.id.as_str());
     html! {
         li class="tree-branch" {
             div class="tree-folder-row" {
@@ -137,7 +140,7 @@ fn render_subproject_branch(
                 }
                 a
                     href=(format!("/projects/{project_id}/subprojects/{}", node.id))
-                    class="tree-folder-label"
+                    class=(if is_sub_active { "tree-folder-label is-active" } else { "tree-folder-label" })
                     title=(node.relative_path)
                 {
                     span class="tree-item-label" { (node.name) }
@@ -159,7 +162,7 @@ fn render_subproject_branch(
                             }
                         }
                         @for child in all_subs.iter().filter(|s| s.parent_id.as_deref() == Some(node.id.as_str())) {
-                            (render_subproject_branch(project_id, child, all_subs, docs, active_doc_id))
+                            (render_subproject_branch(project_id, child, all_subs, docs, active_subproject_id, active_doc_id))
                         }
                     }
                 }
