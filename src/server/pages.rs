@@ -96,18 +96,35 @@ pub async fn project_overview(
     };
 
     let breadcrumbs = vec![Breadcrumb::current(&summary.name)];
-    let shell = build_shell(&state, Some(&slug), None, breadcrumbs, &summary.name).await;
+    let shell = build_shell_with_assets(
+        &state,
+        Some(&slug),
+        None,
+        breadcrumbs,
+        &summary.name,
+        vec!["/static/pages/project.css"],
+        vec!["/static/pages/project.js"],
+    )
+    .await;
 
     if summary.health == ProjectHealth::Error {
         return render_project_error(&shell, &summary).into_response();
     }
+
+    let project_dir = state.engine.data_dir().join(&slug);
+    let project_path = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| project_dir.strip_prefix(&cwd).ok().map(std::path::PathBuf::from))
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| summary.slug.clone());
 
     let docs = state
         .engine
         .list_documents(&slug, None, true)
         .await
         .unwrap_or_default();
-    render_project_overview(&shell, &summary, &docs).into_response()
+    render_project_overview(&shell, &summary, &docs, &project_path).into_response()
 }
 
 pub async fn project_settings(

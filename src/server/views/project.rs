@@ -2,7 +2,7 @@ use maud::{Markup, html};
 
 use crate::{
     config::ProjectConfig,
-    discovery::{DiscoveredProjectSummary, IssueSeverity, ProjectHealth},
+    discovery::{DiscoveredProjectSummary, IssueSeverity},
     document::DocumentRecord,
     server::views::layout::{ShellContext, render_shell},
 };
@@ -59,26 +59,53 @@ pub fn render_project_overview(
     shell: &ShellContext,
     summary: &DiscoveredProjectSummary,
     docs: &[DocumentRecord],
+    project_path: &str,
 ) -> Markup {
     let content = html! {
         div class="page-header" {
             div {
                 h1 { (summary.name) }
                 p class="page-subtitle" {
-                    code class="mono" { (summary.slug) }
-                    @match summary.health {
-                        ProjectHealth::Healthy => span class="badge badge-ok" { "Healthy" },
-                        ProjectHealth::Warning => span class="badge badge-warning" { "Warning" },
-                        ProjectHealth::Error => span class="badge badge-error" { "Error" },
-                    }
-                    span { (summary.subprojects.len()) " subproject(s)" }
-                    span { (summary.document_count) " document(s)" }
+                    code class="mono" { (project_path) }
                 }
             }
             div class="page-actions" {
-                button type="button" class="btn" data-toggle-target="new-subproject-panel" { "+ New Subproject" }
                 a href=(format!("/projects/{}/settings", summary.slug)) class="btn" { "Settings" }
-                a href=(format!("/projects/{}/new", summary.slug)) class="btn btn-primary" { "+ New Document" }
+                div class="menu-anchor" {
+                    button
+                        type="button"
+                        class="btn btn-primary"
+                        data-menu-toggle="project-page-add-menu"
+                        aria-haspopup="menu"
+                        aria-expanded="false"
+                        aria-controls="project-page-add-menu"
+                    {
+                        "+ New"
+                    }
+                    div
+                        id="project-page-add-menu"
+                        class="dropdown-menu"
+                        role="menu"
+                        hidden
+                    {
+                        a
+                            href=(format!("/projects/{}/new", summary.slug))
+                            class="dropdown-menu-item"
+                            role="menuitem"
+                        {
+                            "New Document"
+                        }
+                        button
+                            type="button"
+                            class="dropdown-menu-item"
+                            role="menuitem"
+                            data-toggle-target="new-subproject-panel"
+                            data-menu-close
+                        {
+                            "New Subproject"
+                        }
+                    }
+                }
             }
         }
 
@@ -95,20 +122,21 @@ pub fn render_project_overview(
                     thead {
                         tr {
                             th { "Title" }
-                            th { "Path" }
                             th { "Tags" }
-                            th { "Updated" }
+                            th { "Last Update" }
                         }
                     }
                     tbody {
                         @for doc in docs {
                             tr {
                                 td {
-                                    a href=(format!("/projects/{}/doc/{}", summary.slug, doc.id)) {
-                                        strong { (doc.title) }
+                                    div class="doc-title-cell" {
+                                        a href=(format!("/projects/{}/doc/{}", summary.slug, doc.id)) {
+                                            strong { (doc.title) }
+                                        }
+                                        span class="doc-path mono" { (doc.rel_path) }
                                     }
                                 }
-                                td class="mono" { (doc.rel_path) }
                                 td {
                                     @if !doc.tags.is_empty() {
                                         div class="tag-list" {
@@ -118,7 +146,16 @@ pub fn render_project_overview(
                                         }
                                     }
                                 }
-                                td class="mono" { (doc.updated_at) }
+                                td {
+                                    time
+                                        class="doc-updated"
+                                        data-relative-time
+                                        datetime=(doc.updated_at)
+                                        title=(doc.updated_at)
+                                    {
+                                        (doc.updated_at)
+                                    }
+                                }
                             }
                         }
                     }

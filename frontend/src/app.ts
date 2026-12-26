@@ -123,7 +123,7 @@ function initToggleControls(): void {
 }
 
 function closeAllMenus(): void {
-  document.querySelectorAll<HTMLElement>(".sidebar-menu:not([hidden])").forEach((menu) => {
+  document.querySelectorAll<HTMLElement>(".dropdown-menu:not([hidden])").forEach((menu) => {
     menu.setAttribute("hidden", "");
     const trigger = document.querySelector<HTMLButtonElement>(`[data-menu-toggle="${menu.id}"]`);
     trigger?.setAttribute("aria-expanded", "false");
@@ -159,7 +159,7 @@ function initMenuControls(): void {
       return;
     }
 
-    if (!target.closest(".sidebar-menu")) {
+    if (!target.closest(".dropdown-menu")) {
       closeAllMenus();
     }
   });
