@@ -496,7 +496,6 @@ pub async fn read_document(
 
 #[derive(Deserialize)]
 struct UpdateDocumentRequest {
-    #[serde(default)]
     content: String,
 }
 
