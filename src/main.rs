@@ -67,9 +67,9 @@ async fn main() -> ExitCode {
 }
 
 fn run_init(data_dir: PathBuf) -> ai_knowledge::Result<()> {
-    let (engine, created) = KnowledgeEngine::open(data_dir)?;
+    let (engine, is_new) = KnowledgeEngine::open(data_dir)?;
     let cfg_path = engine.data_dir().join("config.yaml");
-    if created {
+    if is_new {
         println!("Initialized default config at {}", cfg_path.display());
     } else {
         println!("Valid config already exists at {}", cfg_path.display());
@@ -78,13 +78,13 @@ fn run_init(data_dir: PathBuf) -> ai_knowledge::Result<()> {
 }
 
 async fn run_status(data_dir: PathBuf, as_json: bool) -> ai_knowledge::Result<()> {
-    let (engine, created) = KnowledgeEngine::open(data_dir)?;
+    let (engine, is_new) = KnowledgeEngine::open(data_dir)?;
     let summaries = engine.list_project_summaries().await;
 
     if as_json {
         let payload = serde_json::json!({
             "data_dir": engine.data_dir().display().to_string(),
-            "config_created": created,
+            "config_created": is_new,
             "projects": summaries,
         });
         println!(
@@ -95,7 +95,7 @@ async fn run_status(data_dir: PathBuf, as_json: bool) -> ai_knowledge::Result<()
     }
 
     println!("Data directory: {}", engine.data_dir().display());
-    if created {
+    if is_new {
         println!("(Created default config.yaml)");
     }
     if summaries.is_empty() {
@@ -137,8 +137,8 @@ async fn run_serve(
     host_override: Option<String>,
     port_override: Option<u16>,
 ) -> ai_knowledge::Result<()> {
-    let (engine, created) = KnowledgeEngine::open(data_dir)?;
-    if created {
+    let (engine, is_new) = KnowledgeEngine::open(data_dir)?;
+    if is_new {
         tracing::info!(
             path = %engine.data_dir().join("config.yaml").display(),
             "created default root config.yaml"

@@ -60,7 +60,7 @@ impl KnowledgeEngine {
         } else {
             std::env::current_dir()?.join(data_dir)
         };
-        let (root_config, created) = load_or_create_root_config(&abs_dir)?;
+        let (root_config, is_new) = load_or_create_root_config(&abs_dir)?;
         let abs_dir = abs_dir.canonicalize().unwrap_or(abs_dir);
         let global_conn = open_global_db(&abs_dir)?;
         let projects = discover_all(&abs_dir, &root_config)?;
@@ -75,7 +75,7 @@ impl KnowledgeEngine {
                 slug_to_id: RwLock::new(slug_to_id),
                 id_to_slug: RwLock::new(id_to_slug),
             },
-            created,
+            is_new,
         ))
     }
 
