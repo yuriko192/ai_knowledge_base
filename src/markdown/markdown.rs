@@ -1,4 +1,4 @@
-use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, html};
+use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, TagEnd, html};
 use serde::Serialize;
 
 use crate::document::split_frontmatter;
@@ -162,18 +162,28 @@ pub fn render_html(raw_markdown: &str) -> RenderedMarkdown {
                 events.push(Event::Text(raw));
             }
             Event::Start(Tag::Link {
-                link_type,
                 dest_url,
                 title,
-                id,
+                ..
             }) => {
                 let safe_dest = sanitize_url(&dest_url, &mut script_warning);
-                events.push(Event::Start(Tag::Link {
-                    link_type,
-                    dest_url: CowStr::Boxed(safe_dest.into_boxed_str()),
-                    title,
-                    id,
-                }));
+                let escaped_href = escape_html(&safe_dest);
+                let title_attr = if title.is_empty() {
+                    String::new()
+                } else {
+                    format!(r#" title="{}""#, escape_html(&title))
+                };
+                let open_tag = if safe_dest.starts_with('#') {
+                    format!(r#"<a href="{escaped_href}"{title_attr}>"#)
+                } else {
+                    format!(
+                        r#"<a href="{escaped_href}"{title_attr} target="_blank" rel="noopener noreferrer">"#
+                    )
+                };
+                events.push(Event::Html(CowStr::Boxed(open_tag.into_boxed_str())));
+            }
+            Event::End(TagEnd::Link) => {
+                events.push(Event::Html(CowStr::Borrowed("</a>")));
             }
             Event::Start(Tag::Image {
                 link_type,
