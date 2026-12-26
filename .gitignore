@@ -1,10 +1,9 @@
 /target/
-/data/*
-!/data/plan/
-!/data/config.yaml
 /frontend/node_modules/
 /static/dist/
 .DS_Store
 *.db
 *.db-wal
 *.db-shm
+.idea/
+.serena/
