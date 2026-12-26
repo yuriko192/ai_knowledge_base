@@ -44,6 +44,13 @@ fn hx_refresh() -> Response {
 enum ContentType {
     Json,
     FormUrlEncoded,
+    MultipartFormData,
+    TextPlain,
+    TextHtml,
+    TextMarkdown,
+    Xml,
+    OctetStream,
+    Unknown,
 }
 
 impl ContentType {
@@ -57,8 +64,13 @@ impl ContentType {
         match media_type {
             "application/json" => Self::Json,
             "application/x-www-form-urlencoded" => Self::FormUrlEncoded,
-            // Clients that omit or mislabel the header have always been read as forms.
-            _ => Self::FormUrlEncoded,
+            "multipart/form-data" => Self::MultipartFormData,
+            "text/plain" => Self::TextPlain,
+            "text/html" => Self::TextHtml,
+            "text/markdown" => Self::TextMarkdown,
+            "application/xml" | "text/xml" => Self::Xml,
+            "application/octet-stream" => Self::OctetStream,
+            _ => Self::Unknown,
         }
     }
 }
@@ -67,7 +79,8 @@ impl ContentType {
 fn parse_payload<T: DeserializeOwned>(headers: &HeaderMap, body: &Bytes) -> Result<T> {
     match ContentType::from_headers(headers) {
         ContentType::Json => parse_json(body),
-        ContentType::FormUrlEncoded => parse_form(body),
+        // Clients that omit or mislabel the header have always been read as forms.
+        _ => parse_form(body),
     }
 }
 
