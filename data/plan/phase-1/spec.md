@@ -1,6 +1,6 @@
 # Phase 1 Specification — Core Storage, Discovery & Base Web UI
 
-> **Source design**: [`notes.md`](../../notes.md) (Section 10 — *Phase 1: Core Storage, Discovery & Base Web UI*)
+> **Source design**: [`notes.md`](../notes.md) (Section 10 — *Phase 1: Core Storage, Discovery & Base Web UI*)
 > **Status**: Specification (Ready for Implementation)
 
 ---

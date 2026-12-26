@@ -10,5 +10,5 @@
 
 ## Plans and notes
 
-- Create plans and specs in `data/ai-knowledge/plan/` (for example, `data/ai-knowledge/plan/phase-2/spec.md`).
-- Design notes are in `data/ai-knowledge/notes.md`.
+- Create plans and specs in `data/plan/` (for example, `data/plan/phase-2/spec.md`).
+- Design notes are in `data/plan/notes.md`.
