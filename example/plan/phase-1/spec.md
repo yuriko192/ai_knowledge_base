@@ -500,7 +500,7 @@ pub struct AppState {
 
 ### 8.3 Web UI Views & User Flows
 1. **Shared App Shell (`views/layout.rs`)**:
-   - **Top Bar**: App branding (`AI Knowledge`), breadcrumb trail, health badge (showing total error/warning counts when non-zero), and a **"Rescan"** button (`POST /api/system/projects/refresh`).
+   - **Top Bar**: App branding (`AI Knowledge`), breadcrumb trail (the project, then every parent subproject by display name, then the current page), health badge (showing total error/warning counts when non-zero), and a **"Rescan"** button (`POST /api/system/projects/refresh`).
    - **Project Health & Error Banner**: Automatically rendered whenever any project has `Error` or `Warning` diagnostics. Lists every issue with:
      - Project slug & severity badge (`Error` / `Warning`)
      - Exact **file/directory path** (`target_path`)

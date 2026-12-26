@@ -112,25 +112,25 @@ fn project_display_path(state: &AppState, slug: &str) -> String {
         .unwrap_or_else(|| slug.to_string())
 }
 
-/// Links to the subproject and its ancestors, outermost first.
-fn subproject_breadcrumbs(
+/// Links to the project, then to the subproject and its ancestors, outermost first.
+fn project_breadcrumbs(
     project: &DiscoveredProjectSummary,
-    subproject_id: &str,
+    subproject_id: Option<&str>,
 ) -> Vec<Breadcrumb> {
     let project_id = &project.id;
     let find = |id: &str| project.subprojects.iter().find(|s| s.id == id);
-    let mut chain: Vec<Breadcrumb> = std::iter::successors(find(subproject_id), |s| {
+    let mut chain: Vec<Breadcrumb> = std::iter::successors(subproject_id.and_then(find), |s| {
         s.parent_id.as_deref().and_then(find)
     })
     .map(|s| {
         let id = &s.id;
-        let path = &s.relative_path;
-        Breadcrumb::link(
-            path.rsplit('/').next().unwrap_or(path),
-            format!("/projects/{project_id}/subprojects/{id}"),
-        )
+        Breadcrumb::link(&s.name, format!("/projects/{project_id}/subprojects/{id}"))
     })
     .collect();
+    chain.push(Breadcrumb::link(
+        &project.name,
+        format!("/projects/{project_id}"),
+    ));
     chain.reverse();
     chain
 }
@@ -258,13 +258,7 @@ pub async fn subproject_overview(
     let subproject_name = &subproject.name;
     let project_name = &summary.name;
 
-    let mut breadcrumbs = vec![Breadcrumb::link(
-        &summary.name,
-        format!("/projects/{project_id}"),
-    )];
-    if let Some(parent_id) = &subproject.parent_id {
-        breadcrumbs.extend(subproject_breadcrumbs(&summary, parent_id));
-    }
+    let mut breadcrumbs = project_breadcrumbs(&summary, subproject.parent_id.as_deref());
     breadcrumbs.push(Breadcrumb::current(&subproject.name));
 
     let mut webpage = build_webpage_with_assets(
@@ -393,13 +387,10 @@ pub async fn new_document_page(
             return (err.status_code(), render_error_page(&webpage, &err)).into_response();
         }
     };
-    let project_id = &summary.id;
     let project_name = &summary.name;
 
-    let breadcrumbs = vec![
-        Breadcrumb::link(&summary.name, format!("/projects/{project_id}")),
-        Breadcrumb::current("New Document"),
-    ];
+    let mut breadcrumbs = project_breadcrumbs(&summary, query.subproject.as_deref());
+    breadcrumbs.push(Breadcrumb::current("New Document"));
     let webpage = build_webpage_with_assets(
         &state,
         Some(&slug),
@@ -484,13 +475,7 @@ pub async fn document_view(
     };
     let doc_title = &doc.title;
 
-    let mut breadcrumbs = vec![Breadcrumb::link(
-        &summary.name,
-        format!("/projects/{project_id}"),
-    )];
-    if let Some(sp) = &doc.subproject_id {
-        breadcrumbs.extend(subproject_breadcrumbs(&summary, sp));
-    }
+    let mut breadcrumbs = project_breadcrumbs(&summary, doc.subproject_id.as_deref());
     let file_name = doc.rel_path.rsplit('/').next().unwrap_or(&doc.rel_path);
     breadcrumbs.push(Breadcrumb::current(file_name));
 
@@ -577,11 +562,12 @@ pub async fn document_edit(
     let doc_title = &doc.title;
 
     let file_name = doc.rel_path.rsplit('/').next().unwrap_or(&doc.rel_path);
-    let breadcrumbs = vec![
-        Breadcrumb::link(&summary.name, format!("/projects/{project_id}")),
-        Breadcrumb::link(file_name, format!("/projects/{project_id}/doc/{doc_id}")),
-        Breadcrumb::current("Edit"),
-    ];
+    let mut breadcrumbs = project_breadcrumbs(&summary, doc.subproject_id.as_deref());
+    breadcrumbs.push(Breadcrumb::link(
+        file_name,
+        format!("/projects/{project_id}/doc/{doc_id}"),
+    ));
+    breadcrumbs.push(Breadcrumb::current("Edit"));
 
     let webpage = build_webpage_with_assets(
         &state,
