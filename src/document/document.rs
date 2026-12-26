@@ -7,7 +7,9 @@ use uuid::Uuid;
 use crate::{
     config::write_bytes_atomic,
     db::utc_now_rfc3339,
-    document::frontmatter::{compute_blob_hash, parse_frontmatter},
+    document::frontmatter::{
+        DocumentFrontmatterMeta, compute_blob_hash, parse_frontmatter, upsert_frontmatter_metadata,
+    },
     error::{EngineError, Result},
     path::{RelPath, ensure_within_root},
 };
@@ -232,7 +234,6 @@ pub fn create_document(
         ensure_within_root(project_root, &dir)?;
     }
 
-    let hash = compute_blob_hash(content);
     let fm = parse_frontmatter(content, &rel);
     let title = fm.title.unwrap_or_else(|| rel.file_stem().to_string());
     let tags = fm.tags;
@@ -240,6 +241,17 @@ pub fn create_document(
     let id = Uuid::new_v4().to_string();
     let subproject_id = parent_rel.as_ref().map(RelPath::as_str).map(ToString::to_string);
     let now = utc_now_rfc3339();
+    let final_content = upsert_frontmatter_metadata(
+        content,
+        &DocumentFrontmatterMeta {
+            id: &id,
+            title: &title,
+            tags: &tags,
+            created_at: &now,
+            updated_at: &now,
+        },
+    );
+    let hash = compute_blob_hash(&final_content);
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let existing: Option<String> = tx
@@ -266,7 +278,7 @@ pub fn create_document(
         params![id, subproject_id, rel.as_str(), title, hash, tags_json, now],
     )?;
 
-    write_bytes_atomic(&target, content.as_bytes())?;
+    write_bytes_atomic(&target, final_content.as_bytes())?;
     tx.commit()?;
 
     Ok(DocumentWriteResult {
@@ -313,6 +325,17 @@ pub fn update_document(
     let tags = fm.tags;
     let tags_json = serde_json::to_string(&tags).unwrap_or_else(|_| "[]".to_string());
     let now = utc_now_rfc3339();
+    let final_content = upsert_frontmatter_metadata(
+        content,
+        &DocumentFrontmatterMeta {
+            id: &record.id,
+            title: &title,
+            tags: &tags,
+            created_at: &record.created_at,
+            updated_at: &now,
+        },
+    );
+    let new_hash = compute_blob_hash(&final_content);
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute(
@@ -322,7 +345,7 @@ pub fn update_document(
         params![title, new_hash, tags_json, now, record.id],
     )?;
 
-    write_bytes_atomic(&target, content.as_bytes())?;
+    write_bytes_atomic(&target, final_content.as_bytes())?;
     tx.commit()?;
 
     Ok(DocumentWriteResult {

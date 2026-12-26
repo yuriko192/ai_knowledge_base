@@ -10,6 +10,66 @@ pub struct ParsedFrontmatter {
     pub tags: Vec<String>,
 }
 
+/// Metadata persisted into a Markdown file's YAML frontmatter on save.
+pub struct DocumentFrontmatterMeta<'a> {
+    pub id: &'a str,
+    pub title: &'a str,
+    pub tags: &'a [String],
+    pub created_at: &'a str,
+    pub updated_at: &'a str,
+}
+
+/// Inserts or updates document metadata (`id`, `title`, `tags`, `created_at`, `updated_at`)
+/// inside the leading YAML frontmatter block while preserving all unknown keys verbatim.
+///
+/// If an existing frontmatter block is malformed YAML (not a mapping), the raw content
+/// is returned unchanged so user data is never lost.
+pub fn upsert_frontmatter_metadata(raw: &str, meta: &DocumentFrontmatterMeta<'_>) -> String {
+    let (yaml_opt, body) = split_frontmatter(raw);
+
+    let mut map = match yaml_opt {
+        None => serde_json::Map::new(),
+        Some(yaml) if yaml.trim().is_empty() => serde_json::Map::new(),
+        Some(yaml) => {
+            let Ok(Value::Object(existing)) = serde_saphyr::from_str::<Value>(yaml) else {
+                return raw.to_string();
+            };
+            existing
+        }
+    };
+
+    map.insert("id".to_string(), Value::String(meta.id.to_string()));
+    map.insert("title".to_string(), Value::String(meta.title.to_string()));
+    if !meta.tags.is_empty() || map.contains_key("tags") {
+        map.insert(
+            "tags".to_string(),
+            Value::Array(meta.tags.iter().cloned().map(Value::String).collect()),
+        );
+    }
+    map.insert(
+        "created_at".to_string(),
+        Value::String(meta.created_at.to_string()),
+    );
+    map.insert(
+        "updated_at".to_string(),
+        Value::String(meta.updated_at.to_string()),
+    );
+
+    let Ok(serialized) = serde_saphyr::to_string(&map) else {
+        return raw.to_string();
+    };
+    let yaml_block = serialized.trim_end_matches(['\r', '\n']);
+
+    let newline = if raw.contains("\r\n") { "\r\n" } else { "\n" };
+    if body.is_empty() {
+        format!("---{newline}{yaml_block}{newline}---{newline}")
+    } else if yaml_opt.is_some() {
+        format!("---{newline}{yaml_block}{newline}---{newline}{body}")
+    } else {
+        format!("---{newline}{yaml_block}{newline}---{newline}{newline}{body}")
+    }
+}
+
 /// Computes lowercase hex BLAKE3 digest of raw UTF-8 content.
 pub fn compute_blob_hash(content: &str) -> String {
     blake3::hash(content.as_bytes()).to_hex().to_string()

@@ -7,5 +7,6 @@ pub use document::{
     update_document,
 };
 pub use frontmatter::{
-    ParsedFrontmatter, compute_blob_hash, parse_frontmatter, split_frontmatter,
+    DocumentFrontmatterMeta, ParsedFrontmatter, compute_blob_hash, parse_frontmatter,
+    split_frontmatter, upsert_frontmatter_metadata,
 };
