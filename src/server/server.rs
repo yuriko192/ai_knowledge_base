@@ -25,7 +25,7 @@ pub fn build_router(state: AppState) -> Router {
         // Server-rendered HTML pages (Maud)
         .route("/", get(pages::dashboard))
         .merge(page_router())
-        .nest("/api", api_router())
+        .merge(api_router())
         .with_state(state)
 }
 
@@ -47,12 +47,15 @@ fn page_router() -> Router<AppState> {
 
 // API & HTMX endpoints (Phase 5 wraps /api/* with Cookie + Ed25519 signing)
 fn api_router() -> Router<AppState> {
-    Router::new()
-        .route("/system/projects", get(api::list_projects))
-        .route("/system/projects/refresh", post(api::refresh_projects))
-        .route("/preview", post(api::preview_markdown))
-        .route("/projects", post(api::create_project))
-        .merge(project_router())
+    Router::new().nest(
+        "/api",
+        Router::new()
+            .route("/system/projects", get(api::list_projects))
+            .route("/system/projects/refresh", post(api::refresh_projects))
+            .route("/preview", post(api::preview_markdown))
+            .route("/projects", post(api::create_project))
+            .merge(project_router()),
+    )
 }
 
 fn project_router() -> Router<AppState> {
