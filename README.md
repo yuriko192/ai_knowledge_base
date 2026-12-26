@@ -12,6 +12,7 @@ A local-first knowledge and document management server built in **Rust** for bot
 - **Direct Agent Edits with Full Auditability**: Supports both **Live** and **Draft** editing (with **Code Only**, **Side by Side**, and **Preview** editor modes), inline document renaming, a **Move File popup** (project selector + navigable directory picker) for moving documents within a project (preserving document ID) or across projects (add-then-delete), `_assets/` attachment management, two-layer concurrency control (`expected_hash` optimistic locking + non-blocking per-file locks), and a **BLAKE3 content-addressed Merkle DAG** with activity feeds, side-by-side diffs, and one-click commit or file revert.
 - **Hybrid Search**: Combines SQLite **FTS5** (BM25) full-text search and semantic vector search (**`sqlite-vec`** + local **Ollama** `embeddinggemma:300m`) ranked with Reciprocal Rank Fusion (RRF), with automatic offline backfill.
 - **Confluence Cloud Bi-Directional Sync**: Manual single-page URL import, periodic encrypted non-destructive drift polling (Live & Draft), 3-way diffs, scoped single-agent revocable merge tokens for assisted merges, and human-triggered Draft/Live publishing.
+- **Customizable Web UI Themes**: Built-in Light, Dark, and System themes plus user-defined CSS-token themes stored in `<data_dir>/themes/` with a live Web UI Theme Editor, YAML import/export, and zero-FOUC switching.
 - **Security-First LAN Design**: Single-user password login with Argon2id + AEAD envelope encryption for Confluence credentials, cached remote snapshots, and merge tokens, plus split-key browser **Ed25519 request signing** protecting every `/api/*` call.
 
 ## Architecture
@@ -54,8 +55,9 @@ All global settings and project knowledge live under a single root directory (`-
 
 ```text
 <data_dir>/
-├── config.yaml                 # Global settings (server, auth vault, Ollama, Confluence profiles)
+├── config.yaml                 # Global settings (server, UI theme, auth vault, Ollama, Confluence profiles)
 ├── global.db                   # Local-only project folder to UUID mapping
+├── themes/                     # Optional custom Web UI theme definitions (*.yaml)
 ├── big-project/
 │   ├── config.yaml             # Project marker + durable project/subproject configuration
 │   ├── knowledge.db            # Local-only SQLite DB (WAL mode; rebuildable from disk)
@@ -104,7 +106,7 @@ Development is organized into 12 incremental phases so the base Web UI ships in 
 | **Phase 8** | Confluence Cloud Sync, Drift & Publishing | Planned |
 | **Phase 9** | Hybrid Search (FTS5 + Ollama `sqlite-vec` + RRF) | Planned |
 | **Phase 10** | Performance: Partial Page Rendering & Sidebar Refresh | Planned |
-| **Phase 11** | Custom Theme Support | Planned |
+| **Phase 11** | Custom Web UI Themes | Planned |
 | **Phase 12** | Zero-Downtime Embedding Model Switching | Planned |
 
 ## Documentation
