@@ -1,63 +1,50 @@
-# Phase 1 Open Gaps
+# Phase 1 Gaps
 
-Compares the code at `a3589e9c` (branch `enhancement/phase-1-rework`) with the [Phase 1 spec](spec.md) and the [Phase 2 spec](../phase-2/spec.md), checked on 2026-12-26.
+The code was compared with the [Phase 1 spec](spec.md) and the [Phase 2 spec](../phase-2/spec.md) at `a3589e9c` on 2026-12-26. All 15 gaps found then were resolved on 2026-12-27. Each has a test, and `cargo test` must pass without failures. One related gap, found later, is open (section 4).
 
-**Every item here needs a decision from the user**: fix the code, or change the spec. Until then, do not change the code, the spec or the tests for it.
+## 1. Code did not match the Phase 1 spec
 
-Each gap has at least one test that fails on purpose, marked `EXPECTED FAILURE`. `cargo test` therefore reports 15 failures. Any other failure is a real regression.
+**Status**: resolved.
 
-```sh
-cargo test --no-fail-fast                 # without the flag, the CLI tests do not run
-grep -rn -A1 "EXPECTED FAILURE" src       # list the marked tests
-```
-
-After a decision, remove the marker comment from the test and update the item here.
-
-## 1. Code does not match the Phase 1 spec
-
-Most serious first. All items are open.
-
-| # | Spec | Expected | Actual | Test |
+| # | Spec | Problem | Now | Test |
 | --- | --- | --- | --- | --- |
-| 1.1 | 6.2 | Simultaneous changes to one project are all saved | When two subprojects are renamed at the same time, the second rename overwrites the first in `config.yaml` | `simultaneous_renames_are_all_saved` |
-| 1.2 | 7 | An inline event handler causes a script warning | No warning for `<!-- a --><img src=x onerror=alert(1)><!-- b -->` | `handlers_between_two_comments_are_still_reported` |
-| 1.3 | 7 | An inline event handler causes a script warning | No warning for short names such as `oncut=` | `handlers_with_short_names_are_reported` |
-| 1.4 | 9 | An unknown subproject ID returns `NOT_FOUND` | Listing its documents returns an empty list | `listing_an_unknown_subproject_is_an_error` |
-| 1.5 | 6.2 | A case-only rename works | `École` to `école` fails with `AlreadyExists` on a case-insensitive filesystem, such as the macOS default | `a_case_only_rename_works_for_non_ascii_names` |
-| 1.6 | 5.1 | Timestamps have millisecond precision, as in `.123Z` | Trailing zeros are dropped: `.120Z` is stored as `.12Z` | `timestamps_always_have_three_fraction_digits` |
-| 1.7 | 4.2 | A subproject uses its display name from `config.yaml` | Creating a document in a configured but missing folder stores the folder name until the next rescan | `a_document_in_a_configured_folder_uses_its_display_name` |
-| 1.8 | 3.5 | Reordering keeps all other content of `_index.md` | CRLF line endings become LF in the whole file | `reordering_keeps_windows_line_endings` |
-| 1.9 | 6.1 | A frontmatter edit leaves all other lines byte for byte | If the body has any CRLF, the frontmatter fences and the edited line change from LF to CRLF | `a_field_edit_keeps_the_line_endings_of_other_lines` |
+| 1.1 | 6.2 | Of two simultaneous subproject renames, only the second was saved in `config.yaml` | Every config change reads `config.yaml` from disk after it takes the write lock, and the lock survives a rescan | `simultaneous_renames_are_all_saved` |
+| 1.2 | 7 | No script warning for an event handler between two comments | Only complete comments are skipped, not the whole line | `handlers_between_two_comments_are_still_reported` |
+| 1.3 | 7 | No script warning for short names such as `oncut=` | Names with three or more letters after `on` count | `handlers_with_short_names_are_reported` |
+| 1.4 | 9 | Listing the documents of an unknown subproject returned an empty list | Returns `NOT_FOUND` | `listing_an_unknown_subproject_is_an_error` |
+| 1.5 | 6.2 | Renaming `École` to `école` failed on a case-insensitive filesystem | Works for all letters | `a_case_only_rename_works_for_non_ascii_names` |
+| 1.6 | 5.1 | Timestamps lost trailing zeros (`.12Z`) | Always three digits (`.120Z`) | `timestamps_always_have_three_fraction_digits` |
+| 1.7 | 4.2 | Creating a document in a configured but missing folder stored the folder name | Stores the display name from `config.yaml` | `a_document_in_a_configured_folder_uses_its_display_name` |
+| 1.8 | 3.5 | Reordering changed CRLF to LF in `_index.md` | Spec changed: every file the app writes uses LF | `reordering_writes_unix_line_endings` |
+| 1.9 | 6.1 | A frontmatter edit wrote CRLF fences into an LF file, and added a newline after a closing fence at the end of the file | Spec changed: every file the app writes uses LF. No final newline is added | `saved_documents_use_unix_line_endings`, `a_field_edit_does_not_add_a_final_newline` |
 
-- **1.1**: the project config is read before the write lock is taken, so the second rename starts from an old copy. `create_subproject` and `rename_project` use the same pattern, but no test covers them.
-- **1.2 and 1.3**: only the warning is missing. The HTML is still escaped, so no script runs.
+## 2. A healthy `knowledge.db` was reported as corrupted
 
-## 2. A healthy `knowledge.db` is reported as corrupted
+**Status**: resolved.
 
-In each case below the database was intact: it loaded again with the same document ID once the cause was removed.
+These cases now report `database_unavailable`, as described in Phase 2 spec section 2.1. The hint no longer tells the user to remove a database that may be healthy.
 
-| # | Cause | Reported now | SQLite error code | Test |
-| --- | --- | --- | --- | --- |
-| 2.1 | Another process holds a write lock for more than 5 seconds | `corrupted_database` | `DatabaseBusy` | `a_database_with_a_write_lock_is_not_corrupted` |
-| 2.2 | Another process holds an exclusive lock | `corrupted_database` | `DatabaseBusy` | `a_database_with_an_exclusive_lock_is_not_corrupted` |
-| 2.3 | No permission to open the file | `corrupted_database` | `CannotOpen` | `a_database_without_permission_is_not_corrupted` |
-| 2.4 | `schema_version` is newer than supported | `corrupted_database` | None (`UnsupportedSchemaVersion`) | `a_database_from_a_newer_version_is_not_corrupted` |
-| 2.5 | The file is read-only and the scan has something to write | `corrupted_database` | `ReadOnly` | `a_read_only_database_with_pending_changes_is_not_corrupted` |
-| 2.6 | The file is read-only and nothing changed on disk | `Healthy`, but every save fails | `ReadOnly`, only when saving | `a_read_only_database_is_reported` |
-
-- **Risk today**: except for 2.4 and 2.6, the manual hint tells the user to inspect or remove the database, although it is healthy.
-- **Risk in Phase 2**: a rebuild button on `corrupted_database` would replace a healthy database.
-- **Proposed fix**: `database_unavailable` in Phase 2 spec section 2.1. The error codes above separate 2.1 to 2.5 from real damage.
-- **Not covered by that fix**: 2.6, because discovery gets no error. The Phase 2 spec does not mention it yet; see [`phase-2/gaps.md`](../phase-2/gaps.md).
-- A file that is not a database, or one without the `documents` table, is correctly reported as corrupted (`damaged_databases_are_reported_as_corrupted`, which passes).
-
-## 3. Specs that disagree
-
-| Case | Phase 1 spec, section 4.1 | Phase 2 spec, section 2.1 |
+| # | Cause | Test |
 | --- | --- | --- |
-| No permission (2.3) | `CorruptedDatabase`, which includes "unreadable" | `DatabaseUnavailable` |
-| Newer `schema_version` (2.4) | `CorruptedDatabase`, which includes "unsupported schema version" (also in 4.2 and 5.2) | `DatabaseUnavailable` |
+| 2.1 | Another process holds a write lock for more than 5 seconds | `a_database_with_a_write_lock_is_not_corrupted` |
+| 2.2 | Another process holds an exclusive lock | `a_database_with_an_exclusive_lock_is_not_corrupted` |
+| 2.3 | No permission to open the file | `a_database_without_permission_is_not_corrupted` |
+| 2.4 | `schema_version` is newer than supported | `a_database_from_a_newer_version_is_not_corrupted` |
+| 2.5 | The file is read-only and the scan has something to write | `a_read_only_database_with_pending_changes_is_not_corrupted` |
+| 2.6 | The file is read-only and nothing changed on disk | `a_read_only_database_is_reported` |
 
-For these two cases the code follows the Phase 1 spec, so they are not Phase 1 bugs. The tests follow the Phase 2 spec. Step 6 of the Phase 2 implementation order already plans to update sections 4.1, 4.2 and 9 of the Phase 1 spec, but not 5.2.
+A project with a read-only database (2.5 and 2.6) is locked until the permission is fixed; see [`phase-2/gaps.md`](../phase-2/gaps.md).
 
-The Phase 1 spec does not name locked or read-only databases.
+## 3. Specs that disagreed
+
+**Status**: resolved.
+
+The Phase 1 spec counted a missing permission (2.3) and a newer `schema_version` (2.4) as corruption, and the Phase 2 spec did not. The Phase 1 spec, sections 4.1, 4.2, 5.2 and 9, now follows the Phase 2 spec.
+
+## 4. A healthy `global.db` is reported as corrupted
+
+**Status**: open, needs a decision from the user. Found on 2026-12-27 by reading the code. No test covers it.
+
+`open_global_db` in `src/db/global.rs` reports every failure to open the file as `Database corruption detected`, including a lock or a missing permission. Stopping the application is correct (section 4.1 of the spec), but the message is wrong for a healthy file.
+
+**Proposed fix**: use `classify_db_error`, as `open_project_db` does. The exit code stays 6.

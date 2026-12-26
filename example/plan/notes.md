@@ -61,7 +61,8 @@ On startup and on filesystem changes, the server scans immediate subdirectories 
   - Directory missing `config.yaml` (e.g., empty or uninitialized folder) -> quick action to initialize `config.yaml`
   - Invalid/unparseable `config.yaml` or unknown Confluence profile reference -> show exact validation error
   - Configured subproject path missing on disk -> flag broken subproject
-  - Corrupted/unreadable `knowledge.db` -> quick action to rebuild index DB
+  - Corrupted `knowledge.db` -> quick action to rebuild index DB
+  - Unavailable `knowledge.db` (locked, no permission, read-only, disk full, or created by a newer app version) -> show the cause and no rebuild action, because the database may be healthy
 - **Exception**: `global.db` is shared by all projects, so a corrupted/unreadable `global.db` stops the whole application with an error that names the file.
 
 ### 2.3 Config Examples
@@ -134,6 +135,7 @@ All documents are stored as `.md` files using **Confluence-Flavored Markdown**�
    - **Title**: a frontmatter `title` wins, which is the usual case for Confluence documents. Without one, the filename is the title. The app never writes a title taken from the filename.
    - **Rename**: renaming a document in the Web UI changes the frontmatter `title` if there is one, and the filename follows the title. If the filename cannot hold the title exactly (for example, it contains `/`), the frontmatter keeps the exact title.
    - **Minimal edits**: the app changes only the lines it needs. Creating a document adds `id` and `created_at` if missing, and create and update set `updated_at`. All other lines, including comments and formatting, stay unchanged.
+   - **Line endings**: every file the app writes uses LF. A document with CRLF is converted when the app saves, renames or moves it. A scan never rewrites files.
    - **Outside edits**: frontmatter changed outside the app is synced to SQLite on startup, on rescan, and when the document is opened (`id` only on startup and rescan). The sync never writes to the file.
 2. **Standard GFM (1:1 lossless mapping)**:
    - Headings, paragraphs, emphasis, bullet/numbered lists, task lists (`- [x]` <-> `<ac:task-list>`), fenced code blocks (mapped to Confluence `code` macro with language/title), links, simple tables, and images/attachments.
@@ -319,7 +321,7 @@ The user and agents can edit the same draft at the same time. The design follows
 - **Same spot**: if both write at the same position, both texts are kept and no conflict screen is shown.
 - **Receiving changes**: an open editor keeps one response stream open under `/api/*` and gets every change over it. It opens the stream with `fetch`, because `EventSource` cannot send the signature headers from section 4.2.
 - **Reconnecting**: recent changes are kept in memory only. If the server no longer has the ones an editor missed, the editor compares its last confirmed text with the current draft and treats the difference as one change, so unsent text is not lost.
-- **Positions**: count UTF-16 code units and one unit per line break, as CodeMirror does. The server converts them to its own text and keeps the line endings of the document.
+- **Positions**: count UTF-16 code units and one unit per line break, as CodeMirror does. The server converts them to its own text, which uses LF.
 - **Save or discard while an editor is open**: agents may call `save_draft_to_live` while the user is editing. It requires the current `draft_hash`, so it fails if the user typed after the agent's last read. The open editor is told that the draft was saved or discarded. If it still has unsent changes, it keeps them and offers to start a new draft with them.
 
 ---
@@ -422,7 +424,7 @@ Exposed on the local server as `POST /mcp`, per the Streamable HTTP transport of
 - **Write & Maintain**
   - `create_document` — create a new document (`target: "live" | "draft"`, default `"live"`) in a project/child path with summary/reason; returns the resulting `hash` (live creates a Merkle commit; draft creates an unpublished draft in SQLite and also returns its `draft_id`).
   - `update_document` — edit either **live** (`target: "live"`, default) or **draft** (`target: "draft"`), in the edit format below. Live edits **require `expected_hash`** (the live `blob_hash`) to reject stale or simultaneous writes with `409 STALE_VERSION` or `409 WRITE_IN_PROGRESS`, returns the new `hash`, records `author_name` and `change_summary`, is always allowed during drift, and never clears drift state. Draft edits need no `expected_hash`, work while the user edits the same draft (section 5.6), and also return the `draft_id`.
-    - **Edit**: `old_string`, `new_string` and optional `replace_all` (default `false`), the format that coding agents already use to edit files. `old_string` must match the raw file text exactly, including frontmatter and whitespace; only line endings may differ, and the file keeps its own. The call fails without changing anything if `old_string` is missing, or if it occurs more than once and `replace_all` is `false`. An empty `new_string` deletes the text. An empty `old_string` is allowed only when the document is empty.
+    - **Edit**: `old_string`, `new_string` and optional `replace_all` (default `false`), the format that coding agents already use to edit files. `old_string` must match the raw file text exactly, including frontmatter and whitespace; only line endings may differ, and the file is saved with LF. The call fails without changing anything if `old_string` is missing, or if it occurs more than once and `replace_all` is `false`. An empty `new_string` deletes the text. An empty `old_string` is allowed only when the document is empty.
     - **No full replacement**: the tool does not accept the whole document as `content`, so an agent cannot drop frontmatter by leaving it out. Only `create_document` takes full content. The first edit of a new draft applies to a copy of the live content.
   - `save_draft_to_live` — make a draft live, with the same steps as **Save to Live** in the Web UI (section 3.4): write the `.md`, promote linked attachments, delete unlinked ones, create one Merkle commit, and delete the draft. Takes `draft_id`, `expected_hash` (the `draft_hash`), `author_name` and `change_summary`, and returns the live `hash` and `commit_hash`. Rejects with `409 STALE_VERSION` if live changed since the draft's `base_blob_hash`; the agent then reads live, merges it into the draft with `update_document(target: "draft", base_blob_hash: <live hash>)`, and tries again. This changes only the local document and never publishes to Confluence.
   - `batch_update_documents` — atomically create/update/move/delete multiple live documents in a single Merkle commit (requires `expected_hash` for every updated, moved or deleted file; updates use the same edit format as `update_document`).

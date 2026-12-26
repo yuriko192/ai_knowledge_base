@@ -14,7 +14,7 @@ Shipping the base Web UI in Phase 1 establishes the visual shell used to review 
 ### 1.1 In Scope (Phase 1)
 - **Rust project scaffold**: Single Cargo package (`ai_knowledge`) exposing a reusable core library crate (`src/lib.rs`) and CLI/server binary (`src/main.rs`).
 - **Global & per-project YAML configuration**: Parsing, validation, defaults, and atomic write-and-rename persistence for `<data_dir>/config.yaml` and `<data_dir>/<project>/config.yaml` (preserving optional future `auth`, `embeddings`, and `confluence` blocks).
-- **Project & subproject discovery + manual-recovery diagnostics**: Scanning `<data_dir>/`, recursively syncing all non-hidden, non-`_assets/` subdirectories into `subprojects`, and detecting broken states (missing/invalid `config.yaml`, unknown Confluence profile ref, missing configured subproject folder, corrupted `knowledge.db`) with exact **affected file/directory paths** and **error messages** so the user can fix them manually on disk (plus a manual rescan trigger).
+- **Project & subproject discovery + manual-recovery diagnostics**: Scanning `<data_dir>/`, recursively syncing all non-hidden, non-`_assets/` subdirectories into `subprojects`, and detecting broken states (missing/invalid `config.yaml`, unknown Confluence profile ref, missing configured subproject folder, corrupted or unavailable `knowledge.db`) with exact **affected file/directory paths** and **error messages** so the user can fix them manually on disk (plus a manual rescan trigger).
 - **Per-project SQLite (`<project>/knowledge.db`)**: WAL-mode connection setup and an incremental versioned migration runner creating **Phase 1 tables only** (`schema_version = 2`: `project_parameters`, `subprojects`, `documents`).
 - **Global SQLite (`<data_dir>/global.db`)**: Maps each project folder to the stable UUID used in URLs and the API (section 5.4).
 - **Startup & rescan disk reconciliation**: Aligning `subprojects` and `documents` in `knowledge.db` with `.md` files on disk (including rename detection by frontmatter `id`, then by BLAKE3 `blob_hash`, to preserve `documents.id`).
@@ -257,7 +257,7 @@ Optional Markdown file that sets the order of items in the sidebar and on projec
 - billing-service/invoicing.md
 ```
 
-- A bullet counts as an entry only if it ends with `.md` (document) or `/` (subproject). Paths are relative to the project root. All other content is preserved.
+- A bullet counts as an entry only if it ends with `.md` (document) or `/` (subproject). Paths are relative to the project root. All other content is preserved, except that CRLF becomes LF (section 3.6).
 - Order applies among items in the same folder. Unlisted items come last, sorted by file name. Entries that no longer exist are ignored.
 - Renaming a document in the same folder keeps its position. Moving it to another folder or deleting it removes its entry.
 - The file is not indexed as a document. Only the one at the project root is special.
@@ -268,6 +268,8 @@ All config writes and live `.md` document writes MUST use atomic write-and-renam
 2. Write full content and call `file.as_file().sync_all()`.
 3. Atomically `persist(target_path)` (`rename(2)`).
 4. On any failure prior to persist, the temporary file is automatically unlinked on drop.
+
+**Line endings**: every file the app writes uses LF. CRLF from a browser, an API client or an existing file is converted when a document is created, updated, renamed or moved, and when `_index.md` is reordered. Files with CRLF can still be read, and reconciliation never rewrites them (section 4.4).
 
 ---
 
@@ -291,7 +293,8 @@ pub enum IssueSeverity {
 pub enum HealthIssueCode {
     MissingProjectConfig,      // Error: <project>/config.yaml absent
     InvalidProjectConfig,      // Error: YAML parse or schema validation failed
-    CorruptedDatabase,         // Error: knowledge.db unreadable, corrupt, or unsupported schema version
+    CorruptedDatabase,         // Error: knowledge.db is damaged
+    DatabaseUnavailable,       // Error: knowledge.db may be healthy but cannot be used (locked, no permission, read-only, disk full, newer schema version)
     UnknownConfluenceProfile,  // Warning: default_confluence_profile not in root config.yaml
     MissingSubprojectPath,     // Warning: subproject configured in config.yaml missing on disk
 }
@@ -305,7 +308,7 @@ pub struct HealthIssue {
 }
 ```
 
-> **Per-project failure isolation**: A database error (`CorruptedDatabase`) or fatal config error (`MissingProjectConfig`, `InvalidProjectConfig`) **only locks that individual project from being loaded** (`ProjectHealth::Error` -> `503 PROJECT_UNHEALTHY` on project-scoped API routes and a diagnostic view on `GET /projects/{project_id}`). It MUST NEVER abort server startup, halt discovery, or affect any other project in `<data_dir>`.
+> **Per-project failure isolation**: A database error (`CorruptedDatabase`, `DatabaseUnavailable`) or fatal config error (`MissingProjectConfig`, `InvalidProjectConfig`) **only locks that individual project from being loaded** (`ProjectHealth::Error` -> `503 PROJECT_UNHEALTHY` on project-scoped API routes and a diagnostic view on `GET /projects/{project_id}`). It MUST NEVER abort server startup, halt discovery, or affect any other project in `<data_dir>`.
 >
 > **Global database failure**: `<data_dir>/global.db` maps project slugs to the UUIDs used in URLs, so it is shared by all projects. If it is corrupt or unreadable, the application MUST NOT start: it stops with an error that names the file (exit code 6). Only failures in a project's own `knowledge.db` are isolated to that project.
 >
@@ -321,7 +324,8 @@ For each immediate child entry of `<data_dir>/`:
    - If `project_config.default_confluence_profile` is `Some(p)` and `!root_config.confluence.profiles.contains_key(&p)` -> record `UnknownConfluenceProfile` (`Warning`, `target_path = "<slug>/config.yaml"`, non-fatal so local Markdown docs remain accessible).
 4. **Database open & integrity check**:
    - Open `<slug>/knowledge.db` (creating it if absent), configure WAL/PRAGMAs, run `PRAGMA quick_check(1)`, and run incremental migrations.
-   - If SQLite returns corruption/IO error, `quick_check` != `"ok"`, or `schema_version > CURRENT_SCHEMA_VERSION` -> record `CorruptedDatabase` (`Error`, `target_path = "<slug>/knowledge.db"`, `message = <exact SQLite/version error>`), lock **only this project** from loading (never blocking server startup or other projects), and continue scanning remaining projects.
+   - If the SQLite error code is `DatabaseBusy`, `DatabaseLocked`, `PermissionDenied`, `CannotOpen`, `ReadOnly`, `DiskFull` or `SystemIoFailure`, the file can only be opened read-only, or `schema_version > CURRENT_SCHEMA_VERSION` -> record `DatabaseUnavailable`. For every other failure, including `quick_check` != `"ok"` -> record `CorruptedDatabase`. Errors in steps 5 and 6 are sorted the same way.
+   - Both are `Error` with `target_path = "<slug>/knowledge.db"` and `message = <exact SQLite/version error>`. Lock **only this project** from loading (never blocking server startup or other projects), and continue scanning remaining projects.
 5. **Recursive subproject discovery**:
    - Recursively walk `<slug>/`:
      - Skip hidden entries (leading `.`) and the top-level `_assets` directory.
@@ -385,7 +389,7 @@ PRAGMA temp_store = MEMORY;
 - Bootstrap table creation: `CREATE TABLE IF NOT EXISTS project_parameters (...)`.
 - Read `SELECT value FROM project_parameters WHERE key = 'schema_version'`.
   - Missing row -> version `0` (fresh DB).
-  - Parsed integer `v > CURRENT_SCHEMA_VERSION` -> return `EngineError::UnsupportedSchemaVersion { found: v, supported: CURRENT_SCHEMA_VERSION }` (mapped to `CorruptedDatabase` health issue so newer DBs are never silently downgraded).
+  - Parsed integer `v > CURRENT_SCHEMA_VERSION` -> return `EngineError::UnsupportedSchemaVersion { found: v, supported: CURRENT_SCHEMA_VERSION }` (mapped to `DatabaseUnavailable` health issue so newer DBs are never silently downgraded or offered for removal).
 - For each migration step `m` in `(v + 1)..=CURRENT_SCHEMA_VERSION`:
   - Open an `IMMEDIATE` transaction.
   - Apply DDL for version `m`.
@@ -459,7 +463,7 @@ When creating, updating, moving, or reconciling a live `.md` file:
   - Extract `title` if it is a non-empty string.
   - Extract `tags` if present (YAML sequence of strings, trimmed and deduplicated preserving order; ignores non-string entries gracefully without failing document save).
   - **Unknown fields** (such as `confluence_url`, `confluence_page_id`, `confluence_profile`, `space_key`) are preserved verbatim.
-  - **App-written fields**: the app edits single frontmatter lines and leaves all others byte for byte (comments, key order, number formatting). It writes `title` only when the user renames the document. If the file has no frontmatter, create and update add a block.
+  - **App-written fields**: the app edits single frontmatter lines and leaves all others unchanged (comments, key order, number formatting), except that CRLF becomes LF (section 3.6). It writes `title` only when the user renames the document. If the file has no frontmatter, create and update add a block.
     - Create: adds `id` and `created_at` if missing, and sets `updated_at`. An `id` that is a UUID is replaced, because it was copied from another document; any other `id` is the user's own key and is kept.
     - Update: sets only `updated_at`.
     - Rename: sets `title` if the file already has one, or if the filename cannot hold the new title exactly. Otherwise only the filename changes. Sets `updated_at` only if the file already has it.
@@ -630,6 +634,7 @@ pub struct AppState {
 | `ProjectUnhealthy` | `PROJECT_UNHEALTHY` | `503` | Operation attempted on a project in `Error` health state |
 | `AlreadyExists` | `ALREADY_EXISTS` | `409` | Creating a project, subproject, or document at an existing path |
 | `UnsupportedSchemaVersion` / `DatabaseCorruption` | `STORAGE_CORRUPTION` | `500` | Corrupted `knowledge.db` or unsupported DB schema version |
+| `DatabaseUnavailable` | `STORAGE_UNAVAILABLE` | `503` | `knowledge.db` is locked, read-only, or cannot be opened (CLI exit code 6) |
 | `Io` / `Database` | `INTERNAL_ERROR` | `500` | Unexpected filesystem or SQLite failure |
 
 *(Phase 4 adds `CommitNotFound`, `StaleVersion`, `WriteInProgress`, and `BlobIntegrityError` when introducing the Merkle DAG and two-layer concurrency control.)*
@@ -646,7 +651,7 @@ Phase 1 is complete when all criteria below are verified end-to-end:
    - Optional `auth`, `embeddings`, and `confluence` blocks in root `config.yaml` (and optional `embeddings` in per-project `config.yaml`) round-trip cleanly without data loss.
 2. **Project/Subproject Discovery & Manual-Recovery Diagnostics**:
    - Valid projects load with nested subprojects synced into `subprojects`; `_assets/` and hidden folders (`.git`, `.jj`) are never treated as subprojects.
-   - Missing `<project>/config.yaml`, invalid `<project>/config.yaml`, unknown `default_confluence_profile`, missing configured subproject folder, and corrupted `knowledge.db` each surface their exact `HealthIssueCode`, **affected file/directory path**, and **exact error message** in `ai_knowledge status`, `GET /api/system/projects`, and the Web UI Project Health banner.
+   - Missing `<project>/config.yaml`, invalid `<project>/config.yaml`, unknown `default_confluence_profile`, missing configured subproject folder, corrupted `knowledge.db`, and unavailable `knowledge.db` each surface their exact `HealthIssueCode`, **affected file/directory path**, and **exact error message** in `ai_knowledge status`, `GET /api/system/projects`, and the Web UI Project Health banner.
    - A corrupted/unreadable `knowledge.db` (or fatal project config error) locks **only that affected project** from loading (`503 PROJECT_UNHEALTHY`); the server starts normally and all other healthy projects remain fully accessible and editable.
    - A corrupted/unreadable `global.db` stops the application with exit code 6 and an error that names the file.
    - Fixing a broken file/folder/DB manually on disk and clicking **Rescan** (or calling `POST /api/system/projects/refresh`) clears the diagnostic and loads the project cleanly.
