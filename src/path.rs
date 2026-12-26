@@ -1,4 +1,5 @@
 use std::{
+    ffi::OsString,
     fmt,
     path::{Component, Path, PathBuf},
 };
@@ -191,14 +192,7 @@ pub fn validate_project_slug(slug: &str) -> Result<()> {
     Ok(())
 }
 
-/// Ensures that `candidate` (and its existing ancestors) resolve strictly inside `root`
-/// and do not escape via symlinks or `..`.
-pub fn ensure_within_root(root: &Path, candidate: &Path) -> Result<()> {
-    let canonical_root = root
-        .canonicalize()
-        .map_err(|e| EngineError::io_path(root.display().to_string(), e))?;
-
-    // Check relative components if candidate starts with root
+fn split_at_existing_ancestor(candidate: &Path) -> (PathBuf, Vec<OsString>) {
     let mut existing = candidate.to_path_buf();
     let mut trailing = Vec::new();
     while !existing.exists() {
@@ -212,6 +206,18 @@ pub fn ensure_within_root(root: &Path, candidate: &Path) -> Result<()> {
             None => break,
         }
     }
+    (existing, trailing)
+}
+
+/// Ensures that `candidate` (and its existing ancestors) resolve strictly inside `root`
+/// and do not escape via symlinks or `..`.
+pub fn ensure_within_root(root: &Path, candidate: &Path) -> Result<()> {
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|e| EngineError::io_path(root.display().to_string(), e))?;
+
+    // Check relative components if candidate starts with root
+    let (existing, trailing) = split_at_existing_ancestor(candidate);
 
     let canonical_existing = existing
         .canonicalize()
