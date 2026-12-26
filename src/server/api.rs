@@ -240,6 +240,55 @@ pub async fn update_project_config(
 }
 
 #[derive(Deserialize)]
+struct RenameProjectRequest {
+    name: String,
+}
+
+pub async fn rename_project(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response> {
+    let (resolved_id, slug) = state.engine.resolve_project_ref(&project_id).await?;
+    let req: RenameProjectRequest = parse_payload(&headers, &body)?;
+    let saved = state.engine.rename_project(&slug, &req.name).await?;
+
+    if is_htmx(&headers) {
+        return Ok(hx_redirect(&format!("/projects/{resolved_id}")));
+    }
+    Ok(Json(saved).into_response())
+}
+
+#[derive(Deserialize)]
+struct RenameSubprojectRequest {
+    subproject_id: String,
+    name: String,
+}
+
+pub async fn rename_subproject(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response> {
+    let (resolved_id, slug) = state.engine.resolve_project_ref(&project_id).await?;
+    let req: RenameSubprojectRequest = parse_payload(&headers, &body)?;
+    let info = state
+        .engine
+        .rename_subproject(&slug, &req.subproject_id, &req.name)
+        .await?;
+
+    if is_htmx(&headers) {
+        return Ok(hx_redirect(&format!(
+            "/projects/{resolved_id}/subprojects/{}",
+            info.id
+        )));
+    }
+    Ok(Json(info).into_response())
+}
+
+#[derive(Deserialize)]
 struct CreateSubprojectRequest {
     relative_path: String,
     #[serde(default)]

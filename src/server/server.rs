@@ -39,7 +39,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/preview", post(api::preview_markdown))
         .route("/api/projects", post(api::create_project))
         .route("/api/projects/{project_id}/config", put(api::update_project_config))
+        .route("/api/projects/{project_id}/rename", post(api::rename_project))
         .route("/api/projects/{project_id}/subprojects", post(api::create_subproject))
+        .route(
+            "/api/projects/{project_id}/subprojects/rename",
+            post(api::rename_subproject),
+        )
         .route(
             "/api/projects/{project_id}/documents",
             get(api::list_documents).post(api::create_document),

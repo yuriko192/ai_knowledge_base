@@ -396,6 +396,74 @@ impl KnowledgeEngine {
             .ok_or_else(|| EngineError::SubprojectNotFound(rel.into_string()))
     }
 
+    pub async fn rename_project(
+        &self,
+        project_slug: &str,
+        new_name: &str,
+    ) -> Result<ProjectConfig> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return Err(EngineError::InvalidConfig(
+                "project name cannot be empty".to_string(),
+            ));
+        }
+        let mut cfg = self.get_project_config(project_slug).await?;
+        cfg.name = trimmed.to_string();
+        self.update_project_config(project_slug, cfg).await
+    }
+
+    pub async fn rename_subproject(
+        &self,
+        project_slug: &str,
+        subproject_id: &str,
+        new_name: &str,
+    ) -> Result<SubprojectInfo> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return Err(EngineError::InvalidConfig(
+                "subproject name cannot be empty".to_string(),
+            ));
+        }
+
+        let handle = self.get_project_handle(project_slug).await?;
+        let rel = RelPath::parse(subproject_id.trim())?;
+        let _write_guard = handle.write_lock.lock().await;
+
+        let now = utc_now_rfc3339();
+        let affected = {
+            let conn = handle.conn.lock().await;
+            conn.execute(
+                "UPDATE subprojects SET name = ?1, updated_at = ?2 WHERE id = ?3",
+                params![trimmed, now, rel.as_str()],
+            )?
+        };
+        if affected == 0 {
+            return Err(EngineError::SubprojectNotFound(rel.into_string()));
+        }
+
+        let mut updated_cfg = handle.config.clone();
+        updated_cfg.subprojects.insert(
+            rel.as_str().to_string(),
+            SubprojectConfig {
+                name: trimmed.to_string(),
+            },
+        );
+        save_project_config(&handle.root_dir, &updated_cfg)?;
+
+        let root_cfg = self.root_config.read().await.clone();
+        let refreshed = discover_project(&root_cfg, &handle.root_dir, project_slug);
+        self.projects
+            .write()
+            .await
+            .insert(project_slug.to_string(), refreshed);
+
+        let updated_subs = self.list_subprojects(project_slug).await?;
+        updated_subs
+            .into_iter()
+            .find(|s| s.id == rel.as_str())
+            .ok_or_else(|| EngineError::SubprojectNotFound(rel.into_string()))
+    }
+
     pub async fn update_project_config(
         &self,
         project_slug: &str,

@@ -477,6 +477,106 @@ function initClickableRows(): void {
   });
 }
 
+function buildNewRelPath(raw: string, dirPrefix: string): string {
+  let value = raw.trim().replace(/^\/+/, "");
+  if (!value) {
+    return "";
+  }
+  if (!value.toLowerCase().endsWith(".md")) {
+    value = `${value}.md`;
+  }
+  if (!value.includes("/") && dirPrefix) {
+    return `${dirPrefix}${value}`;
+  }
+  return value;
+}
+
+function initInlineRename(root: ParentNode): void {
+  root.querySelectorAll<HTMLFormElement>("[data-inline-rename-form]").forEach((form) => {
+    const container = form.parentElement;
+    const display = container?.querySelector<HTMLElement>("[data-inline-rename-display]");
+    const startBtn = display?.querySelector<HTMLButtonElement>("[data-inline-rename-start]");
+    const cancelBtn = form.querySelector<HTMLButtonElement>("[data-inline-rename-cancel]");
+    const input = form.querySelector<HTMLInputElement>("[data-inline-rename-input]");
+
+    if (!display || !startBtn || !input || form.dataset.bound === "true") {
+      return;
+    }
+    form.dataset.bound = "true";
+
+    const mode = form.dataset.inlineRenameMode ?? "name";
+    const originalInputValue = input.value;
+    const errorBox = form.querySelector<HTMLElement>("[data-form-error]");
+
+    const clearError = (): void => {
+      if (errorBox) {
+        errorBox.textContent = "";
+        errorBox.setAttribute("hidden", "");
+      }
+    };
+
+    const openEditor = (): void => {
+      display.setAttribute("hidden", "");
+      form.removeAttribute("hidden");
+      input.value = originalInputValue;
+      clearError();
+      input.focus();
+      input.select();
+    };
+
+    const closeEditor = (): void => {
+      form.setAttribute("hidden", "");
+      display.removeAttribute("hidden");
+      input.value = originalInputValue;
+      clearError();
+    };
+
+    startBtn.addEventListener("click", openEditor);
+    cancelBtn?.addEventListener("click", closeEditor);
+
+    input.addEventListener("keydown", (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeEditor();
+      }
+    });
+
+    form.addEventListener("htmx:configRequest", (event: Event) => {
+      const detail = (event as CustomEvent<{ parameters: Record<string, string> }>).detail;
+
+      if (mode === "file") {
+        const relPathInput = form.querySelector<HTMLInputElement>("[data-inline-rename-rel-path]");
+        const dirPrefix = form.dataset.dirPrefix ?? "";
+        const originalRelPath = form.dataset.originalRelPath ?? "";
+        const nextRelPath = buildNewRelPath(input.value, dirPrefix);
+        if (relPathInput) {
+          relPathInput.value = nextRelPath;
+        }
+        if (!nextRelPath || nextRelPath === originalRelPath) {
+          event.preventDefault();
+          closeEditor();
+          return;
+        }
+        if (detail?.parameters) {
+          detail.parameters["new_rel_path"] = nextRelPath;
+        }
+        return;
+      }
+
+      const nextName = input.value.trim();
+      const originalName = form.dataset.originalName ?? originalInputValue;
+      if (!nextName || nextName === originalName) {
+        event.preventDefault();
+        closeEditor();
+        return;
+      }
+      if (detail?.parameters) {
+        detail.parameters["name"] = nextName;
+      }
+    });
+  });
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   initSidebarToggle();
   initTreeToggles();
@@ -484,11 +584,13 @@ document.addEventListener("DOMContentLoaded", () => {
   initModalControls();
   initToggleControls();
   initClickableRows();
+  initInlineRename(document);
   initHtmxErrorFeedback();
   updateRelativeTimestamps(document);
 });
 
 document.body?.addEventListener("htmx:afterSwap", (event: Event) => {
   const target = (event as CustomEvent<{ target?: ParentNode }>).detail?.target ?? document;
+  initInlineRename(target);
   updateRelativeTimestamps(target);
 });

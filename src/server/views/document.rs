@@ -5,7 +5,7 @@ use crate::{
     document::DocumentWithContent,
     markdown::RenderedMarkdown,
     server::views::{
-        components::{editor_mode_toolbar, render_preview_fragment},
+        components::{editor_mode_toolbar, rename_pencil_svg, render_preview_fragment},
         layout::{ShellContext, render_shell},
     },
 };
@@ -42,34 +42,22 @@ pub fn render_document_view(
     let content = html! {
         div class="page-header" {
             div {
-                div class="doc-title-row" data-inline-rename-display {
+                div class="inline-title-row" data-inline-rename-display {
                     h1 { (doc.title) }
                     button
                         type="button"
-                        class="doc-rename-btn"
+                        class="inline-rename-btn"
                         data-inline-rename-start
                         aria-label="Rename document"
                         title="Rename"
                     {
-                        svg
-                            width="15"
-                            height="15"
-                            viewBox="0 0 24 24"
-                            fill="none"
-                            stroke="currentColor"
-                            stroke-width="2"
-                            stroke-linecap="round"
-                            stroke-linejoin="round"
-                            aria-hidden="true"
-                        {
-                            path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" {}
-                            path d="m15 5 4 4" {}
-                        }
+                        (rename_pencil_svg())
                     }
                 }
                 form
-                    class="doc-rename-form"
+                    class="inline-rename-form"
                     data-inline-rename-form
+                    data-inline-rename-mode="file"
                     data-dir-prefix=(dir_prefix)
                     data-original-rel-path=(doc.rel_path)
                     hx-post=(format!("/api/projects/{}/documents/{}/move", project.id, doc.id))
@@ -77,14 +65,14 @@ pub fn render_document_view(
                     hidden
                 {
                     input type="hidden" name="new_rel_path" data-inline-rename-rel-path value=(doc.rel_path);
-                    div class="doc-rename-hint" {
+                    div class="inline-rename-hint" {
                         "changing title from "
                         strong { (doc.title) }
                     }
-                    div class="doc-rename-controls" {
+                    div class="inline-rename-controls" {
                         input
                             type="text"
-                            class="doc-rename-input"
+                            class="inline-rename-input"
                             data-inline-rename-input
                             value=(file_stem)
                             aria-label="New document name"

@@ -4,7 +4,10 @@ use crate::{
     config::ProjectConfig,
     discovery::{DiscoveredProjectSummary, IssueSeverity, SubprojectInfo},
     document::DocumentRecord,
-    server::views::layout::{ShellContext, render_shell},
+    server::views::{
+        components::inline_rename_name_heading,
+        layout::{ShellContext, render_shell},
+    },
 };
 
 pub fn render_project_error(shell: &ShellContext, summary: &DiscoveredProjectSummary) -> Markup {
@@ -181,7 +184,13 @@ pub fn render_project_overview(
     let content = html! {
         div class="page-header" {
             div {
-                h1 { (summary.name) }
+                (inline_rename_name_heading(
+                    &summary.name,
+                    "changing name from",
+                    "Rename project",
+                    &format!("/api/projects/{}/rename", summary.id),
+                    None,
+                ))
                 p class="page-subtitle" {
                     code class="mono" { (project_path) }
                 }
@@ -245,7 +254,13 @@ pub fn render_subproject_overview(
     let content = html! {
         div class="page-header" {
             div {
-                h1 { (subproject.name) }
+                (inline_rename_name_heading(
+                    &subproject.name,
+                    "changing name from",
+                    "Rename subproject",
+                    &format!("/api/projects/{}/subprojects/rename", summary.id),
+                    Some(("subproject_id", subproject.id.as_str())),
+                ))
                 p class="page-subtitle" {
                     code class="mono" { (subproject_path) }
                 }

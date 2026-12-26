@@ -183,6 +183,78 @@ fn render_subproject_branch(
     }
 }
 
+pub fn rename_pencil_svg() -> Markup {
+    html! {
+        svg
+            width="15"
+            height="15"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+        {
+            path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" {}
+            path d="m15 5 4 4" {}
+        }
+    }
+}
+
+pub fn inline_rename_name_heading(
+    title: &str,
+    hint_label: &str,
+    input_aria_label: &str,
+    action_url: &str,
+    hidden_field: Option<(&str, &str)>,
+) -> Markup {
+    html! {
+        div class="inline-title-row" data-inline-rename-display {
+            h1 { (title) }
+            button
+                type="button"
+                class="inline-rename-btn"
+                data-inline-rename-start
+                aria-label=(input_aria_label)
+                title="Rename"
+            {
+                (rename_pencil_svg())
+            }
+        }
+        form
+            class="inline-rename-form"
+            data-inline-rename-form
+            data-inline-rename-mode="name"
+            data-original-name=(title)
+            hx-post=(action_url)
+            hx-swap="none"
+            hidden
+        {
+            @if let Some((name, val)) = hidden_field {
+                input type="hidden" name=(name) value=(val);
+            }
+            div class="inline-rename-hint" {
+                (hint_label) " "
+                strong { (title) }
+            }
+            div class="inline-rename-controls" {
+                input
+                    type="text"
+                    class="inline-rename-input"
+                    name="name"
+                    data-inline-rename-input
+                    value=(title)
+                    aria-label=(input_aria_label)
+                    required;
+                button type="submit" class="btn btn-primary btn-sm" { "Save" }
+                button type="button" class="btn btn-sm" data-inline-rename-cancel { "Cancel" }
+            }
+            div class="form-error" data-form-error hidden {}
+        }
+    }
+}
+
 pub fn editor_mode_toolbar(save_label: &str, cancel_href: &str) -> Markup {
     html! {
         div class="editor-toolbar" {
