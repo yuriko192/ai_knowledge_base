@@ -171,7 +171,7 @@ fn render_sidebar(ctx: &WebpageContext) -> Markup {
     }
 }
 
-fn render_topbar(ctx: &WebpageContext, error_count: usize, warning_count: usize) -> Markup {
+fn render_topbar(error_count: usize, warning_count: usize) -> Markup {
     html! {
         header class="topbar" {
             div class="topbar-left" {
@@ -189,22 +189,6 @@ fn render_topbar(ctx: &WebpageContext, error_count: usize, warning_count: usize)
                 a href="/" class="brand" {
                     span class="brand-mark" { "ak" }
                     span { "AI Knowledge" }
-                }
-            }
-            div class="topbar-center" {
-                @if !ctx.breadcrumbs.is_empty() {
-                    nav class="breadcrumbs" aria-label="Breadcrumb" {
-                        @for (idx, crumb) in ctx.breadcrumbs.iter().enumerate() {
-                            @if idx > 0 {
-                                span class="sep" { "/" }
-                            }
-                            @if let Some(href) = &crumb.href {
-                                a href=(href) { (crumb.label) }
-                            } @else {
-                                span class="current" { (crumb.label) }
-                            }
-                        }
-                    }
                 }
             }
             div class="topbar-right" {
@@ -335,6 +319,25 @@ fn render_new_project_modal(ctx: &WebpageContext) -> Markup {
     }
 }
 
+fn render_breadcrumbs(breadcrumbs: &[Breadcrumb]) -> Markup {
+    html! {
+        @if !breadcrumbs.is_empty() {
+            nav class="breadcrumbs" aria-label="Breadcrumb" {
+                @for (idx, crumb) in breadcrumbs.iter().enumerate() {
+                    @if idx > 0 {
+                        span class="sep" { "/" }
+                    }
+                    @if let Some(href) = &crumb.href {
+                        a href=(href) { (crumb.label) }
+                    } @else {
+                        span class="current" { (crumb.label) }
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn render_webpage(ctx: &WebpageContext, content: Markup) -> Markup {
     let mut error_count = 0usize;
     let mut warning_count = 0usize;
@@ -375,7 +378,7 @@ pub fn render_webpage(ctx: &WebpageContext, content: Markup) -> Markup {
             }
             body {
                 div class="app-webpage" {
-                    (render_topbar(ctx, error_count, warning_count))
+                    (render_topbar(error_count, warning_count))
 
                     div class="workspace-body" {
                         (render_sidebar(ctx))
@@ -384,6 +387,7 @@ pub fn render_webpage(ctx: &WebpageContext, content: Markup) -> Markup {
                             @if !all_issues.is_empty() {
                                 (health_banner(&all_issues, error_count > 0))
                             }
+                            (render_breadcrumbs(&ctx.breadcrumbs))
                             (content)
                         }
                     }
