@@ -26,6 +26,18 @@ async fn build_shell(
     breadcrumbs: Vec<Breadcrumb>,
     page_title: &str,
 ) -> ShellContext {
+    build_shell_with_assets(state, active_project, active_doc_id, breadcrumbs, page_title, vec![], vec![]).await
+}
+
+async fn build_shell_with_assets(
+    state: &AppState,
+    active_project: Option<&str>,
+    active_doc_id: Option<&str>,
+    breadcrumbs: Vec<Breadcrumb>,
+    page_title: &str,
+    page_styles: Vec<&'static str>,
+    page_scripts: Vec<&'static str>,
+) -> ShellContext {
     let projects = state.engine.list_project_summaries().await;
     let active_docs = match active_project {
         Some(slug) => state
@@ -39,6 +51,8 @@ async fn build_shell(
 
     ShellContext {
         page_title: page_title.to_string(),
+        page_styles,
+        page_scripts,
         breadcrumbs,
         projects,
         active_project: active_project.map(ToString::to_string),
@@ -49,7 +63,16 @@ async fn build_shell(
 }
 
 pub async fn dashboard(State(state): State<AppState>) -> Response {
-    let shell = build_shell(&state, None, None, vec![], "Projects").await;
+    let shell = build_shell_with_assets(
+        &state,
+        None,
+        None,
+        vec![],
+        "Projects",
+        vec!["/static/pages/dashboard.css"],
+        vec![],
+    )
+    .await;
     render_dashboard(&shell).into_response()
 }
 
@@ -168,12 +191,14 @@ pub async fn new_document_page(
         Breadcrumb::link(&summary.name, format!("/projects/{slug}")),
         Breadcrumb::current("New Document"),
     ];
-    let shell = build_shell(
+    let shell = build_shell_with_assets(
         &state,
         Some(&slug),
         None,
         breadcrumbs,
         &format!("New Document — {}", summary.name),
+        vec!["/static/pages/editor.css"],
+        vec!["/static/pages/editor.js", "/static/pages/new-document.js"],
     )
     .await;
 
@@ -249,12 +274,14 @@ pub async fn document_view(
     let file_name = doc.rel_path.rsplit('/').next().unwrap_or(&doc.rel_path);
     breadcrumbs.push(Breadcrumb::current(file_name));
 
-    let shell = build_shell(
+    let shell = build_shell_with_assets(
         &state,
         Some(&slug),
         Some(&doc.id),
         breadcrumbs,
         &format!("{} — {}", doc.title, summary.name),
+        vec!["/static/pages/document.css"],
+        vec![],
     )
     .await;
 
@@ -323,12 +350,14 @@ pub async fn document_edit(
         Breadcrumb::current("Edit"),
     ];
 
-    let shell = build_shell(
+    let shell = build_shell_with_assets(
         &state,
         Some(&slug),
         Some(&doc.id),
         breadcrumbs,
         &format!("Edit {} — {}", doc.title, summary.name),
+        vec!["/static/pages/editor.css"],
+        vec!["/static/pages/editor.js"],
     )
     .await;
 

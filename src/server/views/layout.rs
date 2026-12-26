@@ -30,6 +30,8 @@ impl Breadcrumb {
 
 pub struct ShellContext {
     pub page_title: String,
+    pub page_styles: Vec<&'static str>,
+    pub page_scripts: Vec<&'static str>,
     pub breadcrumbs: Vec<Breadcrumb>,
     pub projects: Vec<DiscoveredProjectSummary>,
     pub active_project: Option<String>,
@@ -68,7 +70,13 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                     (PreEscaped(r#"try{if(localStorage.getItem("ai_knowledge_sidebar_collapsed")==="true"){document.documentElement.classList.add("sidebar-collapsed","sidebar-initializing")}}catch(e){}"#))
                 }
                 link rel="stylesheet" href="/static/app.css";
+                @for href in &ctx.page_styles {
+                    link rel="stylesheet" href=(href);
+                }
                 script src="/static/app.js" defer {}
+                @for src in &ctx.page_scripts {
+                    script src=(src) defer {}
+                }
             }
             body {
                 div class="app-shell" {

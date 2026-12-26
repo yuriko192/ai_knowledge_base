@@ -1,0 +1,9 @@
+@use "../gfm";
+
+.doc-surface {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 28px 34px;
+  box-shadow: var(--shadow-sm);
+}
