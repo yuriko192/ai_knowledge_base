@@ -18,13 +18,15 @@ pub async fn render_document_html(
 
     render_html_with_links(content, |href| {
         let (target, suffix) = resolve_relative_link(doc_rel_path, href)?;
+        let project_id = &project.id;
         if let Some(doc) = documents.iter().find(|doc| doc.rel_path == target) {
-            return Some(format!("/projects/{}/doc/{}{suffix}", project.id, doc.id));
+            let doc_id = &doc.id;
+            return Some(format!("/projects/{project_id}/doc/{doc_id}{suffix}"));
         }
         project
             .subprojects
             .iter()
             .any(|sub| sub.relative_path == target)
-            .then(|| format!("/projects/{}/subprojects/{target}{suffix}", project.id))
+            .then(|| format!("/projects/{project_id}/subprojects/{target}{suffix}"))
     })
 }
