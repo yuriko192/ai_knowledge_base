@@ -14,7 +14,7 @@ Every save parsed and rewrote the whole YAML block (`f23c1ba`), which dropped co
 
 Creating a document wrote the filename into the frontmatter as `title`, so the title no longer followed a rename. Rule: a frontmatter `title` wins (the usual case for Confluence documents); otherwise the filename is used. The app no longer writes a title taken from the filename.
 
-Documents created before this fix still have that `title` line, so they keep their title when renamed until the line is removed.
+Renaming a document in the Web UI now changes the frontmatter `title`, if there is one, together with the filename. This also works for documents created before this fix.
 
 ### 1.3 The frontmatter `id` did not survive a database rebuild (resolved)
 

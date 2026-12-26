@@ -166,7 +166,6 @@ pub fn inline_rename_name_heading(
         form
             class="inline-rename-form"
             data-inline-rename-form
-            data-inline-rename-mode="name"
             data-original-name=(title)
             hx-post=(action_url)
             hx-swap="none"

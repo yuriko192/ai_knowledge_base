@@ -76,6 +76,7 @@ fn project_router() -> Router<AppState> {
                     .put(api::update_document)
                     .delete(api::delete_document),
             )
+            .route("/documents/{id}/rename", post(api::rename_document))
             .route("/documents/{id}/move", post(api::move_document)),
     )
 }

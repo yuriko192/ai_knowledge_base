@@ -127,7 +127,8 @@ All documents are stored as `.md` files using **Confluence-Flavored Markdown**â€
 
 1. **YAML Frontmatter (durable metadata)**:
    - Stores `id`, `title`, `tags`, `created_at`, `updated_at`, and (for Confluence-linked pages) `confluence_url`, `confluence_page_id`, `confluence_profile`, `space_key`.
-   - **Title**: a frontmatter `title` wins, which is the usual case for Confluence documents. Without one, the filename is the title, and it follows a rename. The app never writes a title taken from the filename.
+   - **Title**: a frontmatter `title` wins, which is the usual case for Confluence documents. Without one, the filename is the title. The app never writes a title taken from the filename.
+   - **Rename**: renaming a document in the Web UI changes the frontmatter `title` if there is one, and the filename follows the title. If the filename cannot hold the title exactly (for example, it contains `/`), the frontmatter keeps the exact title.
    - **Minimal edits**: the app changes only the lines it needs. Creating a document adds `id` and `created_at` if missing, and create and update set `updated_at`. All other lines, including comments and formatting, stay unchanged.
    - **Outside edits**: frontmatter changed outside the app is synced to SQLite on startup, on rescan, and when the document is opened (`id` only on startup and rescan). The sync never writes to the file.
 2. **Standard GFM (1:1 lossless mapping)**:

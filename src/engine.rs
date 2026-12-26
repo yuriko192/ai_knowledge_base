@@ -21,7 +21,8 @@ use crate::{
     document::{
         DocumentRecord, DocumentWithContent, DocumentWriteResult, create_document as doc_create,
         delete_document as doc_delete, list_documents as doc_list, move_document as doc_move,
-        read_document as doc_read, resolve_document_row, update_document as doc_update,
+        read_document as doc_read, rename_document as doc_rename, resolve_document_row,
+        update_document as doc_update,
     },
     error::{EngineError, Result},
     ordering::{
@@ -479,6 +480,21 @@ impl KnowledgeEngine {
         let _write_guard = handle.write_lock.lock().await;
         let mut conn = handle.conn.lock().await;
         doc_update(&handle.root_dir, &mut conn, doc_ref, content)
+    }
+
+    pub async fn rename_document(
+        &self,
+        project_slug: &str,
+        doc_ref: &str,
+        new_title: &str,
+    ) -> Result<DocumentRecord> {
+        let handle = self.get_project_handle(project_slug).await?;
+        let _write_guard = handle.write_lock.lock().await;
+        let mut conn = handle.conn.lock().await;
+        let old_rel_path = resolve_document_row(&conn, doc_ref)?.rel_path;
+        let renamed = doc_rename(&handle.root_dir, &mut conn, doc_ref, new_title)?;
+        sync_order_after_move(&handle.root_dir, &old_rel_path, Some(&renamed.rel_path));
+        Ok(renamed)
     }
 
     pub async fn move_document(

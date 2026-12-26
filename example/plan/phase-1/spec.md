@@ -459,15 +459,16 @@ When creating, updating, moving, or reconciling a live `.md` file:
   - Extract `title` if it is a non-empty string.
   - Extract `tags` if present (YAML sequence of strings, trimmed and deduplicated preserving order; ignores non-string entries gracefully without failing document save).
   - **Unknown fields** (such as `confluence_url`, `confluence_page_id`, `confluence_profile`, `space_key`) are preserved verbatim.
-  - **App-written fields**: the app edits single frontmatter lines and leaves all others byte for byte (comments, key order, number formatting). It never writes `title`. If the file has no frontmatter, create and update add a block.
+  - **App-written fields**: the app edits single frontmatter lines and leaves all others byte for byte (comments, key order, number formatting). It writes `title` only when the user renames the document. If the file has no frontmatter, create and update add a block.
     - Create: adds `id` and `created_at` if missing, and sets `updated_at`. An `id` that is a UUID is replaced, because it was copied from another document; any other `id` is the user's own key and is kept.
     - Update: sets only `updated_at`.
-    - Move/rename: sets `updated_at` only if the file already has it. Never changes `title`.
+    - Rename: sets `title` if the file already has one, or if the filename cannot hold the new title exactly. Otherwise only the filename changes. Sets `updated_at` only if the file already has it.
+    - Move: sets `updated_at` only if the file already has it. Never changes `title`.
     - If the YAML is malformed or the line cannot be edited safely, the frontmatter is left unchanged.
   - **Stored fields**: `documents` keeps `id`, `title`, `tags`, `created_at` and `updated_at`. Changes made outside the app are synced from the file on startup and rescan, and when the document is opened (except `id`). Syncing never writes to the file.
   - Malformed YAML frontmatter does **not** block saving a document: fall back gracefully to the filename title and empty tags (`[]`).
 - **Title resolution**:
-  1. Frontmatter `title` (if non-empty). This is the usual case for Confluence documents. Renaming the file does not change it.
+  1. Frontmatter `title` (if non-empty). This is the usual case for Confluence documents. Moving or renaming the file on disk does not change it.
   2. Filename stem (e.g., `billing-service/invoicing.md` -> `"invoicing"`)
 - **No hidden comments in Markdown**: There is no concept of hidden/invisible "code comments" in `.md` files (e.g., HTML `<!-- ... -->` comments). Comment syntax in Markdown body text is treated as ordinary visible document content—never stripped or skipped during scanning or rendering.
 
@@ -480,6 +481,7 @@ Each `ProjectHandle` serializes mutations via a per-project async write mutex pa
 | `read_document(project, doc_ref)` | `doc_ref` by `document_id` or `rel_path` | Reads live `.md` from disk alongside `documents` metadata, returning `{ id, subproject_id, rel_path, title, tags, content, hash (blob_hash), created_at, updated_at }`. |
 | `create_document(project, rel_path, content)` | Valid `RelPath` ending in `.md`; path does not already exist | Auto-creates missing parent subproject dirs (and registers them in `subprojects`), writes `.md` atomically, parses frontmatter, computes `blob_hash = hex(blake3(content))`, inserts `documents` with new UUIDv4, returns `{ id, subproject_id, rel_path, title, tags, hash }`. |
 | `update_document(project, doc_ref, content)` | Document exists | Computes `new_hash = hex(blake3(content))`. If unchanged (`new_hash == current.blob_hash`), returns `{ ..., changed: false }`. Otherwise writes `.md` atomically, updates `documents` (`blob_hash`, `title`, `tags_json`, `created_at`, `updated_at`), returns `{ id, rel_path, title, tags, hash, changed: true }`. |
+| `rename_document(project, doc_ref, new_title)` | Document exists; the new filename is free in the same folder | Sets the title (section 6.1) and renames the file to `<title>.md` in one step, **preserving `documents.id`** and the position in `_index.md`. A trailing `.md` in the input is ignored. In the filename, `/`, `\` and control characters become `-`, leading dots are removed, and long names are cut to 255 bytes. If the filename is taken or the frontmatter `title` cannot be edited safely, it fails and changes nothing. |
 | `move_document(project, doc_ref, new_rel_path)` | Source exists; destination valid `.md` `RelPath` and does not already exist (case-only renames handled via intermediate temp path) | Auto-creates destination subproject dirs (registering in `subprojects`), moves `.md` on disk, re-resolves title (a frontmatter `title` wins; otherwise the new filename stem is used), updates `documents.rel_path`, `subproject_id`, `title`, `updated_at` **preserving `documents.id`**, returns updated metadata. |
 | `move_document_across_projects(src_project, doc_ref, dst_project, new_rel_path)` | Source and destination projects healthy; source exists; destination valid `.md` `RelPath` and does not already exist in destination project (delegates to `move_document` when `src_project == dst_project`) | Acquires both projects' write locks in deterministic slug order, reads source `.md`, creates the copy in destination project (`create_document`, auto-creating target subprojects and assigning a new UUIDv4 `documents.id`), then deletes the original from source project (`delete_document`, rolling back destination on delete failure), returning the new destination metadata. |
 | `delete_document(project, doc_ref)` | Document exists | Removes `.md` file from disk and deletes row from `documents`. |
@@ -558,7 +560,7 @@ pub struct AppState {
    - Form editing `<project>/config.yaml`: project `name`, optional `default_confluence_profile` (selecting from profiles defined in root `config.yaml` or clearing it), and display-name overrides for discovered/configured subprojects.
    - Submits via HTMX (`PUT /api/projects/{project_id}/config`) and writes `<project>/config.yaml` atomically.
 5. **Document Local Live View (`GET /projects/{project_id}/doc/{id}`)**:
-   - Title (with an inline rename pencil trigger that renames the file in the same folder), filename, tag badges, last-updated timestamp. If the frontmatter has a `title`, renaming the file does not change the title shown.
+   - Title (with an inline rename pencil trigger that changes the title and the filename together), filename, tag badges, last-updated timestamp.
    - Action controls: **"Edit"** (links to `/projects/{project_id}/doc/{id}/edit`), **"Move"** (opens a **Move File** modal popup with a Project selector at the top, a navigable file-picker directory list with clickable breadcrumbs and subdirectory drill-down below, a live destination preview, and **Move File** / **Cancel** footer actions supporting both same-project moves preserving `id` and cross-project add-then-delete moves), and **"Delete"** (with confirmation).
    - **Script Warning Banner** (when `RenderedMarkdown.warnings` is non-empty): Prominent warning above the document body alerting the user that the Markdown contains script/unsafe markup (`<script>`, inline event handlers, or `javascript:` links) that has been escaped/neutralized and not executed.
    - Main body: standard GFM rendered HTML with local links rewritten (section 7).
@@ -610,6 +612,7 @@ pub struct AppState {
 | `POST /api/projects/{project_id}/documents` | Create new live `.md` document (`content`, plus `rel_path` or `subproject_id` + `filename`) | `201 Created` JSON or `HX-Redirect: /projects/{project_id}/doc/{id}` |
 | `GET /api/projects/{project_id}/documents/{id}` | Read live `.md` document content & metadata | `200 OK` JSON `{ "id", "subproject_id", "rel_path", "title", "tags", "content", "hash", "created_at", "updated_at" }` |
 | `PUT /api/projects/{project_id}/documents/{id}` | Update live `.md` document directly (`content`) | `200 OK` JSON or `HX-Redirect: /projects/{project_id}/doc/{id}` |
+| `POST /api/projects/{project_id}/documents/{id}/rename` | Change the document title (`name`) and rename the file to match | `200 OK` JSON or `HX-Redirect: /projects/{project_id}/doc/{id}` |
 | `POST /api/projects/{project_id}/documents/{id}/move` | Move/rename live `.md` document (accepts `new_rel_path` or `subproject_id` + `filename`, plus optional `target_project_id` for cross-project add-then-delete moves) | `200 OK` JSON or `HX-Redirect: /projects/{target_project_id}/doc/{id}` (preserves `id` within the same project; assigns a new `id` across projects) |
 | `DELETE /api/projects/{project_id}/documents/{id}` | Delete live `.md` document from disk & DB | `200 OK` JSON or `HX-Redirect: /projects/{project_id}` |
 
@@ -654,7 +657,7 @@ Phase 1 is complete when all criteria below are verified end-to-end:
    - A version 1 database is migrated on open: subprojects get UUIDs, nesting is kept, and documents keep their IDs and subprojects.
 4. **Live Document CRUD & Frontmatter**:
    - Creating, reading, updating, moving/renaming (within a project or across projects), and deleting live `.md` files via both the Web UI and `/api/*` keeps disk and `knowledge.db` strictly consistent.
-   - Frontmatter `title` and `tags` parse correctly with filename stem fallback; an update changes only the `updated_at` line and leaves every other frontmatter line (unknown keys, comments, formatting) unchanged; frontmatter edited outside the app is synced to `documents`; renaming a file changes the title only if the frontmatter has no `title`; moving/renaming within a project preserves `documents.id`, while cross-project moves add the copy in the destination project first (leaving the source untouched on conflict/error) and delete the original.
+   - Frontmatter `title` and `tags` parse correctly with filename stem fallback; an update changes only the `updated_at` line and leaves every other frontmatter line (unknown keys, comments, formatting) unchanged; frontmatter edited outside the app is synced to `documents`; renaming a document changes its title and filename together, keeping the exact title in frontmatter when the filename cannot hold it; moving/renaming within a project preserves `documents.id`, while cross-project moves add the copy in the destination project first (leaving the source untouched on conflict/error) and delete the original.
 5. **IDs, Navigation & Ordering**:
    - Project, subproject, and document URLs use UUIDs. Renaming a project or subproject, including one with a non-ASCII folder name, reloads the same URL with the new name.
    - A recursive document listing returns only documents in the requested subproject and its nested subprojects (`a_b` does not match `a-b`).

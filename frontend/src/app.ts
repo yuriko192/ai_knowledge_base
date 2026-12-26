@@ -556,20 +556,6 @@ function initOrderDragging(): void {
   });
 }
 
-function buildNewRelPath(raw: string, dirPrefix: string): string {
-  let value = raw.trim().replace(/^\/+/, "");
-  if (!value) {
-    return "";
-  }
-  if (!value.toLowerCase().endsWith(".md")) {
-    value = `${value}.md`;
-  }
-  if (!value.includes("/") && dirPrefix) {
-    return `${dirPrefix}${value}`;
-  }
-  return value;
-}
-
 function initInlineRename(root: ParentNode): void {
   root.querySelectorAll<HTMLFormElement>("[data-inline-rename-form]").forEach((form) => {
     const container = form.parentElement;
@@ -583,7 +569,6 @@ function initInlineRename(root: ParentNode): void {
     }
     form.dataset.bound = "true";
 
-    const mode = form.dataset.inlineRenameMode ?? "name";
     const originalInputValue = input.value;
     const errorBox = form.querySelector<HTMLElement>("[data-form-error]");
 
@@ -622,25 +607,6 @@ function initInlineRename(root: ParentNode): void {
 
     form.addEventListener("htmx:configRequest", (event: Event) => {
       const detail = (event as CustomEvent<{ parameters: Record<string, string> }>).detail;
-
-      if (mode === "file") {
-        const relPathInput = form.querySelector<HTMLInputElement>("[data-inline-rename-rel-path]");
-        const dirPrefix = form.dataset.dirPrefix ?? "";
-        const originalRelPath = form.dataset.originalRelPath ?? "";
-        const nextRelPath = buildNewRelPath(input.value, dirPrefix);
-        if (relPathInput) {
-          relPathInput.value = nextRelPath;
-        }
-        if (!nextRelPath || nextRelPath === originalRelPath) {
-          event.preventDefault();
-          closeEditor();
-          return;
-        }
-        if (detail?.parameters) {
-          detail.parameters["new_rel_path"] = nextRelPath;
-        }
-        return;
-      }
 
       const nextName = input.value.trim();
       const originalName = form.dataset.originalName ?? originalInputValue;

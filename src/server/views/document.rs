@@ -5,7 +5,7 @@ use crate::{
     document::DocumentWithContent,
     markdown::RenderedMarkdown,
     server::views::{
-        components::{editor_mode_toolbar, render_preview_fragment},
+        components::{editor_mode_toolbar, inline_rename_name_heading, render_preview_fragment},
         icons,
         layout::{WebpageContext, render_webpage},
     },
@@ -20,21 +20,6 @@ pub fn render_document_view(
     let project_id = &project.id;
     let doc_id = &doc.id;
     let rel_path = &doc.rel_path;
-    let (dir_prefix, file_stem) = match doc.rel_path.rsplit_once('/') {
-        Some((dir, file)) => (
-            format!("{dir}/"),
-            file.strip_suffix(".md")
-                .or_else(|| file.strip_suffix(".MD"))
-                .unwrap_or(file),
-        ),
-        None => (
-            String::new(),
-            doc.rel_path
-                .strip_suffix(".md")
-                .or_else(|| doc.rel_path.strip_suffix(".MD"))
-                .unwrap_or(&doc.rel_path),
-        ),
-    };
     let current_filename = doc.rel_path.rsplit('/').next().unwrap_or(&doc.rel_path);
     let current_subproject = doc.subproject_id.as_deref().unwrap_or("");
     let target_projects: Vec<&DiscoveredProjectSummary> = webpage
@@ -46,46 +31,13 @@ pub fn render_document_view(
     let content = html! {
         div class="page-header" {
             div {
-                div class="inline-title-row" data-inline-rename-display {
-                    h1 { (doc.title) }
-                    button
-                        type="button"
-                        class="inline-rename-btn"
-                        data-inline-rename-start
-                        aria-label="Rename document"
-                        title="Rename"
-                    {
-                        (icons::rename_pencil())
-                    }
-                }
-                form
-                    class="inline-rename-form"
-                    data-inline-rename-form
-                    data-inline-rename-mode="file"
-                    data-dir-prefix=(dir_prefix)
-                    data-original-rel-path=(doc.rel_path)
-                    hx-post=(format!("/api/projects/{project_id}/documents/{doc_id}/move"))
-                    hx-swap="none"
-                    hidden
-                {
-                    input type="hidden" name="new_rel_path" data-inline-rename-rel-path value=(doc.rel_path);
-                    div class="inline-rename-hint" {
-                        "changing title from "
-                        strong { (doc.title) }
-                    }
-                    div class="inline-rename-controls" {
-                        input
-                            type="text"
-                            class="inline-rename-input"
-                            data-inline-rename-input
-                            value=(file_stem)
-                            aria-label="New document name"
-                            required;
-                        button type="submit" class="btn btn-primary btn-sm" { "Save" }
-                        button type="button" class="btn btn-sm" data-inline-rename-cancel { "Cancel" }
-                    }
-                    div class="form-error" data-form-error hidden {}
-                }
+                (inline_rename_name_heading(
+                    &doc.title,
+                    "changing title and filename from",
+                    "Rename document",
+                    &format!("/api/projects/{project_id}/documents/{doc_id}/rename"),
+                    None,
+                ))
                 p class="page-subtitle" {
                     code class="mono" { (current_filename) }
                 }

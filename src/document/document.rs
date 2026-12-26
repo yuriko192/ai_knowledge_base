@@ -455,6 +455,52 @@ pub fn update_document(
     })
 }
 
+/// Turns a title into a filename stem. The result differs from the title if the title holds
+/// characters a filename cannot have, or is too long.
+fn file_stem_from_title(title: &str) -> Result<String> {
+    // Most filesystems allow 255 bytes per name, including the `.md` suffix.
+    const MAX_STEM_BYTES: usize = 252;
+    let replaced: String = title
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\') || c.is_control() {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let mut stem = replaced.trim_start_matches('.').trim();
+    if stem.len() > MAX_STEM_BYTES {
+        stem = stem[..stem.floor_char_boundary(MAX_STEM_BYTES)].trim_end();
+    }
+    if stem.is_empty() {
+        return Err(EngineError::InvalidPath(format!(
+            "title '{title}' cannot be used as a filename"
+        )));
+    }
+    Ok(stem.to_string())
+}
+
+/// Sets the document title and renames the file to match, within the same folder.
+/// The title goes to the frontmatter if it already has one or the filename cannot hold it exactly.
+pub fn rename_document(
+    project_root: &Path,
+    conn: &mut Connection,
+    doc_ref: &str,
+    new_title: &str,
+) -> Result<DocumentRecord> {
+    let title = new_title.trim();
+    let title = title.strip_suffix(".md").unwrap_or(title).trim_end();
+    let stem = file_stem_from_title(title)?;
+    let record = resolve_document_row(conn, doc_ref)?;
+    let new_rel_path = match record.rel_path.rsplit_once('/') {
+        Some((dir, _)) => format!("{dir}/{stem}.md"),
+        None => format!("{stem}.md"),
+    };
+    relocate_document(project_root, conn, record, &new_rel_path, Some(title))
+}
+
 pub fn move_document(
     project_root: &Path,
     conn: &mut Connection,
@@ -462,10 +508,21 @@ pub fn move_document(
     new_raw_rel_path: &str,
 ) -> Result<DocumentRecord> {
     let record = resolve_document_row(conn, doc_ref)?;
+    relocate_document(project_root, conn, record, new_raw_rel_path, None)
+}
+
+fn relocate_document(
+    project_root: &Path,
+    conn: &mut Connection,
+    record: DocumentRecord,
+    new_raw_rel_path: &str,
+    new_title: Option<&str>,
+) -> Result<DocumentRecord> {
     let old_rel = RelPath::parse(&record.rel_path)?;
     let new_rel = RelPath::parse_doc(new_raw_rel_path)?;
+    let same_path = old_rel == new_rel;
 
-    if old_rel == new_rel {
+    if same_path && new_title.is_none() {
         return Ok(record);
     }
 
@@ -476,8 +533,8 @@ pub fn move_document(
 
     validate_move_source(&old_path, &old_rel)?;
 
-    let case_only = old_rel.as_str().eq_ignore_ascii_case(new_rel.as_str());
-    if !case_only {
+    let case_only = !same_path && old_rel.as_str().eq_ignore_ascii_case(new_rel.as_str());
+    if !case_only && !same_path {
         validate_free_on_disk("destination", &new_path, &new_rel)?;
     }
 
@@ -485,6 +542,19 @@ pub fn move_document(
         .map_err(|e| EngineError::io_path(old_path.display().to_string(), e))?;
     let now = utc_now_rfc3339();
     let mut content = original.clone();
+    if let Some(title) = new_title
+        && (has_frontmatter_field(&original, "title") || new_rel.file_stem() != title)
+    {
+        content = set_frontmatter_field(&content, "title", title);
+        if parse_frontmatter(&content, &new_rel).title.as_deref() != Some(title) {
+            return Err(EngineError::InvalidConfig(format!(
+                "cannot change the title in the frontmatter of '{old_rel}'; edit the document instead"
+            )));
+        }
+    }
+    if same_path && content == original {
+        return Ok(record);
+    }
     if has_frontmatter_field(&original, "updated_at") {
         content = set_frontmatter_field(&content, "updated_at", &now);
     }
@@ -537,7 +607,7 @@ pub fn move_document(
             let _ = std::fs::rename(&temp_path, &old_path);
             return Err(EngineError::io_path(new_path.display().to_string(), e));
         }
-    } else {
+    } else if !same_path {
         std::fs::rename(&old_path, &new_path)
             .map_err(|e| EngineError::io_path(new_path.display().to_string(), e))?;
     }

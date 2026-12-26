@@ -522,6 +522,28 @@ pub async fn update_document(
 }
 
 #[derive(Deserialize)]
+struct RenameDocumentRequest {
+    name: String,
+}
+
+pub async fn rename_document(
+    State(state): State<AppState>,
+    Path((project_id, id)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response> {
+    let slug = state.engine.resolve_project_slug(&project_id).await?;
+    let req: RenameDocumentRequest = parse_payload(&headers, &body)?;
+    let renamed = state.engine.rename_document(&slug, &id, &req.name).await?;
+
+    if is_htmx(&headers) {
+        let doc_id = &renamed.id;
+        return Ok(hx_redirect(&format!("/projects/{project_id}/doc/{doc_id}")));
+    }
+    Ok(Json(renamed).into_response())
+}
+
+#[derive(Deserialize)]
 struct MoveDocumentRequest {
     #[serde(default)]
     new_rel_path: String,
