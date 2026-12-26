@@ -62,9 +62,9 @@ impl EngineError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::InvalidPath(_) | Self::InvalidConfig(_) => "INVALID_INPUT",
-            Self::ProjectNotFound(_)
-            | Self::SubprojectNotFound(_)
-            | Self::DocumentNotFound(_) => "NOT_FOUND",
+            Self::ProjectNotFound(_) | Self::SubprojectNotFound(_) | Self::DocumentNotFound(_) => {
+                "NOT_FOUND"
+            }
             Self::ProjectUnhealthy { .. } => "PROJECT_UNHEALTHY",
             Self::AlreadyExists(_) => "ALREADY_EXISTS",
             Self::UnsupportedSchemaVersion { .. } | Self::DatabaseCorruption(_) => {
@@ -77,9 +77,9 @@ impl EngineError {
     pub fn status_code(&self) -> StatusCode {
         match self {
             Self::InvalidPath(_) | Self::InvalidConfig(_) => StatusCode::BAD_REQUEST,
-            Self::ProjectNotFound(_)
-            | Self::SubprojectNotFound(_)
-            | Self::DocumentNotFound(_) => StatusCode::NOT_FOUND,
+            Self::ProjectNotFound(_) | Self::SubprojectNotFound(_) | Self::DocumentNotFound(_) => {
+                StatusCode::NOT_FOUND
+            }
             Self::ProjectUnhealthy { .. } => StatusCode::SERVICE_UNAVAILABLE,
             Self::AlreadyExists(_) => StatusCode::CONFLICT,
             Self::UnsupportedSchemaVersion { .. }
@@ -93,9 +93,7 @@ impl EngineError {
     pub fn exit_code(&self) -> i32 {
         match self {
             Self::InvalidPath(_) | Self::InvalidConfig(_) => 2,
-            Self::ProjectNotFound(_)
-            | Self::SubprojectNotFound(_)
-            | Self::DocumentNotFound(_) => 3,
+            Self::ProjectNotFound(_) | Self::SubprojectNotFound(_) | Self::DocumentNotFound(_) => 3,
             Self::AlreadyExists(_) => 4,
             Self::ProjectUnhealthy { .. } => 5,
             Self::UnsupportedSchemaVersion { .. } | Self::DatabaseCorruption(_) => 6,

@@ -100,11 +100,7 @@ pub fn parse_order(text: &str) -> Vec<String> {
 
 /// Replaces only the items directly inside `parent`, so other folders and any notes the user
 /// wrote in the file survive.
-pub fn with_folder_order(
-    text: &str,
-    parent: Option<&str>,
-    entries: &[ProjectEntry<'_>],
-) -> String {
+pub fn with_folder_order(text: &str, parent: Option<&str>, entries: &[ProjectEntry<'_>]) -> String {
     let source = if text.trim().is_empty() {
         format!("{NEW_FILE_HEADER}\n")
     } else {
@@ -232,7 +228,10 @@ mod tests {
         let updated = with_folder_order(
             text,
             None,
-            &[ProjectEntry::Subproject(&billing), ProjectEntry::Document(&a)],
+            &[
+                ProjectEntry::Subproject(&billing),
+                ProjectEntry::Document(&a),
+            ],
         );
         assert_eq!(
             updated,
