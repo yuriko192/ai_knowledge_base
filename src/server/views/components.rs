@@ -3,7 +3,7 @@ use maud::{Markup, PreEscaped, html};
 use crate::{
     discovery::{DiscoveredProjectSummary, HealthIssue, IssueSeverity},
     document::DocumentRecord,
-    markdown::RenderedMarkdown,
+    markdown::{RenderWarning, RenderedMarkdown},
     ordering::{ProjectEntry, ordered_children},
 };
 
@@ -48,12 +48,12 @@ pub fn health_banner(issues: &[(&str, &HealthIssue)], has_errors: bool) -> Marku
     }
 }
 
-pub fn render_script_warnings(rendered: &RenderedMarkdown) -> Markup {
+pub fn render_script_warnings(warnings: &[RenderWarning]) -> Markup {
     html! {
-        @if !rendered.warnings.is_empty() {
+        @if !warnings.is_empty() {
             div class="script-warning-banner" role="alert" {
                 strong { "Script / Unsafe Markup Detected" }
-                @for warning in &rendered.warnings {
+                @for warning in warnings {
                     span { (warning.message) }
                 }
             }
@@ -63,7 +63,7 @@ pub fn render_script_warnings(rendered: &RenderedMarkdown) -> Markup {
 
 pub fn render_preview_fragment(rendered: &RenderedMarkdown) -> Markup {
     html! {
-        (render_script_warnings(rendered))
+        (render_script_warnings(&rendered.warnings))
         div class="gfm-body" {
             (PreEscaped(&rendered.html))
         }
