@@ -1,6 +1,6 @@
 # Phase 1 Gaps
 
-The code was compared with the [Phase 1 spec](spec.md) and the [Phase 2 spec](../phase-2/spec.md) at `a3589e9c` on 2026-12-26. All 15 gaps found then were resolved on 2026-12-27. Each has a test, and `cargo test` must pass without failures. One related gap, found later, is open (section 4).
+The code was compared with the [Phase 1 spec](spec.md) and the [Phase 2 spec](../phase-2/spec.md) at `a3589e9c` on 2026-12-26. All 15 gaps found then were resolved on 2026-12-27. Each has a test, and `cargo test` must pass without failures. Two related gaps were found later: section 4 is resolved, and section 5 is open.
 
 ## 1. Code did not match the Phase 1 spec
 
@@ -41,10 +41,15 @@ A project with a read-only database (2.5 and 2.6) is locked until the permission
 
 The Phase 1 spec counted a missing permission (2.3) and a newer `schema_version` (2.4) as corruption, and the Phase 2 spec did not. The Phase 1 spec, sections 4.1, 4.2, 5.2 and 9, now follows the Phase 2 spec.
 
-## 4. A healthy `global.db` is reported as corrupted
+## 4. A healthy `global.db` was reported as corrupted
 
-**Status**: open, needs a decision from the user. Found on 2026-12-27 by reading the code. No test covers it.
+**Status**: resolved on 2026-12-27. Checked with the `status` command; there is no automated test for it.
 
-`open_global_db` in `src/db/global.rs` reports every failure to open the file as `Database corruption detected`, including a lock or a missing permission. Stopping the application is correct (section 4.1 of the spec), but the message is wrong for a healthy file.
+- **Problem**: `open_global_db` reported every failure to open the file as `Database corruption detected`, including a missing permission or an exclusive lock. A user who then deleted the healthy file would get new project IDs, so old URLs would return `404`.
+- **Fix**: it uses `classify_db_error`, as `open_project_db` does. These cases now report `Database unavailable`. The application still stops with exit code 6. An ordinary write lock does not stop it.
 
-**Proposed fix**: use `classify_db_error`, as `open_project_db` does. The exit code stays 6.
+## 5. A read-only `global.db` gives an unclear error
+
+**Status**: open, needs a decision from the user. Found on 2026-12-27 with the `status` command.
+
+If `global.db` is read-only and there is a new project folder to register, the application stops with exit code 1 and `Database error: attempt to write a readonly database`. The message does not name the file, although section 4.1 of the spec asks for that and for exit code 6. If nothing has to be written, the application starts.

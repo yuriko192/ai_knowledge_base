@@ -310,7 +310,7 @@ pub struct HealthIssue {
 
 > **Per-project failure isolation**: A database error (`CorruptedDatabase`, `DatabaseUnavailable`) or fatal config error (`MissingProjectConfig`, `InvalidProjectConfig`) **only locks that individual project from being loaded** (`ProjectHealth::Error` -> `503 PROJECT_UNHEALTHY` on project-scoped API routes and a diagnostic view on `GET /projects/{project_id}`). It MUST NEVER abort server startup, halt discovery, or affect any other project in `<data_dir>`.
 >
-> **Global database failure**: `<data_dir>/global.db` maps project slugs to the UUIDs used in URLs, so it is shared by all projects. If it is corrupt or unreadable, the application MUST NOT start: it stops with an error that names the file (exit code 6). Only failures in a project's own `knowledge.db` are isolated to that project.
+> **Global database failure**: `<data_dir>/global.db` maps project slugs to the UUIDs used in URLs, so it is shared by all projects. If it is corrupt or unreadable, the application MUST NOT start: it stops with an error that names the file (exit code 6). The error separates a corrupted file from an unavailable one, with the same rules as for `knowledge.db` (section 4.2). Only failures in a project's own `knowledge.db` are isolated to that project.
 >
 > **Manual resolution only in Phase 1**: Phase 1 does **not** expose automated one-click recovery buttons (`init_project_config`, `rebuild_project_db`, or missing-subproject reconcile actions). Instead, every broken state reports the exact `target_path` and `message` in the Web UI Project Health banner and `ai_knowledge status`, and the user clicks **Rescan** after fixing the file/folder/DB manually on disk. Automated one-click recovery is added in **Phase 2**.
 
@@ -634,7 +634,7 @@ pub struct AppState {
 | `ProjectUnhealthy` | `PROJECT_UNHEALTHY` | `503` | Operation attempted on a project in `Error` health state |
 | `AlreadyExists` | `ALREADY_EXISTS` | `409` | Creating a project, subproject, or document at an existing path |
 | `UnsupportedSchemaVersion` / `DatabaseCorruption` | `STORAGE_CORRUPTION` | `500` | Corrupted `knowledge.db` or unsupported DB schema version |
-| `DatabaseUnavailable` | `STORAGE_UNAVAILABLE` | `503` | `knowledge.db` is locked, read-only, or cannot be opened (CLI exit code 6) |
+| `DatabaseUnavailable` | `STORAGE_UNAVAILABLE` | `503` | `knowledge.db` or `global.db` is locked or cannot be opened, or `knowledge.db` is read-only (CLI exit code 6) |
 | `Io` / `Database` | `INTERNAL_ERROR` | `500` | Unexpected filesystem or SQLite failure |
 
 *(Phase 4 adds `CommitNotFound`, `StaleVersion`, `WriteInProgress`, and `BlobIntegrityError` when introducing the Merkle DAG and two-layer concurrency control.)*
