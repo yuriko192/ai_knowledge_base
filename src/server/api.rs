@@ -105,8 +105,8 @@ fn parse_form_pairs(body: &Bytes) -> Result<Vec<(String, String)>> {
         .filter(|pair| !pair.is_empty())
         .map(|pair| {
             let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-            percent_decode_plus(k)
-                .zip(percent_decode_plus(v))
+            parse_form_element(k)
+                .zip(parse_form_element(v))
                 .ok_or_else(|| {
                     EngineError::InvalidConfig(format!("invalid form encoding in field '{k}'"))
                 })
@@ -114,7 +114,7 @@ fn parse_form_pairs(body: &Bytes) -> Result<Vec<(String, String)>> {
         .collect()
 }
 
-fn percent_decode_plus(input: &str) -> Option<String> {
+fn parse_form_element(input: &str) -> Option<String> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
