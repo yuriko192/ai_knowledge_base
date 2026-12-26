@@ -489,6 +489,72 @@ impl KnowledgeEngine {
         doc_move(&handle.root_dir, &mut conn, doc_ref, new_rel_path)
     }
 
+    pub async fn move_document_across_projects(
+        &self,
+        source_project_slug: &str,
+        doc_ref: &str,
+        target_project_slug: &str,
+        new_rel_path: &str,
+    ) -> Result<DocumentRecord> {
+        if source_project_slug == target_project_slug {
+            return self
+                .move_document(source_project_slug, doc_ref, new_rel_path)
+                .await;
+        }
+
+        let src_handle = self.get_project_handle(source_project_slug).await?;
+        let dst_handle = self.get_project_handle(target_project_slug).await?;
+
+        let (_lock_first, _lock_second) = if source_project_slug < target_project_slug {
+            (
+                src_handle.write_lock.lock().await,
+                dst_handle.write_lock.lock().await,
+            )
+        } else {
+            (
+                dst_handle.write_lock.lock().await,
+                src_handle.write_lock.lock().await,
+            )
+        };
+
+        let source_doc = {
+            let src_conn = src_handle.conn.lock().await;
+            doc_read(&src_handle.root_dir, &src_conn, doc_ref)?
+        };
+
+        let created = {
+            let mut dst_conn = dst_handle.conn.lock().await;
+            doc_create(
+                &dst_handle.root_dir,
+                &mut dst_conn,
+                new_rel_path,
+                &source_doc.content,
+            )?
+        };
+
+        let delete_result = {
+            let mut src_conn = src_handle.conn.lock().await;
+            doc_delete(&src_handle.root_dir, &mut src_conn, &source_doc.id)
+        };
+
+        if let Err(err) = delete_result {
+            let mut dst_conn = dst_handle.conn.lock().await;
+            let _ = doc_delete(&dst_handle.root_dir, &mut dst_conn, &created.id);
+            return Err(err);
+        }
+
+        Ok(DocumentRecord {
+            id: created.id,
+            subproject_id: created.subproject_id,
+            rel_path: created.rel_path,
+            title: created.title,
+            tags: created.tags,
+            hash: created.hash,
+            created_at: created.created_at,
+            updated_at: created.updated_at,
+        })
+    }
+
     pub async fn delete_document(
         &self,
         project_slug: &str,

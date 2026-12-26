@@ -297,6 +297,35 @@ struct CreateDocumentRequest {
     content: String,
 }
 
+fn build_doc_rel_path(
+    rel_path: &str,
+    subproject_id: Option<&str>,
+    filename: Option<&str>,
+) -> String {
+    let trimmed = rel_path.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_string();
+    }
+    let mut fname = filename
+        .unwrap_or_default()
+        .trim()
+        .trim_start_matches('/')
+        .to_string();
+    if !fname.is_empty() && !fname.to_ascii_lowercase().ends_with(".md") {
+        fname.push_str(".md");
+    }
+    let sp = subproject_id
+        .unwrap_or_default()
+        .trim()
+        .trim_matches('/')
+        .to_string();
+    if !sp.is_empty() && !fname.is_empty() {
+        format!("{sp}/{fname}")
+    } else {
+        fname
+    }
+}
+
 pub async fn create_document(
     State(state): State<AppState>,
     Path(project_id): Path<String>,
@@ -305,30 +334,11 @@ pub async fn create_document(
 ) -> Result<Response> {
     let (resolved_id, slug) = state.engine.resolve_project_ref(&project_id).await?;
     let req: CreateDocumentRequest = parse_payload(&headers, &body)?;
-    let rel_path = if !req.rel_path.trim().is_empty() {
-        req.rel_path.trim().to_string()
-    } else {
-        let mut fname = req
-            .filename
-            .unwrap_or_default()
-            .trim()
-            .trim_start_matches('/')
-            .to_string();
-        if !fname.is_empty() && !fname.to_ascii_lowercase().ends_with(".md") {
-            fname.push_str(".md");
-        }
-        let sp = req
-            .subproject_id
-            .unwrap_or_default()
-            .trim()
-            .trim_matches('/')
-            .to_string();
-        if !sp.is_empty() && !fname.is_empty() {
-            format!("{sp}/{fname}")
-        } else {
-            fname
-        }
-    };
+    let rel_path = build_doc_rel_path(
+        &req.rel_path,
+        req.subproject_id.as_deref(),
+        req.filename.as_deref(),
+    );
 
     let created = state
         .engine
@@ -377,7 +387,14 @@ pub async fn update_document(
 
 #[derive(Deserialize)]
 struct MoveDocumentRequest {
+    #[serde(default)]
     new_rel_path: String,
+    #[serde(default)]
+    target_project_id: Option<String>,
+    #[serde(default)]
+    subproject_id: Option<String>,
+    #[serde(default)]
+    filename: Option<String>,
 }
 
 pub async fn move_document(
@@ -388,13 +405,36 @@ pub async fn move_document(
 ) -> Result<Response> {
     let (resolved_id, slug) = state.engine.resolve_project_ref(&project_id).await?;
     let req: MoveDocumentRequest = parse_payload(&headers, &body)?;
-    let moved = state
-        .engine
-        .move_document(&slug, &id, req.new_rel_path.trim())
-        .await?;
+    let new_rel_path = build_doc_rel_path(
+        &req.new_rel_path,
+        req.subproject_id.as_deref(),
+        req.filename.as_deref(),
+    );
+
+    let target_ref = req
+        .target_project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let (target_resolved_id, target_slug) = match target_ref {
+        Some(t) => state.engine.resolve_project_ref(t).await?,
+        None => (resolved_id.clone(), slug.clone()),
+    };
+
+    let moved = if target_slug == slug {
+        state.engine.move_document(&slug, &id, &new_rel_path).await?
+    } else {
+        state
+            .engine
+            .move_document_across_projects(&slug, &id, &target_slug, &new_rel_path)
+            .await?
+    };
 
     if is_htmx(&headers) {
-        return Ok(hx_redirect(&format!("/projects/{resolved_id}/doc/{}", moved.id)));
+        return Ok(hx_redirect(&format!(
+            "/projects/{target_resolved_id}/doc/{}",
+            moved.id
+        )));
     }
     Ok(Json(moved).into_response())
 }

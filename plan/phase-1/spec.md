@@ -17,12 +17,12 @@ Shipping the base Web UI in Phase 1 establishes the visual shell used to review 
 - **Project & subproject discovery + manual-recovery diagnostics**: Scanning `<data_dir>/`, recursively syncing all non-hidden, non-`_assets/` subdirectories into `subprojects`, and detecting broken states (missing/invalid `config.yaml`, unknown Confluence profile ref, missing configured subproject folder, corrupted `knowledge.db`) with exact **affected file/directory paths** and **error messages** so the user can fix them manually on disk (plus a manual rescan trigger).
 - **Per-project SQLite (`<project>/knowledge.db`)**: WAL-mode connection setup and an incremental versioned migration runner creating **Phase 1 tables only** (`schema_version = 1`: `project_parameters`, `subprojects`, `documents`).
 - **Startup & rescan disk reconciliation**: Aligning `subprojects` and `documents` in `knowledge.db` with `.md` files on disk (including rename detection by matching BLAKE3 `blob_hash` to preserve `documents.id`).
-- **Live `.md` document CRUD & frontmatter**: Creating, reading, updating, moving/renaming (preserving `documents.id`), and deleting live `.md` files on disk; parsing YAML frontmatter (`title`, `tags`, preserving unknown keys verbatim) with filename title fallback and no hidden comments.
+- **Live `.md` document CRUD & frontmatter**: Creating, reading, updating, moving/renaming within a project (preserving `documents.id`), moving documents across projects (via add-then-delete), and deleting live `.md` files on disk; parsing YAML frontmatter (`title`, `tags`, preserving unknown keys verbatim) with filename title fallback and no hidden comments.
 - **Standard GFM renderer (`pulldown-cmark`)**: Shared Rust Markdown-to-HTML renderer supporting standard GitHub Flavored Markdown with **all comment syntax HTML-escaped and rendered visibly** (no hidden comments) and XSS-safe link/HTML handling.
 - **Foundational Web UI (Maud + HTMX + TS/SCSS)**: Single Axum HTTP server rendering compile-time type-checked HTML in Rust via `maud` (`axum` feature) alongside `esbuild` + `sass`-compiled frontend bundles (`pnpm` toolchain, embedded into the Rust binary via `rust-embed` for zero runtime Node/CDN dependencies):
   - Project & nested subproject tree sidebar, plus UI-driven project/subproject creation and `<project>/config.yaml` editing.
   - **Project Health & Error Banner** displaying affected file/folder paths, exact validation/DB errors, manual fix hints, and a **Rescan** button.
-  - **Local Live View** (standard GFM rendered HTML, breadcrumbs, metadata/tags, move/rename, delete).
+  - **Local Live View** (standard GFM rendered HTML, breadcrumbs, metadata/tags, inline title rename, **Move** popup with project selector and navigable directory list for same-project and cross-project moves, delete).
   - **Basic Direct Live Markdown Editor** with 3 switchable view modes (**Code Only**, **Side by Side**, **Preview**) powered by server-rendered HTMX live preview (`POST /api/preview`), saving directly to the live `.md` file on disk.
 - **CLI bootstrap**: Subcommands `serve` (default), `init`, and `status`.
 
@@ -421,6 +421,7 @@ Each `ProjectHandle` serializes mutations via a per-project async write mutex pa
 | `create_document(project, rel_path, content)` | Valid `RelPath` ending in `.md`; path does not already exist | Auto-creates missing parent subproject dirs (and registers them in `subprojects`), writes `.md` atomically, parses frontmatter, computes `blob_hash = hex(blake3(content))`, inserts `documents` with new UUIDv4, returns `{ id, subproject_id, rel_path, title, tags, hash }`. |
 | `update_document(project, doc_ref, content)` | Document exists | Computes `new_hash = hex(blake3(content))`. If unchanged (`new_hash == current.blob_hash`), returns `{ ..., changed: false }`. Otherwise writes `.md` atomically, updates `documents` (`blob_hash`, `title`, `tags_json`, `updated_at`), returns `{ id, rel_path, title, tags, hash, changed: true }`. |
 | `move_document(project, doc_ref, new_rel_path)` | Source exists; destination valid `.md` `RelPath` and does not already exist (case-only renames handled via intermediate temp path) | Auto-creates destination subproject dirs (registering in `subprojects`), moves `.md` on disk, re-resolves title (in case title came from filename stem), updates `documents.rel_path`, `subproject_id`, `title`, `updated_at` **preserving `documents.id`**, returns updated metadata. |
+| `move_document_across_projects(src_project, doc_ref, dst_project, new_rel_path)` | Source and destination projects healthy; source exists; destination valid `.md` `RelPath` and does not already exist in destination project (delegates to `move_document` when `src_project == dst_project`) | Acquires both projects' write locks in deterministic slug order, reads source `.md`, creates the copy in destination project (`create_document`, auto-creating target subprojects and assigning a new UUIDv4 `documents.id`), then deletes the original from source project (`delete_document`, rolling back destination on delete failure), returning the new destination metadata. |
 | `delete_document(project, doc_ref)` | Document exists | Removes `.md` file from disk and deletes row from `documents`. |
 
 ### 6.3 Disk + SQLite Write Ordering
@@ -492,8 +493,8 @@ pub struct AppState {
    - Form editing `<project>/config.yaml`: project `name`, optional `default_confluence_profile` (selecting from profiles defined in root `config.yaml` or clearing it), and display-name overrides for discovered/configured subprojects.
    - Submits via HTMX (`PUT /api/projects/{slug}/config`) and writes `<project>/config.yaml` atomically.
 5. **Document Local Live View (`GET /projects/{slug}/doc/{id}`)**:
-   - Breadcrumb (`Project / Subproject / ... / file.md`), title, tag badges, relative path, last-updated timestamp.
-   - Action controls: **"Edit"** (links to `/projects/{slug}/doc/{id}/edit`), **"Move / Rename"** inline form/modal (destination path input), and **"Delete"** (with confirmation).
+   - Breadcrumb (`Project / Subproject / ... / file.md`), title (with an inline rename pencil trigger for same-folder renaming), tag badges, relative path, last-updated timestamp.
+   - Action controls: **"Edit"** (links to `/projects/{slug}/doc/{id}/edit`), **"Move"** (opens a **Move File** modal popup with a Project selector at the top, a navigable file-picker directory list with clickable breadcrumbs and subdirectory drill-down below, a live destination preview, and **Move File** / **Cancel** footer actions supporting both same-project moves preserving `id` and cross-project add-then-delete moves), and **"Delete"** (with confirmation).
    - **Script Warning Banner** (when `RenderedMarkdown.warnings` is non-empty): Prominent warning above the document body alerting the user that the Markdown contains script/unsafe markup (`<script>`, inline event handlers, or `javascript:` links) that has been escaped/neutralized and not executed.
    - Main body: standard GFM rendered HTML (`markdown::render_html`).
 6. **Basic Direct Live Markdown Editor (`GET /projects/{slug}/doc/{id}/edit`)**:
@@ -540,7 +541,7 @@ pub struct AppState {
 | `POST /api/projects/{slug}/documents` | Create new live `.md` document (`rel_path`, `content`) | `201 Created` JSON or `HX-Redirect: /projects/{slug}/doc/{id}` |
 | `GET /api/projects/{slug}/documents/{id}` | Read live `.md` document content & metadata | `200 OK` JSON `{ "id", "subproject_id", "rel_path", "title", "tags", "content", "hash", "created_at", "updated_at" }` |
 | `PUT /api/projects/{slug}/documents/{id}` | Update live `.md` document directly (`content`) | `200 OK` JSON or `HX-Redirect: /projects/{slug}/doc/{id}` |
-| `POST /api/projects/{slug}/documents/{id}/move` | Move/rename live `.md` document (`new_rel_path`), preserving `id` | `200 OK` JSON or `HX-Redirect: /projects/{slug}/doc/{id}` |
+| `POST /api/projects/{slug}/documents/{id}/move` | Move/rename live `.md` document (accepts `new_rel_path` or `subproject_id` + `filename`, plus optional `target_project_id` for cross-project add-then-delete moves) | `200 OK` JSON or `HX-Redirect: /projects/{target_project}/doc/{id}` (preserves `id` within the same project; assigns a new `id` across projects) |
 | `DELETE /api/projects/{slug}/documents/{id}` | Delete live `.md` document from disk & DB | `200 OK` JSON or `HX-Redirect: /projects/{slug}` |
 
 ---
@@ -579,8 +580,8 @@ Phase 1 is complete when all criteria below are verified end-to-end:
    - `<project>/knowledge.db` opens in WAL mode with `schema_version = 1` containing only `project_parameters`, `subprojects`, and `documents`.
    - Offline `.md` additions, edits, deletions, and content-identical renames on disk are reconciled into `documents` on startup and manual rescan, preserving `documents.id` across renames.
 4. **Live Document CRUD & Frontmatter**:
-   - Creating, reading, updating, moving/renaming, and deleting live `.md` files via both the Web UI and `/api/*` keeps disk and `knowledge.db` strictly consistent.
-   - Frontmatter `title` and `tags` parse correctly with filename stem fallback; unknown frontmatter keys (e.g., `confluence_*`) are preserved verbatim; moving/renaming preserves `documents.id`.
+   - Creating, reading, updating, moving/renaming (within a project or across projects), and deleting live `.md` files via both the Web UI and `/api/*` keeps disk and `knowledge.db` strictly consistent.
+   - Frontmatter `title` and `tags` parse correctly with filename stem fallback; unknown frontmatter keys (e.g., `confluence_*`) are preserved verbatim; moving/renaming within a project preserves `documents.id`, while cross-project moves add the copy in the destination project first (leaving the source untouched on conflict/error) and delete the original.
 5. **Foundational Web UI, TS/SCSS Build & Standard GFM Rendering**:
    - Running `pnpm typecheck` and `pnpm build` in `frontend/` cleanly produces minified `static/dist/app.js` (bundling `htmx.org` v2 + TS via `esbuild`) and `static/dist/app.css` (compiled from SCSS via Dart `sass` CLI), and `pnpm dev` watches and rebuilds incrementally.
    - Opening `http://<host>:<port>/` in a browser renders the Maud + HTMX Web UI with embedded `/static/app.js` and `/static/app.css`, zero runtime Node dependency, and zero external CDN requests.

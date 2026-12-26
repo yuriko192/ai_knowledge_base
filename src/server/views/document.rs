@@ -1,7 +1,7 @@
 use maud::{Markup, html};
 
 use crate::{
-    discovery::DiscoveredProjectSummary,
+    discovery::{DiscoveredProjectSummary, ProjectHealth},
     document::DocumentWithContent,
     markdown::RenderedMarkdown,
     server::views::{
@@ -31,6 +31,13 @@ pub fn render_document_view(
                 .unwrap_or(&doc.rel_path),
         ),
     };
+    let current_filename = doc.rel_path.rsplit('/').next().unwrap_or(&doc.rel_path);
+    let current_subproject = doc.subproject_id.as_deref().unwrap_or("");
+    let target_projects: Vec<&DiscoveredProjectSummary> = shell
+        .projects
+        .iter()
+        .filter(|p| p.health != ProjectHealth::Error)
+        .collect();
 
     let content = html! {
         div class="page-header" {
@@ -103,6 +110,15 @@ pub fn render_document_view(
                     a href=(format!("/projects/{}/doc/{}/edit", project.id, doc.id)) class="btn btn-primary" { "Edit" }
                     button
                         type="button"
+                        class="btn"
+                        data-open-move-modal
+                        aria-haspopup="dialog"
+                        aria-controls="move-doc-modal"
+                    {
+                        "Move"
+                    }
+                    button
+                        type="button"
                         class="btn btn-danger"
                         hx-delete=(format!("/api/projects/{}/documents/{}", project.id, doc.id))
                         hx-confirm=(format!("Delete '{}' from disk and index?", doc.rel_path))
@@ -119,6 +135,118 @@ pub fn render_document_view(
                         title=(doc.updated_at)
                     {
                         (doc.updated_at)
+                    }
+                }
+            }
+        }
+
+        div
+            id="move-doc-modal"
+            class="modal-backdrop"
+            data-move-modal
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="move-doc-modal-title"
+            hidden
+        {
+            div class="modal-dialog move-doc-dialog" {
+                div class="modal-header" {
+                    div class="modal-header-title" {
+                        h2 id="move-doc-modal-title" { "Move File" }
+                        code class="mono modal-subtitle" { (current_filename) }
+                    }
+                    button
+                        type="button"
+                        class="modal-close-btn"
+                        data-close-move-modal
+                        aria-label="Close"
+                    {
+                        svg
+                            width="16"
+                            height="16"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            aria-hidden="true"
+                        {
+                            line x1="18" y1="6" x2="6" y2="18" {}
+                            line x1="6" y1="6" x2="18" y2="18" {}
+                        }
+                    }
+                }
+
+                form
+                    class="move-doc-form"
+                    data-doc-move-form
+                    data-current-project-id=(project.id)
+                    data-current-subproject=(current_subproject)
+                    data-current-filename=(current_filename)
+                    hx-post=(format!("/api/projects/{}/documents/{}/move", project.id, doc.id))
+                    hx-swap="none"
+                {
+                    input type="hidden" name="subproject_id" value=(current_subproject) data-move-subproject-input;
+                    input type="hidden" name="filename" value=(current_filename);
+
+                    div class="modal-body" {
+                        div class="form-error" data-form-error hidden {}
+
+                        div class="form-field" {
+                            label for="move-doc-project" { "Project" }
+                            select id="move-doc-project" name="target_project_id" {
+                                @for p in &target_projects {
+                                    @let subs_json = serde_json::to_string(
+                                        &p.subprojects
+                                            .iter()
+                                            .map(|s| serde_json::json!({
+                                                "id": s.id,
+                                                "parent_id": s.parent_id,
+                                                "name": s.name,
+                                                "relative_path": s.relative_path,
+                                            }))
+                                            .collect::<Vec<_>>()
+                                    ).unwrap_or_else(|_| "[]".to_string());
+                                    option
+                                        value=(p.id)
+                                        selected[p.id == project.id]
+                                        data-slug=(p.slug)
+                                        data-name=(p.name)
+                                        data-subprojects=(subs_json)
+                                    {
+                                        (p.name)
+                                    }
+                                }
+                            }
+                        }
+
+                        div class="folder-picker" {
+                            div class="folder-picker-breadcrumbs" data-folder-breadcrumbs {}
+                            div
+                                class="folder-picker-list"
+                                role="listbox"
+                                aria-label="Directories"
+                                data-folder-list
+                            {}
+                        }
+
+                        div class="move-doc-meta" {
+                            span class="move-doc-preview" {
+                                "Destination: "
+                                code class="mono" data-move-preview {
+                                    (project.slug) "/" (doc.rel_path)
+                                }
+                            }
+                            small class="move-doc-note" data-move-note {
+                                "Preserves document ID when moving within this project."
+                            }
+                        }
+                    }
+
+                    div class="modal-footer" {
+                        button type="button" class="btn" data-close-move-modal { "Cancel" }
+                        button type="submit" class="btn btn-primary" data-move-submit disabled { "Move File" }
                     }
                 }
             }
