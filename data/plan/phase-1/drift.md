@@ -1,6 +1,6 @@
 # Phase 1 Drift Notes
 
-Compares the code at `120ec4f` (branch `enhancement/phase-1-rework`) with [`notes.md`](../notes.md) and [`spec.md`](spec.md), checked on 2026-12-26. Sections 1.1 to 1.3 were resolved afterwards; the rest is still open.
+Compares the code at `120ec4f` (branch `enhancement/phase-1-rework`) with [`notes.md`](../notes.md) and [`spec.md`](spec.md), checked on 2026-12-26. Sections 1.1 to 1.3 were resolved afterwards, and 1.4 is expected behavior; the rest is still open.
 
 Items marked **reproduced** were confirmed against a running server with a throwaway data directory. The others come from reading the code.
 
@@ -20,10 +20,9 @@ Documents created before this fix still have that `title` line, so they keep the
 
 Reconciliation now uses the `id` in the file, and also syncs `created_at` and `updated_at`.
 
-### 1.4 A corrupt `global.db` stops the whole application (reproduced)
+### 1.4 A corrupt `global.db` stops the whole application (expected)
 
-- **Spec**: section 4.1 isolates database failures to one project. It does not cover `global.db`, which was added later.
-- **Code**: `open_global_db` runs before discovery (`src/engine.rs:65`), so `status` and `serve` exit with code 6. A corrupt `knowledge.db` is still isolated correctly.
+This is intended: `global.db` is shared by all projects, so the application must stop. Only a corrupt project `knowledge.db` is isolated, which already works. The rule is now in spec section 4.1.
 
 ### 1.5 Renaming a subproject with a non-ASCII path does not reload the page (reproduced)
 
