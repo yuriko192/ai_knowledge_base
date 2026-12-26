@@ -674,12 +674,146 @@ All tables live inside `<project>/knowledge.db` (WAL mode). No explicit SQLite `
 
 ---
 
-## 10. High-Level Implementation Milestones
+## 10. Implementation Phases & Milestones
 
-1. **Core Storage & Discovery**: Root `config.yaml`, per-project `config.yaml` discovery & UI health errors, `<project>/knowledge.db` initialization, and BLAKE3 Merkle DAG (`blobs`, `trees`, `commits`, `refs`, `commit_changes`) + concurrency control (`expected_hash` + `try_lock`).
-2. **Auth, Signing & Vault Encryption**: First-run password setup, Argon2id envelope encryption, split-key browser Ed25519 signing (`htmx:configRequest`), and encrypted secret storage.
-3. **Web UI (Askama + HTMX) & Live/Draft Editor**: Project/subproject sidebar, Local Live view, Draft/Editor view with server-rendered CFM preview, image paste/upload & attachments, and commit/file history + revert.
-4. **Hybrid Search & File Watcher**: Heading-aware chunking, SQLite FTS5, Ollama `embeddinggemma:300m` batch indexing (`sqlite-vec`, offline backfill), RRF ranking, and debounced `notify` watcher.
-5. **MCP Server (Streamable HTTP)**: `/mcp` on the same Axum server exposing discovery, hybrid search, `read_document` (`live` | `draft`), `create_document` / `update_document` (`expected_hash`), `batch_update_documents`, attachments, and history.
-6. **Confluence Cloud Sync, Drift & Publishing**: CFM <-> Confluence Storage XHTML converter, single-page URL import + attachment sync, 30-min/manual encrypted drift polling, Confluence Mode Live/Draft previews, single-agent revocable merge tokens, and drift-blocked Draft/Live publishing.
-7. **Embedding Model Switching *(Last Phase / Low Priority)***: Ability to change the global or per-project embedding model in config/UI, detect mismatches against `project_parameters`, recreate `chunks_vec` with the new dimensions, and re-embed all chunks in the background while FTS5 search remains available.
+Implementation is broken into **10 incremental phases**, designed so **Phase 1 ships the foundational Web UI right away**—allowing every subsequent phase's work to be reviewed and tested directly through the browser UI.
+
+| Phase | Focus | Primary Milestone |
+| --- | --- | --- |
+| **Phase 1** | Core Storage, Discovery & Base Web UI | Working Askama + HTMX Web UI with `<data_dir>` discovery, manual-fix file/error diagnostics, SQLite indexing, standard GFM rendering, and direct live `.md` CRUD. |
+| **Phase 2** | Automated Project Health Recovery | One-click Web UI recovery actions to initialize missing `config.yaml`, rebuild corrupted `knowledge.db`, and reconcile missing subproject folders. |
+| **Phase 3** | Confluence-Flavored Markdown (CFM) Renderer | Web UI Live View and live editor preview render all CFM extensions (panels, expands, status/Jira/TOC macros, complex HTML tables, `confluence-xml` blocks) with Confluence-like styling. |
+| **Phase 4** | Merkle DAG History, Concurrency, Drafts & Attachments | Full Local Live vs. Draft editing, `_assets/` uploads, `expected_hash` + `try_lock` concurrency, and Web UI activity/diff/revert powered by the BLAKE3 Merkle DAG. |
+| **Phase 5** | Auth, Request Signing & Vault Encryption | Single-user browser login, Argon2id vault encryption, encrypted Confluence credential settings, and per-request Ed25519 signing protecting all `/api/*` routes. |
+| **Phase 6** | File Watcher | Debounced `notify` watcher captures external IDE edits, folder changes, and content-identical renames as `external_fs` commits visible live in the Web UI. |
+| **Phase 7** | MCP Server (Streamable HTTP) | Concurrent AI agents connect to `/mcp` for discovery, Live/Draft read/write with `expected_hash`, attachments, and history—all reviewable in the Web UI. |
+| **Phase 8** | Confluence Cloud Sync, Drift & Publishing | Lossless CFM <-> Storage XHTML sync, encrypted Live/Draft drift polling, Confluence Mode previews, 3-way diff, single-agent merge tokens, and Draft/Live publishing in the Web UI. |
+| **Phase 9** | Hybrid Search | Web UI Hybrid Search Bar and MCP `search_knowledge` powered by FTS5 + Ollama `sqlite-vec` (RRF) with incremental re-indexing and offline backfill. |
+| **Phase 10** | Embedding Model Switching *(Last / Low Priority)* | Zero-downtime global or per-project embedding model changes from Web UI/config with live `chunks_vec` migration and background re-embedding status. |
+
+---
+
+### Phase 1: Core Storage, Discovery & Base Web UI
+**What it does:**
+- **Single data directory & YAML config**: Parse, validate, and atomically write (temp-file + rename) root `<data_dir>/config.yaml` and per-project `<project>/config.yaml` (preserving optional future `auth`, `embeddings`, and `confluence` blocks).
+- **Project/subproject discovery & manual-recovery diagnostics**: Scan `<data_dir>/` for projects and recursively sync all non-`_assets/` subdirectories into `subprojects`; detect broken states (missing/invalid `config.yaml`, unknown Confluence profile ref, missing subproject folder, corrupted `knowledge.db`) and report **which file/directory has the issue and the exact error** so the user can fix it manually on disk (automated recovery is added in Phase 2).
+- **Per-project SQLite initialization**: Open `<project>/knowledge.db` in WAL mode with incremental schema migrations creating Phase 1 tables (`project_parameters`, `subprojects`, `documents`).
+- **Live `.md` document CRUD & frontmatter**: Create, read, update, move/rename (preserving `documents.id`), and delete live `.md` files on disk; parse YAML frontmatter (`title`, `tags`, preserving unknown keys) with H1/filename title fallbacks and no hidden comments.
+- **Foundational Web UI (Askama + HTMX)**: Single Axum HTTP server serving compile-time `askama` templates + vendored HTMX embedded via `rust-embed` (zero Node build step):
+  - Project & nested subproject tree sidebar, plus UI-driven project/subproject creation and config editing.
+  - **Project Health & Error Banner** listing affected file/folder paths and exact validation/DB error messages for manual resolution (plus a refresh/rescan trigger).
+  - **Standard GFM renderer** (`pulldown-cmark`, with visible HTML-escaped comment text—full CFM macro/panel rendering is added in Phase 3) powering **Local Live View** and a basic direct live Markdown editor with HTMX live preview (`POST /api/preview`).
+
+**Milestone:**
+- Opening the Web UI in a browser displays all discovered projects, nested subprojects, and clear file-level diagnostics for any broken config/folder/DB so the user can fix them manually, and lets the user create/configure projects and subprojects, browse GFM-rendered docs, and create/edit/move/delete live `.md` files directly from the UI—establishing the visual shell for reviewing all later phases.
+
+---
+
+### Phase 2: Automated Project Health Recovery
+**What it does:**
+- **One-click `config.yaml` initialization**: Add a Web UI quick action on directories missing `<project>/config.yaml` to generate a valid default `config.yaml` atomically and immediately load the project.
+- **One-click `knowledge.db` rebuild**: Add a Web UI quick action for corrupted or unreadable `<project>/knowledge.db` files to safely recreate the database from `<project>/config.yaml` and disk `.md` files (re-syncing `subprojects` and `documents`, and providing the rebuild hook that later phases extend for Merkle DAG initialization and search re-indexing).
+- **Broken subproject reconciliation**: Add quick actions on missing configured subprojects to either recreate the folder on disk or remove the stale entry from `<project>/config.yaml`.
+
+**Milestone:**
+- Users can recover uninitialized project folders, corrupted `knowledge.db` databases, and missing subproject references with one click directly from the Web UI Project Health banner—without manually editing YAML files or deleting SQLite files on disk.
+
+---
+
+### Phase 3: Confluence-Flavored Markdown (CFM) Renderer
+**What it does:**
+- **Structured Confluence directives**: Extend the Rust Markdown renderer with Confluence-styled rendering for panel blocks (`:::info`, `:::note`, `:::warning`, `:::tip`, `:::success`) and collapsible `:::expand[Title] ... :::` blocks.
+- **Inline macros & TOC**: Render status badges (`:status[APPROVED]{color=green}`), Jira issue badges (`:jira[KEY-123]`), and auto-generated table of contents (`::toc`) derived from document headings.
+- **Lossless fallback block rendering**: Render raw HTML complex `<table>` blocks (merged cells, cell shading) cleanly and display verbatim ` ```confluence-xml ` escape-hatch blocks as distinct styled cards in the preview.
+- **Consistent shared rendering**: Apply the CFM renderer uniformly across Local Live View and editor HTMX live preview (`POST /api/preview`), preserving the visible HTML-escaped comment rule (no hidden comments) and establishing the shared rendering pipeline reused by Draft Editor (Phase 4) and Confluence Mode (Phase 8).
+
+**Milestone:**
+- Opening any CFM document in Local Live View or editing it in the Web UI preview renders panels, expand blocks, status badges, Jira links, TOC, complex HTML tables, `confluence-xml` blocks, and visible comment text with Confluence-like fidelity directly in the browser.
+
+---
+
+### Phase 4: Merkle DAG History, Concurrency, Drafts & Attachments
+**What it does:**
+- **BLAKE3 Merkle DAG & revert**: Add DAG tables (`blobs`, `trees`, `commits`, `refs`, `commit_changes`) with `zstd` + `reverse_diff` text storage (~20-edit snapshot keyframes and write-time hash verification), binary `snapshot` support, structural-sharing `trees`, O(1) rename-spanning file history, subtree-skipping commit diffs, atomic multi-file batch operations, and non-destructive commit/single-file revert (also hooking initial DAG creation into Phase 2's `knowledge.db` rebuild flow).
+- **Two-layer concurrency control**: Optimistic locking (`expected_hash` / `expected_commit_hash` -> `409 Conflict (STALE_VERSION)`), non-blocking per-file `Mutex::try_lock()` (`409 Conflict (WRITE_IN_PROGRESS)`), and serialized `<1ms` per-project `HEAD` commits.
+- **Local Live vs. Draft Editor (`document_drafts`)**: Upgrade the Web UI editor to the dedicated **Draft / Editor Mode**—auto-saving work-in-progress to `document_drafts` in SQLite (invisible to search and default MCP reads), adding the *"Draft available — Resume Editing"* banner on Live View, **"Save to Live"** (with `base_blob_hash` conflict diff warning), and **"Discard Draft"**.
+- **Attachments & images (`attachments` + `_assets/`)**: Drag-and-drop & clipboard paste (`Cmd/Ctrl+V`) uploads (`axum::extract::Multipart`) into `<project>/_assets/<doc-slug>/<short-id>-<filename>`, per-document Attachments drawer, atomic Draft -> Live asset promotion into `blobs` (`compression = 'none'` for already-compressed formats), abandoned/discarded draft cleanup, and historical/reverted asset restoration from `blobs`.
+- **Web UI Review & History panel**: Filterable commit/activity feed (project, subproject, `agent` vs. `user`, unreviewed toggle with **"Mark Reviewed"**), side-by-side commit & per-file diff viewer, and one-click whole-commit or single-file revert.
+
+**Milestone:**
+- Directly in the Web UI, the user can edit safely in Draft Mode with live CFM preview and image/file uploads, promote or discard drafts with clean `_assets/` lifecycle and conflict checks, browse the activity feed and side-by-side commit/file diffs, mark edits reviewed, and one-click revert whole commits or individual files (including restored `_assets/`).
+
+---
+
+### Phase 5: Auth, Request Signing & Vault Encryption
+**What it does:**
+- **First-run setup & persistent single-user login**: First-run master password setup screen, password-only login UI with brute-force rate limiting / exponential backoff, persistent browser login across tab closes until explicit **Logout**, plus Web UI settings for **Change Password** (re-wrapping only the vault key), **"Lock Vault"**, and Confluence profile credential management.
+- **Envelope encryption (Argon2id + AEAD)**: Derive a 256-bit KEK from the master password (`Argon2id` + salt/params in root `config.yaml`) to wrap/unwrap the random 256-bit Master Vault Key (`auth.vault_key_enc`), kept in server RAM only and `zeroize`d on lock/shutdown; AEAD-encrypt Confluence credentials (`email_enc`, `api_token_enc`) in root `config.yaml` with record-bound AAD.
+- **Split-key browser Ed25519 request signing**: On login, enroll a browser-generated Ed25519 keypair (`@noble/curves` + `@noble/ciphers` + `@noble/hashes`, working over plain HTTP on LAN IPs), store `private_key` encrypted with per-session `wrap_key` in `IndexedDB` (decrypted in JS RAM only), silently restore on tab reopen via cookie-only `GET /api/auth/session-key` (`Sec-Fetch-Site: same-origin`, `Cache-Control: no-store`), and hook `htmx:configRequest` to automatically sign every `/api/*` request.
+- **Server-side verification middleware & lock state**: Validate session cookie, `Origin`/`Sec-Fetch-Site`, `X-Key-Id`, `X-Timestamp` (±30s skew), `X-Nonce` (60s in-memory dedup cache), and `X-Signature` (`ed25519-dalek`) on **every `/api/*` request** (reads and writes), cleanly separating unlocked vs. locked runtime behavior for safe LAN hosting.
+
+**Milestone:**
+- Opening the Web UI on first run walks through master password setup; authenticated browsers stay logged in seamlessly across tab reopens without password re-prompts until Logout/Lock; Confluence credentials can be saved encrypted via Web UI settings; and any unsigned, replayed, or cookie-only `curl` request to `/api/*` fails with `403`.
+
+---
+
+### Phase 6: File Watcher
+**What it does:**
+- **Debounced filesystem watcher (`notify`)**: Monitor `<data_dir>` and project directories (~500ms debounce via `notify-debouncer-mini`), ignoring hidden files/dirs and `knowledge.db*`.
+- **External `.md` change & rename detection**: Capture external IDE/filesystem creates, edits, and deletions, automatically pairing deleted + added files with identical `blob_hash` (or matching frontmatter `confluence_page_id`) as **renames** that preserve `documents.id`.
+- **Project/subproject & config live sync**: Automatically sync newly created/removed subproject folders and refresh project health diagnostics when `<project>/config.yaml` or project directories change on disk.
+- **Merkle DAG commits & re-index hook**: Record debounced external changes as clean `external_fs` commits in the Merkle DAG (and expose a post-commit hook that Phase 9 connects to incremental FTS5 + embedding re-indexing).
+
+**Milestone:**
+- Editing, creating, deleting, or renaming `.md` files or subprojects externally in an IDE automatically updates the Web UI sidebar/view and records clean `external_fs` commits (preserving document history across renames) in the Web UI History panel.
+
+---
+
+### Phase 7: MCP Server (Streamable HTTP)
+**What it does:**
+- **Streamable HTTP `/mcp` server (`rmcp`)**: Hosted on the same Axum LAN server (`http://<LAN>:8787/mcp`) for concurrent multi-agent connections, with strict route isolation (never exposing login, vault unlock, `/api/auth/session-key`, merge-token minting, or Confluence publish endpoints).
+- **Discovery & read tools**: `list_projects`, `list_documents`, and `read_document(target: "live" | "draft")` returning unified `hash` (`blob_hash` or `draft_hash`) and `commit_hash` *(Confluence drift metadata & tools are added in Phase 8; `search_knowledge` is added in Phase 9)*.
+- **Write & maintenance tools**: `create_document` and `update_document` supporting `target: "live" | "draft"` with mandatory `expected_hash` (`409 Conflict` on stale/concurrent writes), `batch_update_documents`, `move_document`, and `delete_document` — all recording `author_name` and `change_summary`.
+- **Attachment & history tools**: `list_attachments`, `read_attachment` (returning MCP image content for vision-capable agents), `add_attachment`, `get_document_history`, and `get_project_history`.
+- **Vault-locked compatibility**: Local `.md` discovery, read, and write MCP tools continue functioning cleanly even when the vault is locked.
+
+**Milestone:**
+- Multiple AI agents connect concurrently over Streamable HTTP (`/mcp`) to discover documents, inspect images, read and write Live documents or Drafts with strict `expected_hash` concurrency safety, and query history—while the user can review every agent edit (with `agent` attribution, side-by-side diffs, **"Mark Reviewed"**, and one-click revert) and every agent-created draft directly in the Web UI.
+
+---
+
+### Phase 8: Confluence Cloud Sync, Drift & Publishing
+**What it does:**
+- **Lossless CFM <-> Confluence Storage XHTML converter**: Bidirectional conversion (`pulldown-cmark` + `quick-xml` / `scraper` / `html5ever`) supporting GFM, task lists, code macros, structured directives (`:::info`, `:::expand`, `:status`, `:jira`, `::toc`), raw HTML complex tables, verbatim `confluence-xml` blocks, and `<ac:image>` / `<ac:link>` `<ri:attachment>` mapping.
+- **Single-page URL import & attachment sync**: Paste a Confluence Cloud page URL in the Web UI to fetch that single page and its Live/Draft attachments via REST API v2 (`/wiki/api/v2/pages/{id}`), write frontmatter link metadata, and store AEAD-encrypted baselines in `confluence_pages` and remote attachments in `confluence_attachments`.
+- **Encrypted non-destructive drift polling**: Periodic (30-min) and manual checks fetch both Confluence Live (`?body-format=storage`) and Draft (`?get-draft=true&body-format=storage`) while unlocked, encrypt snapshots at rest, never auto-overwrite local `.md`, raise drift alerts in Web UI and MCP `read_document` metadata (never exposing remote body without a token), and keep local editing unblocked during drift.
+- **Confluence Mode (Live / Draft) & 3-way diff UI**: 2-level document mode switcher (`Local` <-> `Confluence`, each with `Live` / `Draft`) decrypting remote previews and attachments on the fly, 3-way diff (`base` / `local_live` / `latest_remote`), and manual **"Mark Drift Resolved"**.
+- **Scoped, single-agent, revocable merge tokens (`merge_tokens`)**: HMAC-indexed (`token_mac`), AEAD-encrypted (`payload_enc`) short-TTL tokens minted/revoked in the Web UI (with 1-click **"Copy Merge Prompt"**), locked to one MCP session on first use, enabling the Confluence MCP tools (`get_confluence_sync_status`, `get_confluence_drift`, `resolve_confluence_drift`).
+- **Human-triggered Draft & Live publishing**: Strictly blocked while drifted + live pre-flight version check, Storage XHTML diff preview from **Local Live**, attachment upload via Confluence Cloud's attachment API, supporting **Publish as Draft (`status: "draft"`)** (update or create under a pasted parent URL) and **Publish Live (`status: "current"`)** with baseline advancement and history logging.
+
+**Milestone:**
+- Directly from the Web UI, the user can import/link individual Confluence Cloud pages by URL, inspect encrypted remote Live and Draft previews in Confluence Mode, review drift alerts and 3-way diffs, resolve drift manually or mint/revoke a single-agent MCP merge token, and publish **Local Live** documents and attachments back to Confluence as Draft or Live with lossless format fidelity.
+
+---
+
+### Phase 9: Hybrid Search
+**What it does:**
+- **Heading-aware chunking & SQLite FTS5**: Split live documents into heading-aware chunks (`chunks`) with heading breadcrumbs, line offsets, and `content_hash`, and index immediately into `chunks_fts` for BM25 keyword search.
+- **Ollama semantic embeddings (`sqlite-vec`)**: Batch-embed modified chunks via local Ollama (`POST /api/embed`, default `embeddinggemma:300m`, 768-dim vectors) using EmbeddingGemma document/query prompts, store vectors in `chunks_vec`, honor per-project `config.yaml` embedding overrides with root fallback, and record active `embedding_model` / `embedding_dim` in `project_parameters`.
+- **Offline Ollama resilience**: Mark unembedded chunks as `pending_embedding` when Ollama is unreachable so edits and FTS5 search continue uninterrupted, with automatic background backfill (and status visibility in the Web UI) once Ollama returns.
+- **Hybrid RRF query pipeline**: Execute FTS5 BM25 and `sqlite-vec` cosine similarity in parallel, combine with **Reciprocal Rank Fusion (RRF)**, and support mode (`hybrid` | `keyword` | `semantic`) plus filters (`project`, `subproject`, `tags`, `path_prefix`, `confluence_synced`).
+- **Web UI, MCP & incremental re-indexing integration**: Wire the instant **Hybrid Search Bar** (with highlighted section snippets and scope filters) into the Web UI, expose `search_knowledge` (live docs only, drafts excluded, including `confluence_drift` flag) on `/mcp`, and hook incremental re-indexing into live document writes, Phase 6's file watcher, and Phase 2's `knowledge.db` rebuild flow.
+
+**Milestone:**
+- Both humans (via the Web UI Hybrid Search Bar) and AI agents (via MCP `search_knowledge`) can run fast hybrid, keyword, and semantic search with highlighted section snippets and scope filters across projects and subprojects, with live incremental re-indexing on UI/MCP/IDE edits and graceful FTS5 fallback + automatic vector backfill when Ollama goes offline/online.
+
+---
+
+### Phase 10: Embedding Model Switching *(Last Phase / Low Priority)*
+**What it does:**
+- **Global & per-project model switching**: Allow changing the embedding model/endpoint in global `<data_dir>/config.yaml`, per-project `<project>/config.yaml`, or Web UI settings.
+- **Mismatch detection & safe vector migration**: Compare active config against `embedding_model` and `embedding_dim` in `project_parameters`; on change, drop and recreate `chunks_vec` with the new dimensions and update `project_parameters`.
+- **Zero-downtime background re-embedding**: Mark all chunks `pending_embedding` and re-embed in batches via Ollama in the background with live progress/status feedback in the Web UI while FTS5 keyword search and all document operations remain live.
+
+**Milestone:**
+- Switching the global or per-project embedding model from the Web UI (or config) shows live background re-embedding progress while reading, editing, and FTS5 search stay live, restoring full hybrid search once migration completes.
