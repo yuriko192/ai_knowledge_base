@@ -40,6 +40,7 @@ pub enum HealthIssueCode {
     MissingProjectConfig,
     InvalidProjectConfig,
     CorruptedDatabase,
+    DatabaseUnavailable,
     UnknownConfluenceProfile,
     MissingSubprojectPath,
 }
@@ -50,6 +51,7 @@ impl HealthIssueCode {
             Self::MissingProjectConfig => "missing_project_config",
             Self::InvalidProjectConfig => "invalid_project_config",
             Self::CorruptedDatabase => "corrupted_database",
+            Self::DatabaseUnavailable => "database_unavailable",
             Self::UnknownConfluenceProfile => "unknown_confluence_profile",
             Self::MissingSubprojectPath => "missing_subproject_path",
         }

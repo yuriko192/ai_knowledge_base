@@ -359,7 +359,7 @@ mod tests {
 
         fn scan(&mut self) -> ReconcileStats {
             let config: ProjectConfig = serde_json::from_str(r#"{"name":"P"}"#).unwrap();
-            let subprojects = walk_subprojects(self.dir.path()).unwrap();
+            let subprojects = walk_subprojects(self.dir.path());
             sync_subprojects_table(&mut self.conn, &subprojects, &config).unwrap();
             reconcile_documents(self.dir.path(), &mut self.conn).unwrap()
         }

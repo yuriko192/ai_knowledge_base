@@ -324,7 +324,7 @@ impl KnowledgeEngine {
 
         {
             let mut conn = handle.conn.lock().await;
-            let on_disk = walk_subprojects(&handle.root_dir)?;
+            let on_disk = walk_subprojects(&handle.root_dir);
             sync_subprojects_table(&mut conn, &on_disk, &handle.config)?;
         }
 

@@ -45,6 +45,9 @@ pub enum EngineError {
     #[error("Database corruption detected: {0}")]
     DatabaseCorruption(String),
 
+    #[error("Database unavailable: {0}")]
+    DatabaseUnavailable(String),
+
     #[error("I/O error at {path}: {source}")]
     IoPath {
         path: String,
@@ -81,6 +84,7 @@ impl EngineError {
             Self::UnsupportedSchemaVersion { .. } | Self::DatabaseCorruption(_) => {
                 "STORAGE_CORRUPTION"
             }
+            Self::DatabaseUnavailable(_) => "STORAGE_UNAVAILABLE",
             Self::IoPath { .. } | Self::Io(_) | Self::Database(_) => "INTERNAL_ERROR",
         }
     }
@@ -94,7 +98,9 @@ impl EngineError {
                 StatusCode::NOT_FOUND
             }
             Self::UnsupportedContentType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            Self::ProjectUnhealthy { .. } => StatusCode::SERVICE_UNAVAILABLE,
+            Self::ProjectUnhealthy { .. } | Self::DatabaseUnavailable(_) => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
             Self::AlreadyExists(_) => StatusCode::CONFLICT,
             Self::UnsupportedSchemaVersion { .. }
             | Self::DatabaseCorruption(_)
@@ -113,7 +119,9 @@ impl EngineError {
             Self::ProjectNotFound(_) | Self::SubprojectNotFound(_) | Self::DocumentNotFound(_) => 3,
             Self::AlreadyExists(_) => 4,
             Self::ProjectUnhealthy { .. } => 5,
-            Self::UnsupportedSchemaVersion { .. } | Self::DatabaseCorruption(_) => 6,
+            Self::UnsupportedSchemaVersion { .. }
+            | Self::DatabaseCorruption(_)
+            | Self::DatabaseUnavailable(_) => 6,
             Self::IoPath { .. } | Self::Io(_) | Self::Database(_) => 1,
         }
     }
@@ -191,6 +199,11 @@ mod tests {
                 EngineError::DatabaseCorruption(text()),
                 "STORAGE_CORRUPTION",
                 500,
+            ),
+            (
+                EngineError::DatabaseUnavailable(text()),
+                "STORAGE_UNAVAILABLE",
+                503,
             ),
             (EngineError::Io(io()), "INTERNAL_ERROR", 500),
             (EngineError::io_path("x", io()), "INTERNAL_ERROR", 500),

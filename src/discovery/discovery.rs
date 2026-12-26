@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::{
     config::{ProjectConfig, RootConfig, load_project_config},
-    db::{open_project_db, utc_now_rfc3339},
+    db::{classify_db_error, open_project_db, utc_now_rfc3339},
     discovery::{
         health::{HealthIssue, HealthIssueCode, IssueSeverity, ProjectHealth, SubprojectInfo},
         reconcile::reconcile_documents,
@@ -43,11 +43,11 @@ impl DiscoveredProject {
 }
 
 /// Recursively walks a project directory to discover all non-hidden, non-`_assets` subprojects.
-pub fn walk_subprojects(project_root: &Path) -> Result<Vec<RelPath>> {
+pub fn walk_subprojects(project_root: &Path) -> Vec<RelPath> {
     let mut out = Vec::new();
     walk_subprojects_inner(project_root, project_root, true, &mut out);
     out.sort();
-    Ok(out)
+    out
 }
 
 fn walk_subprojects_inner(project_root: &Path, dir: &Path, is_root: bool, out: &mut Vec<RelPath>) {
@@ -180,6 +180,36 @@ pub fn list_subprojects_from_db(conn: &Connection) -> Result<Vec<SubprojectInfo>
     Ok(out)
 }
 
+fn database_issue(slug: &str, err: EngineError) -> HealthIssue {
+    let (code, manual_hint) = match &err {
+        EngineError::UnsupportedSchemaVersion { .. } => (
+            HealthIssueCode::DatabaseUnavailable,
+            format!(
+                "This '{slug}/knowledge.db' was created by a newer version of ai_knowledge. Upgrade the binary or move the DB aside and click Rescan."
+            ),
+        ),
+        EngineError::DatabaseUnavailable(_) => (
+            HealthIssueCode::DatabaseUnavailable,
+            format!(
+                "The database may be healthy, so do not remove it. Close other programs that use '{slug}/knowledge.db', make it and any knowledge.db-wal and knowledge.db-shm files readable and writable, check the free disk space, then click Rescan."
+            ),
+        ),
+        _ => (
+            HealthIssueCode::CorruptedDatabase,
+            format!(
+                "Inspect, restore, or remove the corrupted '{slug}/knowledge.db' (and any -wal/-shm files), then click Rescan to rebuild it from Markdown files."
+            ),
+        ),
+    };
+    HealthIssue {
+        code,
+        severity: IssueSeverity::Error,
+        target_path: format!("{slug}/{PROJECT_DB_FILE}"),
+        message: err.to_string(),
+        manual_hint,
+    }
+}
+
 pub fn discover_project(
     root_config: &RootConfig,
     project_dir: &Path,
@@ -187,7 +217,6 @@ pub fn discover_project(
 ) -> DiscoveredProject {
     let config_path = project_dir.join(PROJECT_CONFIG_FILE);
     let rel_config = format!("{slug}/{PROJECT_CONFIG_FILE}");
-    let rel_db = format!("{slug}/{PROJECT_DB_FILE}");
 
     // 1. Check config.yaml presence
     if !config_path.exists() {
@@ -252,75 +281,27 @@ pub fn discover_project(
     }
 
     // 4. Open SQLite DB, quick_check, and migrate
-    let mut conn = match open_project_db(project_dir) {
-        Ok(c) => c,
-        Err(err) => {
-            let hint = match err {
-                EngineError::UnsupportedSchemaVersion { .. } => format!(
-                    "This '{slug}/knowledge.db' was created by a newer version of ai_knowledge. Upgrade the binary or move the DB aside and click Rescan."
-                ),
-                _ => format!(
-                    "Inspect, restore, or remove the corrupted '{slug}/knowledge.db' (and any -wal/-shm files), then click Rescan to rebuild it from Markdown files."
-                ),
-            };
-            issues.push(HealthIssue {
-                code: HealthIssueCode::CorruptedDatabase,
-                severity: IssueSeverity::Error,
-                target_path: rel_db,
-                message: err.to_string(),
-                manual_hint: hint,
-            });
-            return DiscoveredProject {
-                slug: slug.to_string(),
-                name: project_config.name,
-                root_dir: project_dir.to_path_buf(),
-                health: ProjectHealth::Error,
-                issues,
-                handle: None,
-            };
-        }
-    };
-
-    // 5. Discover subprojects and sync subprojects table
-    let discovered_subs = match walk_subprojects(project_dir) {
-        Ok(s) => s,
-        Err(err) => {
-            issues.push(HealthIssue {
-                code: HealthIssueCode::CorruptedDatabase,
-                severity: IssueSeverity::Error,
-                target_path: slug.to_string(),
-                message: err.to_string(),
-                manual_hint: "Check directory permissions on disk and click Rescan.".to_string(),
-            });
-            return DiscoveredProject {
-                slug: slug.to_string(),
-                name: project_config.name,
-                root_dir: project_dir.to_path_buf(),
-                health: ProjectHealth::Error,
-                issues,
-                handle: None,
-            };
-        }
-    };
-
-    if let Err(err) = sync_subprojects_table(&mut conn, &discovered_subs, &project_config) {
-        issues.push(HealthIssue {
-            code: HealthIssueCode::CorruptedDatabase,
-            severity: IssueSeverity::Error,
-            target_path: rel_db,
-            message: format!("Failed to sync subprojects table: {err}"),
-            manual_hint: format!(
-                "Inspect or remove '{slug}/knowledge.db' and click Rescan to rebuild from disk."
-            ),
-        });
-        return DiscoveredProject {
+    let db_path = project_dir.join(PROJECT_DB_FILE);
+    let locked = |name: String, mut issues: Vec<HealthIssue>, err: EngineError| {
+        issues.push(database_issue(slug, classify_db_error(&db_path, err)));
+        DiscoveredProject {
             slug: slug.to_string(),
-            name: project_config.name,
+            name,
             root_dir: project_dir.to_path_buf(),
             health: ProjectHealth::Error,
             issues,
             handle: None,
-        };
+        }
+    };
+    let mut conn = match open_project_db(project_dir) {
+        Ok(c) => c,
+        Err(err) => return locked(project_config.name, issues, err),
+    };
+
+    // 5. Discover subprojects and sync subprojects table
+    let discovered_subs = walk_subprojects(project_dir);
+    if let Err(err) = sync_subprojects_table(&mut conn, &discovered_subs, &project_config) {
+        return locked(project_config.name, issues, err);
     }
 
     let discovered_set: BTreeSet<&str> = discovered_subs.iter().map(RelPath::as_str).collect();
@@ -342,23 +323,7 @@ pub fn discover_project(
 
     // 6. Reconcile working-tree .md files into documents table
     if let Err(err) = reconcile_documents(project_dir, &mut conn) {
-        issues.push(HealthIssue {
-            code: HealthIssueCode::CorruptedDatabase,
-            severity: IssueSeverity::Error,
-            target_path: rel_db,
-            message: format!("Failed to reconcile documents: {err}"),
-            manual_hint: format!(
-                "Inspect or remove '{slug}/knowledge.db' and click Rescan to rebuild from disk."
-            ),
-        });
-        return DiscoveredProject {
-            slug: slug.to_string(),
-            name: project_config.name,
-            root_dir: project_dir.to_path_buf(),
-            health: ProjectHealth::Error,
-            issues,
-            handle: None,
-        };
+        return locked(project_config.name, issues, err);
     }
 
     let health = if issues.iter().any(|i| i.severity == IssueSeverity::Error) {
@@ -503,8 +468,6 @@ mod tests {
         assert_eq!(no_table.issue_code(), HealthIssueCode::CorruptedDatabase);
     }
 
-    // EXPECTED FAILURE (phase 2 spec 2.1): a write lock is reported as corruption.
-    // Ask the user before you change the code, the spec or this test.
     #[test]
     fn a_database_with_a_write_lock_is_not_corrupted() {
         let project = Project::new();
@@ -516,8 +479,6 @@ mod tests {
         assert_ne!(code, HealthIssueCode::CorruptedDatabase);
     }
 
-    // EXPECTED FAILURE (phase 2 spec 2.1): an exclusive lock is reported as corruption.
-    // Ask the user before you change the code, the spec or this test.
     #[test]
     fn a_database_with_an_exclusive_lock_is_not_corrupted() {
         let project = Project::new();
@@ -531,9 +492,6 @@ mod tests {
         assert_ne!(code, HealthIssueCode::CorruptedDatabase);
     }
 
-    // EXPECTED FAILURE (phase 2 spec 2.1): a permission error is reported as corruption,
-    // which phase 1 spec 4.1 still asks for.
-    // Ask the user before you change the code, the spec or this test.
     #[cfg(unix)]
     #[test]
     fn a_database_without_permission_is_not_corrupted() {
@@ -545,9 +503,6 @@ mod tests {
         assert_ne!(code, HealthIssueCode::CorruptedDatabase);
     }
 
-    // EXPECTED FAILURE (phase 2 spec 2.1): a newer version is reported as corruption,
-    // which phase 1 spec 4.1 still asks for.
-    // Ask the user before you change the code, the spec or this test.
     #[test]
     fn a_database_from_a_newer_version_is_not_corrupted() {
         let project = Project::new();
@@ -567,8 +522,6 @@ mod tests {
         assert_ne!(code, HealthIssueCode::CorruptedDatabase);
     }
 
-    // EXPECTED FAILURE (not in the phase 2 spec yet): the project looks healthy, but every save fails.
-    // Ask the user before you change the code, the spec or this test.
     #[cfg(unix)]
     #[test]
     fn a_read_only_database_is_reported() {
@@ -580,9 +533,6 @@ mod tests {
         assert_ne!(health, ProjectHealth::Healthy);
     }
 
-    // EXPECTED FAILURE (phase 2 spec 2.1): a read-only file is reported as corruption when a scan
-    // has something to write.
-    // Ask the user before you change the code, the spec or this test.
     #[cfg(unix)]
     #[test]
     fn a_read_only_database_with_pending_changes_is_not_corrupted() {
