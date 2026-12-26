@@ -237,7 +237,8 @@ pub async fn create_project(
     Ok((StatusCode::CREATED, Json(summary)).into_response())
 }
 
-fn config_from_form(existing: ProjectConfig, body: &Bytes) -> ProjectConfig {
+async fn config_from_form(state: &AppState, slug: &str, body: &Bytes) -> Result<ProjectConfig> {
+    let existing = state.engine.get_project_config(slug).await?;
     let mut name = existing.name;
     let mut default_confluence_profile: Option<String> = None;
     let mut subprojects: BTreeMap<String, SubprojectConfig> = BTreeMap::new();
@@ -265,12 +266,12 @@ fn config_from_form(existing: ProjectConfig, body: &Bytes) -> ProjectConfig {
         }
     }
 
-    ProjectConfig {
+    Ok(ProjectConfig {
         name,
         default_confluence_profile,
         embeddings: existing.embeddings,
         subprojects,
-    }
+    })
 }
 
 pub async fn update_project_config(
@@ -282,10 +283,7 @@ pub async fn update_project_config(
     let slug = state.engine.resolve_project_slug(&project_id).await?;
     let updated: ProjectConfig = match ContentType::from_headers(&headers) {
         ContentType::Json => parse_json(&body)?,
-        ContentType::FormUrlEncoded => {
-            let existing = state.engine.get_project_config(&slug).await?;
-            config_from_form(existing, &body)
-        }
+        ContentType::FormUrlEncoded => config_from_form(&state, &slug, &body).await?,
         _ => return Err(EngineError::UnsupportedContentType),
     };
 
