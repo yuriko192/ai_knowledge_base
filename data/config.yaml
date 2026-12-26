@@ -1,0 +1,12 @@
+server:
+  host: 0.0.0.0
+  port: 6900
+  mcp_path: /mcp
+embeddings:
+  provider: ollama
+  base_url: http://127.0.0.1:11434
+  model: embeddinggemma:300m
+confluence:
+  poll_interval_seconds: 1800
+  profiles:
+
