@@ -260,6 +260,61 @@ fn render_topbar(ctx: &WebpageContext, error_count: usize, warning_count: usize)
     }
 }
 
+fn render_new_subproject_modal(active: &DiscoveredProjectSummary) -> Markup {
+    html! {
+        @let project_id = &active.id;
+        @if active.health != ProjectHealth::Error {
+            div
+                id="new-subproject-modal"
+                class="modal-backdrop"
+                data-modal
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="new-subproject-modal-title"
+                hidden
+            {
+                div class="modal-dialog" {
+                    div class="modal-header" {
+                        div class="modal-header-title" {
+                            h2 id="new-subproject-modal-title" { "New Subproject" }
+                            span class="modal-subtitle" { (active.name) }
+                        }
+                        button
+                            type="button"
+                            class="modal-close-btn"
+                            data-close-modal
+                            aria-label="Close"
+                        {
+                            "×"
+                        }
+                    }
+                    form
+                        hx-post=(format!("/api/projects/{project_id}/subprojects"))
+                        hx-swap="none"
+                    {
+                        div class="modal-body" {
+                            div class="form-error" data-form-error hidden {}
+                            div class="form-field" {
+                                label for="new-sub-path" { "Relative Path" }
+                                input id="new-sub-path" name="relative_path" type="text" placeholder="billing-service" required;
+                                small { "Supports nested paths like team/service." }
+                            }
+                            div class="form-field" {
+                                label for="new-sub-name" { "Display Name (optional)" }
+                                input id="new-sub-name" name="name" type="text" placeholder="Billing Service";
+                            }
+                        }
+                        div class="modal-footer" {
+                            button type="button" class="btn" data-close-modal { "Cancel" }
+                            button type="submit" class="btn btn-primary" { "Create Subproject" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn render_webpage(ctx: &WebpageContext, content: Markup) -> Markup {
     let mut error_count = 0usize;
     let mut warning_count = 0usize;
@@ -314,56 +369,7 @@ pub fn render_webpage(ctx: &WebpageContext, content: Markup) -> Markup {
                     }
 
                     @if let Some(active) = active_summary {
-                        @let project_id = &active.id;
-                        @if active.health != ProjectHealth::Error {
-                            div
-                                id="new-subproject-modal"
-                                class="modal-backdrop"
-                                data-modal
-                                role="dialog"
-                                aria-modal="true"
-                                aria-labelledby="new-subproject-modal-title"
-                                hidden
-                            {
-                                div class="modal-dialog" {
-                                    div class="modal-header" {
-                                        div class="modal-header-title" {
-                                            h2 id="new-subproject-modal-title" { "New Subproject" }
-                                            span class="modal-subtitle" { (active.name) }
-                                        }
-                                        button
-                                            type="button"
-                                            class="modal-close-btn"
-                                            data-close-modal
-                                            aria-label="Close"
-                                        {
-                                            "×"
-                                        }
-                                    }
-                                    form
-                                        hx-post=(format!("/api/projects/{project_id}/subprojects"))
-                                        hx-swap="none"
-                                    {
-                                        div class="modal-body" {
-                                            div class="form-error" data-form-error hidden {}
-                                            div class="form-field" {
-                                                label for="new-sub-path" { "Relative Path" }
-                                                input id="new-sub-path" name="relative_path" type="text" placeholder="billing-service" required;
-                                                small { "Supports nested paths like team/service." }
-                                            }
-                                            div class="form-field" {
-                                                label for="new-sub-name" { "Display Name (optional)" }
-                                                input id="new-sub-name" name="name" type="text" placeholder="Billing Service";
-                                            }
-                                        }
-                                        div class="modal-footer" {
-                                            button type="button" class="btn" data-close-modal { "Cancel" }
-                                            button type="submit" class="btn btn-primary" { "Create Subproject" }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        (render_new_subproject_modal(active))
                     }
                 }
             }
