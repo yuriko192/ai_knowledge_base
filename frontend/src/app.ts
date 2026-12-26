@@ -4,6 +4,7 @@ window.htmx = htmx;
 
 const SIDEBAR_COLLAPSED_KEY = "ai_knowledge_sidebar_collapsed";
 const SIDEBAR_TREE_COLLAPSED_KEY = "ai_knowledge_sidebar_tree_collapsed";
+const TOC_COLLAPSED_KEY = "ai_knowledge_toc_collapsed";
 
 function getCollapsedTreeKeys(): Set<string> {
   try {
@@ -147,6 +148,36 @@ function setSidebarCollapsed(collapsed: boolean): void {
   document.documentElement.classList.toggle("sidebar-collapsed", collapsed);
   saveSidebarCollapsed(collapsed);
   updateSidebarToggleUI(collapsed, true);
+}
+
+function updateTocToggleUI(toggleBtn: HTMLButtonElement, collapsed: boolean): void {
+  const toc = document.getElementById("toc-sidebar");
+  if (toc) {
+    toc.inert = collapsed;
+  }
+
+  const label = collapsed ? "Expand table of contents" : "Collapse table of contents";
+  toggleBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  toggleBtn.setAttribute("aria-label", label);
+  toggleBtn.setAttribute("title", label);
+}
+
+function initTocToggle(): void {
+  const toggleBtn = document.querySelector<HTMLButtonElement>("[data-toc-toggle]");
+  if (!toggleBtn) {
+    return;
+  }
+
+  updateTocToggleUI(toggleBtn, document.documentElement.classList.contains("toc-collapsed"));
+  toggleBtn.addEventListener("click", () => {
+    const collapsed = document.documentElement.classList.toggle("toc-collapsed");
+    try {
+      window.localStorage.setItem(TOC_COLLAPSED_KEY, collapsed ? "true" : "false");
+    } catch {
+      // Ignore storage access errors
+    }
+    updateTocToggleUI(toggleBtn, collapsed);
+  });
 }
 
 function initSidebarToggle(): void {
@@ -624,6 +655,7 @@ function initInlineRename(root: ParentNode): void {
 
 document.addEventListener("DOMContentLoaded", () => {
   initSidebarToggle();
+  initTocToggle();
   initTreeToggles();
   initMenuControls();
   initModalControls();

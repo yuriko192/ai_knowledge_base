@@ -3,11 +3,11 @@ use maud::{Markup, html};
 use crate::{
     discovery::{DiscoveredProjectSummary, ProjectHealth},
     document::DocumentWithContent,
-    markdown::RenderedMarkdown,
+    markdown::{RenderedMarkdown, TocEntry},
     server::views::{
         components::{editor_mode_toolbar, inline_rename_name_heading, render_preview_fragment},
         icons,
-        layout::{WebpageContext, render_webpage},
+        layout::{WebpageContext, render_webpage, render_webpage_with_aside},
     },
 };
 
@@ -188,7 +188,31 @@ pub fn render_document_view(
         }
     };
 
-    render_webpage(webpage, content)
+    render_webpage_with_aside(webpage, content, Some(render_toc(&rendered.toc)))
+}
+
+fn render_toc(toc: &[TocEntry]) -> Markup {
+    let top_level = toc.iter().map(|entry| entry.level).min().unwrap_or(1);
+    html! {
+        aside id="toc-sidebar" class="toc-sidebar" aria-labelledby="toc-title" {
+            div class="toc-inner" {
+                h2 id="toc-title" class="toc-title" { "Table of Contents" }
+                @if toc.is_empty() {
+                    p class="toc-empty" { "No headings in this document." }
+                } @else {
+                    nav aria-labelledby="toc-title" {
+                        ul class="toc-list" {
+                            @for entry in toc {
+                                li style=(format!("--toc-depth: {}", entry.level - top_level)) {
+                                    a href=(format!("#{}", entry.id)) { (entry.title) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub fn render_document_edit(

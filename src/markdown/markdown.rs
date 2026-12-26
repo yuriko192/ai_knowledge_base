@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, TagEnd, html};
 use serde::Serialize;
 
@@ -16,9 +18,68 @@ pub struct RenderWarning {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct TocEntry {
+    pub level: u8,
+    pub id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct RenderedMarkdown {
     pub html: String,
     pub warnings: Vec<RenderWarning>,
+    pub toc: Vec<TocEntry>,
+}
+
+fn assign_heading_ids(events: &mut [Event]) -> Vec<TocEntry> {
+    let mut toc: Vec<TocEntry> = Vec::new();
+    let mut used = HashSet::new();
+
+    for start in 0..events.len() {
+        let Event::Start(Tag::Heading { level, .. }) = &events[start] else {
+            continue;
+        };
+        let level = *level as u8;
+        let title: String = events[start + 1..]
+            .iter()
+            .take_while(|event| !matches!(event, Event::End(TagEnd::Heading(_))))
+            .filter_map(|event| match event {
+                Event::Text(text) | Event::Code(text) => Some(text.as_ref()),
+                Event::SoftBreak | Event::HardBreak => Some(" "),
+                _ => None,
+            })
+            .collect();
+
+        let slug: String = title
+            .trim()
+            .to_lowercase()
+            .chars()
+            .filter_map(|c| match c {
+                ' ' => Some('-'),
+                '-' | '_' => Some(c),
+                c => c.is_alphanumeric().then_some(c),
+            })
+            .collect();
+        // The prefix stops a heading from taking the id of an element of the app, such as a modal.
+        let base = format!("h-{slug}");
+        let mut unique = base.clone();
+        let mut suffix = 1;
+        while !used.insert(unique.clone()) {
+            unique = format!("{base}-{suffix}");
+            suffix += 1;
+        }
+
+        if let Event::Start(Tag::Heading { id, .. }) = &mut events[start] {
+            *id = Some(CowStr::from(unique.clone()));
+        }
+        toc.push(TocEntry {
+            level,
+            id: unique,
+            title,
+        });
+    }
+
+    toc
 }
 
 fn escape_html(input: &str) -> String {
@@ -226,12 +287,15 @@ pub fn render_html_with_links(
         });
     }
 
+    let toc = assign_heading_ids(&mut events);
+
     let mut out = String::new();
     html::push_html(&mut out, events.into_iter());
 
     RenderedMarkdown {
         html: out,
         warnings,
+        toc,
     }
 }
 

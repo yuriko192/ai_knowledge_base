@@ -116,6 +116,18 @@ pub fn sidebar_toggle() -> Markup {
     )
 }
 
+pub fn toc_toggle() -> Markup {
+    icon(
+        16,
+        Some("toc-toggle-icon"),
+        "2",
+        None,
+        html! {
+            polyline points="9 18 15 12 9 6" {}
+        },
+    )
+}
+
 pub fn tree_chevron() -> Markup {
     icon(
         13,
