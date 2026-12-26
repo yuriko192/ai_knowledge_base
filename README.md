@@ -1,0 +1,110 @@
+# AI Knowledge
+
+A local-first knowledge and document management server built in **Rust** for both **humans** and **AI agents** to store, search, review, and update project documentation.
+
+> **Project Status:** Design & specification phase. The full system design is documented in [`notes.md`](notes.md), and the Phase 1 implementation specification is ready in [`plan/phase-1/spec.md`](plan/phase-1/spec.md).
+
+## Key Features
+
+- **Single Local-Network Server**: Runs as one Rust binary (`http://<LAN>:8787`) serving both a zero-build **Web UI** (`/`, `/api/*`, powered by Askama + vendored HTMX) and a **Streamable HTTP MCP Server** (`/mcp`) for concurrent AI agent connections.
+- **Files First, Rebuildable Index**: Documents live as plain `.md` files on disk inside a single configurable data directory (`AI_KNOWLEDGE_DIR`), backed by a local-only per-project SQLite database (`knowledge.db`) that can always be rebuilt from disk.
+- **Confluence-Flavored Markdown (CFM)**: Standard GFM + YAML frontmatter + Confluence directives (`:::info`, `:::expand`, `:status`, `:jira`, `::toc`) + lossless HTML/XML escape hatches, with all comment text rendered visibly.
+- **Direct Agent Edits with Full Auditability**: Supports both **Live** and **Draft** editing, `_assets/` attachment management, two-layer concurrency control (`expected_hash` optimistic locking + non-blocking per-file locks), and a **BLAKE3 content-addressed Merkle DAG** with activity feeds, side-by-side diffs, and one-click commit or file revert.
+- **Hybrid Search**: Combines SQLite **FTS5** (BM25) full-text search and semantic vector search (**`sqlite-vec`** + local **Ollama** `embeddinggemma:300m`) ranked with Reciprocal Rank Fusion (RRF), with automatic offline backfill.
+- **Confluence Cloud Bi-Directional Sync**: Manual single-page URL import, periodic encrypted non-destructive drift polling (Live & Draft), 3-way diffs, scoped single-agent revocable merge tokens for assisted merges, and human-triggered Draft/Live publishing.
+- **Security-First LAN Design**: Single-user password login with Argon2id + AEAD envelope encryption for Confluence credentials, cached remote snapshots, and merge tokens, plus split-key browser **Ed25519 request signing** protecting every `/api/*` call.
+
+## Architecture
+
+```text
+┌──────────────────────────────────────────────────────────┐
+│        ai_knowledge (Single HTTP Server :8787)           │
+│                                                          │
+│  ┌─────────────────────┐      ┌───────────────────────┐  │
+│  │  Web UI + REST API  │      │  MCP Server (HTTP)    │  │
+│  │  http://<LAN>:8787/ │      │  http://<LAN>:8787/   │  │
+│  │  (Cookie + Ed25519) │      │  mcp                  │  │
+│  └──────────┬──────────┘      └───────────┬───────────┘  │
+│             └──────────────┬──────────────┘              │
+│                            ▼                             │
+│             ┌─────────────────────────────┐              │
+│             │   Core Knowledge Engine     │              │
+│             │  • Project & Subproject Reg │              │
+│             │  • Doc CRUD & Merkle DAG    │              │
+│             │  • Hybrid Search (FTS+Vec)  │              │
+│             │  • File Watcher / Reindexer │              │
+│             │  • Confluence Sync/Publish  │              │
+│             └──────────────┬──────────────┘              │
+└────────────────────────────┼─────────────────────────────┘
+                             │
+       ┌─────────────────────┼─────────────────────┐
+       ▼                     ▼                     ▼
+┌────────────────────┐ ┌───────────────────┐ ┌────────────────────┐
+│ Single Data Dir    │ │ Local Ollama      │ │ Confluence Cloud   │
+│ • config.yaml      │ │ • embeddinggemma  │ │ REST API v2        │
+│ • proj/config.yaml │ │   :300m           │ │ (Pull / Publish)   │
+│ • proj/knowledge.db│ └───────────────────┘ └────────────────────┘
+│ • proj/(sub/)*.md  │
+└────────────────────┘
+```
+
+## Data Directory Layout
+
+All global settings and project knowledge live under a single root directory (`--data-dir` / `AI_KNOWLEDGE_DIR`, defaulting to `./data`):
+
+```text
+<data_dir>/
+├── config.yaml                 # Global settings (server, auth vault, Ollama, Confluence profiles)
+├── big-project/
+│   ├── config.yaml             # Project marker + durable project/subproject configuration
+│   ├── knowledge.db            # Local-only SQLite DB (WAL mode; rebuildable from disk)
+│   ├── _assets/                # Active images & attachments referenced by live/draft docs
+│   ├── architecture.md         # Root-level document
+│   ├── billing-service/        # Subproject (every non-hidden, non-_assets subfolder)
+│   │   ├── overview.md
+│   │   └── invoicing.md
+│   └── auth-service/
+│       └── tokens.md
+└── side-project/
+    ├── config.yaml
+    ├── knowledge.db
+    └── notes.md
+```
+
+## Planned Tech Stack
+
+| Layer | Technology |
+| --- | --- |
+| HTTP Server & Runtime | `axum`, `tokio` |
+| Web UI | `askama` (compile-time HTML templates), vendored **HTMX** embedded via `rust-embed` (zero Node build) |
+| Database & Search | `rusqlite` (bundled SQLite + FTS5), `sqlite-vec`, local Ollama (`embeddinggemma:300m`) |
+| MCP Server | `rmcp` (Streamable HTTP transport at `/mcp`) |
+| Markdown & Confluence | `pulldown-cmark`, `quick-xml` / `scraper` / `html5ever` |
+| Versioning & Watcher | `blake3`, `zstd`, `diffy` / `similar`, `notify` + `notify-debouncer-mini` |
+| Security & Crypto | `argon2`, `chacha20poly1305` / `aes-gcm`, `ed25519-dalek`, `hmac` + `sha2`, `zeroize`; `@noble/*` in browser |
+
+## Implementation Roadmap
+
+Development is organized into 10 incremental phases so the base Web UI ships in Phase 1 and serves as the review harness for every subsequent phase:
+
+| Phase | Focus | Spec / Status |
+| --- | --- | --- |
+| **Phase 1** | Core Storage, Discovery & Base Web UI | [`plan/phase-1/spec.md`](plan/phase-1/spec.md) — Spec ready |
+| **Phase 2** | Automated Project Health Recovery | Planned |
+| **Phase 3** | Confluence-Flavored Markdown (CFM) Renderer | Planned |
+| **Phase 4** | Merkle DAG History, Concurrency, Drafts & Attachments | Planned |
+| **Phase 5** | Auth, Request Signing & Vault Encryption | Planned |
+| **Phase 6** | Live File Watcher (`external_fs` commits & rename detection) | Planned |
+| **Phase 7** | MCP Server (Streamable HTTP `/mcp`) | Planned |
+| **Phase 8** | Confluence Cloud Sync, Drift & Publishing | Planned |
+| **Phase 9** | Hybrid Search (FTS5 + Ollama `sqlite-vec` + RRF) | Planned |
+| **Phase 10** | Zero-Downtime Embedding Model Switching | Planned |
+
+## Documentation
+
+- [`notes.md`](notes.md) — Complete system design, security model, Confluence sync workflow, SQLite schema, MCP tool surface, and 10-phase roadmap.
+- [`plan/phase-1/spec.md`](plan/phase-1/spec.md) — Detailed Phase 1 specification (crate layout, CLI, YAML schemas, SQLite v1 migrations, GFM renderer, HTTP routes, and acceptance criteria).
+
+## License
+
+This project is licensed under the [Elastic License 2.0](LICENSE).
