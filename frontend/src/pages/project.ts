@@ -33,12 +33,15 @@ function formatRelative(diffSeconds: number): string {
 }
 
 function formatAbsolute(date: Date): string {
-  const hh = pad2(date.getHours());
+  const hours24 = date.getHours();
+  const period = hours24 >= 12 ? "PM" : "AM";
+  const hours12 = hours24 % 12 === 0 ? 12 : hours24 % 12;
+  const hh = pad2(hours12);
   const mm = pad2(date.getMinutes());
   const dd = pad2(date.getDate());
   const mmm = MONTHS[date.getMonth()] ?? "";
   const yyyy = date.getFullYear();
-  return `${hh}:${mm} ${dd} ${mmm} ${yyyy}`;
+  return `${hh}:${mm} ${period} ${dd} ${mmm} ${yyyy}`;
 }
 
 function updateRelativeTimestamps(root: ParentNode): void {

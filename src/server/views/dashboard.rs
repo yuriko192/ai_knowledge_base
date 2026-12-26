@@ -33,13 +33,15 @@ pub fn render_dashboard(shell: &ShellContext) -> Markup {
                                 div class="project-card-slug" { (p.slug) }
                             }
                             @match p.health {
-                                ProjectHealth::Healthy => span class="badge badge-ok" { "Healthy" },
+                                ProjectHealth::Healthy => {}
                                 ProjectHealth::Warning => span class="badge badge-warning" { "Warning" },
                                 ProjectHealth::Error => span class="badge badge-error" { "Error" },
                             }
                         }
                         div class="project-card-meta" {
-                            span { (p.subprojects.len()) " subproject(s)" }
+                            @if !p.subprojects.is_empty() {
+                                span { (p.subprojects.len()) " subproject(s)" }
+                            }
                             span { (p.document_count) " document(s)" }
                         }
                         @if !p.issues.is_empty() {

@@ -163,11 +163,9 @@ pub fn render_project_overview(
             }
         }
 
-        section class="card" {
-            h2 style="margin: 0 0 12px; font-size: 16px;" { "Subprojects" }
-            @if summary.subprojects.is_empty() {
-                p class="page-subtitle" { "No subprojects yet. Any non-hidden directory (except _assets/) inside this project is discovered as a subproject." }
-            } @else {
+        @if !summary.subprojects.is_empty() {
+            section class="card" {
+                h2 style="margin: 0 0 12px; font-size: 16px;" { "Subprojects" }
                 table class="data-table" {
                     thead {
                         tr {
