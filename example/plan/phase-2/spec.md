@@ -31,7 +31,7 @@ Phase 1 reports broken projects and leaves the repair to the user. Phase 2 adds 
 ## 2. Issues & Recovery Actions
 
 ### 2.1 Fix First: Unavailable Databases Are Reported as Corrupted
-**Implemented** together with the [Phase 1 gaps](../phase-1/gaps.md). Before that, every failure to open `knowledge.db` was reported as `CorruptedDatabase`:
+**Implemented.** Before that, every failure to open `knowledge.db` was reported as `CorruptedDatabase`:
 
 | Cause | Reported before | Would a rebuild be right? |
 | --- | --- | --- |

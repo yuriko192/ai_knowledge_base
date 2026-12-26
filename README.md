@@ -115,7 +115,6 @@ Development is organized into 12 incremental phases so the base Web UI ships in 
 - [`notes.md`](example/plan/notes.md) — Complete system design, security model, Confluence sync workflow, SQLite schema, MCP tool surface, and 12-phase roadmap.
 - [`plan/phase-1/spec.md`](example/plan/phase-1/spec.md) — Detailed Phase 1 specification (crate layout, CLI, YAML schemas, SQLite migrations, GFM renderer, HTTP routes, and acceptance criteria).
 - [`plan/phase-2/spec.md`](example/plan/phase-2/spec.md) — Phase 2 specification (one-click recovery for broken projects).
-- [`plan/phase-1/gaps.md`](example/plan/phase-1/gaps.md) and [`plan/phase-2/gaps.md`](example/plan/phase-2/gaps.md) — Differences found between the code and the specs, with their status.
 
 ## License
 
