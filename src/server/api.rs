@@ -40,7 +40,6 @@ fn hx_refresh() -> Response {
     resp
 }
 
-#[derive(PartialEq, Eq)]
 enum ContentType {
     Json,
     FormUrlEncoded,
@@ -79,8 +78,8 @@ impl ContentType {
 fn parse_payload<T: DeserializeOwned>(headers: &HeaderMap, body: &Bytes) -> Result<T> {
     match ContentType::from_headers(headers) {
         ContentType::Json => parse_json(body),
-        // Clients that omit or mislabel the header have always been read as forms.
-        _ => parse_form(body),
+        ContentType::FormUrlEncoded => parse_form(body),
+        _ => Err(EngineError::UnsupportedContentType),
     }
 }
 
@@ -245,44 +244,46 @@ pub async fn update_project_config(
     body: Bytes,
 ) -> Result<Response> {
     let slug = state.engine.resolve_project_slug(&project_id).await?;
-    let updated: ProjectConfig = if ContentType::from_headers(&headers) == ContentType::Json {
-        parse_json(&body)?
-    } else {
-        let existing = state.engine.get_project_config(&slug).await?;
-        let pairs = parse_form_pairs(&body);
-        let mut name = existing.name.clone();
-        let mut default_confluence_profile: Option<String> = None;
-        let mut subprojects: BTreeMap<String, SubprojectConfig> = BTreeMap::new();
+    let updated: ProjectConfig = match ContentType::from_headers(&headers) {
+        ContentType::Json => parse_json(&body)?,
+        ContentType::FormUrlEncoded => {
+            let existing = state.engine.get_project_config(&slug).await?;
+            let pairs = parse_form_pairs(&body);
+            let mut name = existing.name.clone();
+            let mut default_confluence_profile: Option<String> = None;
+            let mut subprojects: BTreeMap<String, SubprojectConfig> = BTreeMap::new();
 
-        for (k, v) in pairs {
-            if k == "name" {
-                name = v;
-            } else if k == "default_confluence_profile" {
-                let trimmed = v.trim().to_string();
-                default_confluence_profile = if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(trimmed)
-                };
-            } else if let Some(sp_key) = k.strip_prefix("subproject_name:") {
-                let trimmed = v.trim();
-                if !trimmed.is_empty() {
-                    subprojects.insert(
-                        sp_key.to_string(),
-                        SubprojectConfig {
-                            name: trimmed.to_string(),
-                        },
-                    );
+            for (k, v) in pairs {
+                if k == "name" {
+                    name = v;
+                } else if k == "default_confluence_profile" {
+                    let trimmed = v.trim().to_string();
+                    default_confluence_profile = if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed)
+                    };
+                } else if let Some(sp_key) = k.strip_prefix("subproject_name:") {
+                    let trimmed = v.trim();
+                    if !trimmed.is_empty() {
+                        subprojects.insert(
+                            sp_key.to_string(),
+                            SubprojectConfig {
+                                name: trimmed.to_string(),
+                            },
+                        );
+                    }
                 }
             }
-        }
 
-        ProjectConfig {
-            name,
-            default_confluence_profile,
-            embeddings: existing.embeddings,
-            subprojects,
+            ProjectConfig {
+                name,
+                default_confluence_profile,
+                embeddings: existing.embeddings,
+                subprojects,
+            }
         }
+        _ => return Err(EngineError::UnsupportedContentType),
     };
 
     let saved = state.engine.update_project_config(&slug, updated).await?;

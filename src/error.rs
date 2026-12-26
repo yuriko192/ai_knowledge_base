@@ -16,6 +16,11 @@ pub enum EngineError {
     #[error("Invalid configuration: {0}")]
     InvalidConfig(String),
 
+    #[error(
+        "Unsupported content type: expected application/json or application/x-www-form-urlencoded"
+    )]
+    UnsupportedContentType,
+
     #[error("Project not found: {0}")]
     ProjectNotFound(String),
 
@@ -65,6 +70,7 @@ impl EngineError {
             Self::ProjectNotFound(_) | Self::SubprojectNotFound(_) | Self::DocumentNotFound(_) => {
                 "NOT_FOUND"
             }
+            Self::UnsupportedContentType => "UNSUPPORTED_MEDIA_TYPE",
             Self::ProjectUnhealthy { .. } => "PROJECT_UNHEALTHY",
             Self::AlreadyExists(_) => "ALREADY_EXISTS",
             Self::UnsupportedSchemaVersion { .. } | Self::DatabaseCorruption(_) => {
@@ -80,6 +86,7 @@ impl EngineError {
             Self::ProjectNotFound(_) | Self::SubprojectNotFound(_) | Self::DocumentNotFound(_) => {
                 StatusCode::NOT_FOUND
             }
+            Self::UnsupportedContentType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::ProjectUnhealthy { .. } => StatusCode::SERVICE_UNAVAILABLE,
             Self::AlreadyExists(_) => StatusCode::CONFLICT,
             Self::UnsupportedSchemaVersion { .. }
@@ -92,7 +99,7 @@ impl EngineError {
 
     pub fn exit_code(&self) -> i32 {
         match self {
-            Self::InvalidPath(_) | Self::InvalidConfig(_) => 2,
+            Self::InvalidPath(_) | Self::InvalidConfig(_) | Self::UnsupportedContentType => 2,
             Self::ProjectNotFound(_) | Self::SubprojectNotFound(_) | Self::DocumentNotFound(_) => 3,
             Self::AlreadyExists(_) => 4,
             Self::ProjectUnhealthy { .. } => 5,

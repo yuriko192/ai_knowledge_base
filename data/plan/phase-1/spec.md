@@ -570,6 +570,7 @@ pub struct AppState {
 | Variant | Code | HTTP Status | When Returned |
 | --- | --- | --- | --- |
 | `InvalidPath` / `InvalidConfig` | `INVALID_INPUT` | `400` | Path traversal, reserved `_assets`/hidden path, non-`.md` doc path, invalid YAML/name |
+| `UnsupportedContentType` | `UNSUPPORTED_MEDIA_TYPE` | `415` | Request body is not `application/json` or `application/x-www-form-urlencoded` |
 | `ProjectNotFound` / `SubprojectNotFound` / `DocumentNotFound` | `NOT_FOUND` | `404` | Unknown project slug, subproject ID, or document ID/path |
 | `ProjectUnhealthy` | `PROJECT_UNHEALTHY` | `503` | Operation attempted on a project in `Error` health state |
 | `AlreadyExists` | `ALREADY_EXISTS` | `409` | Creating a project, subproject, or document at an existing path |
