@@ -40,29 +40,39 @@ fn hx_refresh() -> Response {
     resp
 }
 
-fn is_json_content_type(headers: &HeaderMap) -> bool {
+fn media_type(headers: &HeaderMap) -> &str {
     headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|ct| ct.contains("application/json"))
+        .and_then(|ct| ct.split(';').next())
+        .map(str::trim)
+        .unwrap_or_default()
 }
 
 /// Parses either `application/json` or `application/x-www-form-urlencoded` payloads cleanly.
 fn parse_payload<T: DeserializeOwned>(headers: &HeaderMap, body: &Bytes) -> Result<T> {
-    if is_json_content_type(headers) {
-        serde_json::from_slice(body)
-            .map_err(|e| EngineError::InvalidConfig(format!("invalid JSON payload: {e}")))
-    } else {
-        let parsed = parse_form_pairs(body);
-        let json_val = serde_json::Value::Object(
-            parsed
-                .into_iter()
-                .map(|(k, v)| (k, serde_json::Value::String(v)))
-                .collect(),
-        );
-        serde_json::from_value(json_val)
-            .map_err(|e| EngineError::InvalidConfig(format!("invalid form payload: {e}")))
+    match media_type(headers) {
+        "application/json" => parse_json(body),
+        "application/x-www-form-urlencoded" => parse_form(body),
+        // Clients that omit or mislabel the header have always been read as forms.
+        _ => parse_form(body),
     }
+}
+
+fn parse_json<T: DeserializeOwned>(body: &Bytes) -> Result<T> {
+    serde_json::from_slice(body)
+        .map_err(|e| EngineError::InvalidConfig(format!("invalid JSON payload: {e}")))
+}
+
+fn parse_form<T: DeserializeOwned>(body: &Bytes) -> Result<T> {
+    let json_val = serde_json::Value::Object(
+        parse_form_pairs(body)
+            .into_iter()
+            .map(|(k, v)| (k, serde_json::Value::String(v)))
+            .collect(),
+    );
+    serde_json::from_value(json_val)
+        .map_err(|e| EngineError::InvalidConfig(format!("invalid form payload: {e}")))
 }
 
 fn parse_form_pairs(body: &Bytes) -> Vec<(String, String)> {
@@ -210,9 +220,8 @@ pub async fn update_project_config(
     body: Bytes,
 ) -> Result<Response> {
     let slug = state.engine.resolve_project_slug(&project_id).await?;
-    let updated: ProjectConfig = if is_json_content_type(&headers) {
-        serde_json::from_slice(&body)
-            .map_err(|e| EngineError::InvalidConfig(format!("invalid JSON payload: {e}")))?
+    let updated: ProjectConfig = if media_type(&headers) == "application/json" {
+        parse_json(&body)?
     } else {
         let existing = state.engine.get_project_config(&slug).await?;
         let pairs = parse_form_pairs(&body);
