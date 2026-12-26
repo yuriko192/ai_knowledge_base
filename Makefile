@@ -1,8 +1,8 @@
 .PHONY: help install build build-frontend build-release typecheck serve run dev init status clean
 
-DATA_DIR ?= ./data
+DATA_DIR ?= ./example
 HOST ?=
-PORT ?=
+PORT ?= 6901
 
 SERVE_ARGS := --data-dir "$(DATA_DIR)"
 ifneq ($(HOST),)
@@ -37,10 +37,10 @@ serve: ## Run the server without rebuilding frontend (override DATA_DIR, HOST, P
 
 run: build-frontend serve ## Build frontend and run the server (override DATA_DIR, HOST, PORT)
 
-dev: ## Watch frontend assets and run the server
+dev: ## Watch frontend assets and restart the server on Rust changes
 	@trap 'kill 0' EXIT INT TERM; \
 	pnpm --dir frontend dev & \
-	$(MAKE) serve
+	sh scripts/dev-serve.sh $(SERVE_ARGS)
 
 init: ## Initialize DATA_DIR and default config.yaml
 	cargo run -- init --data-dir "$(DATA_DIR)"

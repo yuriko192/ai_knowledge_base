@@ -37,10 +37,7 @@ pub async fn serve_static(Path(path): Path<String>) -> Response {
                 header::CONTENT_TYPE,
                 HeaderValue::from_static(content_type_for(trimmed)),
             );
-            headers.insert(
-                header::CACHE_CONTROL,
-                HeaderValue::from_static("no-cache"),
-            );
+            headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
             resp
         }
         None => (StatusCode::NOT_FOUND, "Not Found").into_response(),

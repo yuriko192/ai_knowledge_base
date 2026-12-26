@@ -4,11 +4,11 @@
   "type": "module",
   "scripts": {
     "build": "pnpm run build:js && pnpm run build:css",
-    "build:js": "esbuild src/app.ts --bundle --minify --target=es2022 --outfile=../static/dist/app.js",
-    "build:css": "sass styles/app.scss ../static/dist/app.css --style=compressed --no-source-map",
+    "build:js": "esbuild src/app.ts src/pages/*.ts --bundle --minify --target=es2022 --outdir=../static/dist --outbase=src",
+    "build:css": "sass styles/app.scss:../static/dist/app.css styles/pages:../static/dist/pages --style=compressed --no-source-map",
     "dev": "pnpm run --parallel \"/^dev:/\"",
-    "dev:js": "esbuild src/app.ts --bundle --sourcemap --target=es2022 --outfile=../static/dist/app.js --watch",
-    "dev:css": "sass styles/app.scss ../static/dist/app.css --watch",
+    "dev:js": "esbuild src/app.ts src/pages/*.ts --bundle --sourcemap --target=es2022 --outdir=../static/dist --outbase=src --watch",
+    "dev:css": "sass styles/app.scss:../static/dist/app.css styles/pages:../static/dist/pages --watch",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

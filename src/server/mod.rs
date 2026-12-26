@@ -1,5 +1,6 @@
 mod api;
 mod assets;
+mod links;
 mod pages;
 mod server;
 pub mod views;

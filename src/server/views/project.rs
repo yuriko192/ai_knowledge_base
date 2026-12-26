@@ -2,12 +2,20 @@ use maud::{Markup, html};
 
 use crate::{
     config::ProjectConfig,
-    discovery::{DiscoveredProjectSummary, IssueSeverity, ProjectHealth},
+    discovery::{DiscoveredProjectSummary, IssueSeverity, SubprojectInfo},
     document::DocumentRecord,
-    server::views::layout::{ShellContext, render_shell},
+    ordering::{ProjectEntry, ordered_children},
+    server::views::{
+        components::inline_rename_name_heading,
+        icons,
+        layout::{WebpageContext, render_webpage},
+    },
 };
 
-pub fn render_project_error(shell: &ShellContext, summary: &DiscoveredProjectSummary) -> Markup {
+pub fn render_project_error(
+    webpage: &WebpageContext,
+    summary: &DiscoveredProjectSummary,
+) -> Markup {
     let content = html! {
         div class="page-header" {
             div {
@@ -52,104 +60,103 @@ pub fn render_project_error(shell: &ShellContext, summary: &DiscoveredProjectSum
         }
     };
 
-    render_shell(shell, content)
+    render_webpage(webpage, content)
 }
 
-pub fn render_project_overview(
-    shell: &ShellContext,
+fn entry_icon(entry: ProjectEntry<'_>) -> Markup {
+    match entry {
+        ProjectEntry::Document(_) => icons::document(),
+        ProjectEntry::Subproject(_) => icons::folder(),
+    }
+}
+
+fn render_contents_section(
     summary: &DiscoveredProjectSummary,
+    parent: Option<&str>,
     docs: &[DocumentRecord],
+    new_doc_href: &str,
 ) -> Markup {
-    let content = html! {
-        div class="page-header" {
-            div {
-                h1 { (summary.name) }
-                p class="page-subtitle" {
-                    code class="mono" { (summary.slug) }
-                    @match summary.health {
-                        ProjectHealth::Healthy => span class="badge badge-ok" { "Healthy" },
-                        ProjectHealth::Warning => span class="badge badge-warning" { "Warning" },
-                        ProjectHealth::Error => span class="badge badge-error" { "Error" },
-                    }
-                    span { (summary.subprojects.len()) " subproject(s)" }
-                    span { (summary.document_count) " document(s)" }
-                }
-            }
-            div class="page-actions" {
-                button type="button" class="btn" data-toggle-target="new-subproject-panel" { "+ New Subproject" }
-                a href=(format!("/projects/{}/settings", summary.slug)) class="btn" { "Settings" }
-                a href=(format!("/projects/{}/new", summary.slug)) class="btn btn-primary" { "+ New Document" }
-            }
-        }
-
+    let project_id = &summary.id;
+    let entries = ordered_children(parent, &summary.subprojects, docs, &summary.order);
+    html! {
         section class="card" {
-            h2 style="margin: 0 0 12px; font-size: 16px;" { "Documents" }
-            @if docs.is_empty() {
+            @if entries.is_empty() {
                 div class="empty-state" {
-                    h2 { "No documents yet" }
+                    h2 { "Nothing here yet" }
                     p { "Create a live Markdown document to get started." }
-                    a href=(format!("/projects/{}/new", summary.slug)) class="btn btn-primary" { "+ New Document" }
+                    a href=(new_doc_href) class="btn btn-primary" { "+ New Document" }
                 }
-            } @else {
-                table class="data-table" {
-                    thead {
-                        tr {
-                            th { "Title" }
-                            th { "Path" }
-                            th { "Tags" }
-                            th { "Updated" }
-                        }
-                    }
-                    tbody {
-                        @for doc in docs {
-                            tr {
-                                td {
-                                    a href=(format!("/projects/{}/doc/{}", summary.slug, doc.id)) {
-                                        strong { (doc.title) }
-                                    }
-                                }
-                                td class="mono" { (doc.rel_path) }
-                                td {
-                                    @if !doc.tags.is_empty() {
-                                        div class="tag-list" {
-                                            @for tag in &doc.tags {
-                                                span class="badge badge-neutral" { (tag) }
-                                            }
-                                        }
-                                    }
-                                }
-                                td class="mono" { (doc.updated_at) }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        section class="card" {
-            h2 style="margin: 0 0 12px; font-size: 16px;" { "Subprojects" }
-            @if summary.subprojects.is_empty() {
-                p class="page-subtitle" { "No subprojects yet. Any non-hidden directory (except _assets/) inside this project is discovered as a subproject." }
             } @else {
                 table class="data-table" {
                     thead {
                         tr {
                             th { "Name" }
-                            th { "Relative Path" }
-                            th { "Actions" }
+                            th { "Tags" }
+                            th { "Last Update" }
                         }
                     }
-                    tbody {
-                        @for sub in &summary.subprojects {
-                            tr {
-                                td { strong { (sub.name) } }
-                                td class="mono" { (sub.relative_path) }
+                    tbody
+                        data-order-list
+                        data-order-project=(project_id)
+                        data-order-parent=(parent.unwrap_or_default())
+                    {
+                        @for entry in entries {
+                            @let (href, name, tags, updated_at) = match entry {
+                                ProjectEntry::Document(doc) => {
+                                    let doc_id = &doc.id;
+                                    (
+                                    format!("/projects/{project_id}/doc/{doc_id}"),
+                                    &doc.title,
+                                    doc.tags.as_slice(),
+                                    &doc.updated_at,
+                                    )
+                                }
+                                ProjectEntry::Subproject(sub) => {
+                                    let sub_id = &sub.id;
+                                    (
+                                    format!("/projects/{project_id}/subprojects/{sub_id}"),
+                                    &sub.name,
+                                    &[][..],
+                                    &sub.updated_at,
+                                    )
+                                }
+                            };
+                            tr class="clickable-row" data-href=(href) data-order-item=(entry.path()) {
                                 td {
-                                    a
-                                        href=(format!("/projects/{}/new?subproject={}", summary.slug, sub.id))
-                                        class="btn btn-sm"
+                                    div class="entry-cell" {
+                                        span
+                                            class="entry-drag-handle"
+                                            draggable="true"
+                                            data-order-handle
+                                            title="Drag to reorder"
+                                            aria-hidden="true"
+                                        {
+                                            "⠿"
+                                        }
+                                        (entry_icon(entry))
+                                        div class="doc-title-cell" {
+                                            a href=(href) { strong { (name) } }
+                                            span class="doc-path mono" { (entry.file_name()) }
+                                        }
+                                    }
+                                }
+                                td {
+                                    @if !tags.is_empty() {
+                                        div class="tag-list" {
+                                            @for tag in tags {
+                                                span class="badge badge-neutral" { (tag) }
+                                            }
+                                        }
+                                    }
+                                }
+                                td {
+                                    time
+                                        class="doc-updated"
+                                        data-relative-time
+                                        datetime=(updated_at)
+                                        title=(updated_at)
                                     {
-                                        "+ New Doc"
+                                        (updated_at)
                                     }
                                 }
                             }
@@ -158,16 +165,120 @@ pub fn render_project_overview(
                 }
             }
         }
+    }
+}
+
+pub fn render_project_overview(
+    webpage: &WebpageContext,
+    summary: &DiscoveredProjectSummary,
+    docs: &[DocumentRecord],
+    project_path: &str,
+) -> Markup {
+    let project_id = &summary.id;
+    let new_doc_href = format!("/projects/{project_id}/new");
+
+    let content = html! {
+        div class="page-header" {
+            div {
+                (inline_rename_name_heading(
+                    &summary.name,
+                    "changing name from",
+                    "Rename project",
+                    &format!("/api/projects/{project_id}/rename"),
+                    None,
+                ))
+                p class="page-subtitle" {
+                    code class="mono" { (project_path) }
+                }
+            }
+            div class="page-actions" {
+                a href=(format!("/projects/{project_id}/settings")) class="btn" { "Settings" }
+                div class="menu-anchor" {
+                    button
+                        type="button"
+                        class="btn btn-primary"
+                        data-menu-toggle="project-page-add-menu"
+                        aria-haspopup="menu"
+                        aria-expanded="false"
+                        aria-controls="project-page-add-menu"
+                    {
+                        "+ New"
+                    }
+                    div
+                        id="project-page-add-menu"
+                        class="dropdown-menu"
+                        role="menu"
+                        hidden
+                    {
+                        a
+                            href=(new_doc_href)
+                            class="dropdown-menu-item"
+                            role="menuitem"
+                        {
+                            "New Document"
+                        }
+                        button
+                            type="button"
+                            class="dropdown-menu-item"
+                            role="menuitem"
+                            data-open-modal="new-subproject-modal"
+                            data-menu-close
+                        {
+                            "New Subproject"
+                        }
+                    }
+                }
+            }
+        }
+
+        (render_contents_section(summary, None, docs, &new_doc_href))
     };
 
-    render_shell(shell, content)
+    render_webpage(webpage, content)
+}
+
+pub fn render_subproject_overview(
+    webpage: &WebpageContext,
+    summary: &DiscoveredProjectSummary,
+    subproject: &SubprojectInfo,
+    docs: &[DocumentRecord],
+    subproject_path: &str,
+) -> Markup {
+    let project_id = &summary.id;
+    let subproject_id = &subproject.id;
+    let new_doc_href = format!("/projects/{project_id}/new?subproject={subproject_id}");
+    let content = html! {
+        div class="page-header" {
+            div {
+                (inline_rename_name_heading(
+                    &subproject.name,
+                    "changing name from",
+                    "Rename subproject",
+                    &format!("/api/projects/{project_id}/subprojects/rename"),
+                    Some(("subproject_id", subproject.id.as_str())),
+                ))
+                p class="page-subtitle" {
+                    code class="mono" { (subproject_path) }
+                }
+            }
+            div class="page-actions" {
+                a href=(new_doc_href) class="btn btn-primary" { "+ New Document" }
+            }
+        }
+
+        (render_contents_section(summary, Some(&subproject.id), docs, &new_doc_href))
+    };
+
+    render_webpage(webpage, content)
 }
 
 pub fn render_project_settings(
-    shell: &ShellContext,
+    webpage: &WebpageContext,
     summary: &DiscoveredProjectSummary,
     config: &ProjectConfig,
+    config_path: &str,
 ) -> Markup {
+    let project_id = &summary.id;
     // Merge discovered subprojects with configured keys so user can edit all display names.
     let mut subproject_keys = std::collections::BTreeMap::<String, String>::new();
     for sp in &summary.subprojects {
@@ -179,25 +290,28 @@ pub fn render_project_settings(
         subproject_keys.insert(sp.relative_path.clone(), configured_name);
     }
     for (k, v) in &config.subprojects {
-        subproject_keys.entry(k.clone()).or_insert_with(|| v.name.clone());
+        subproject_keys
+            .entry(k.clone())
+            .or_insert_with(|| v.name.clone());
     }
 
     let content = html! {
         div class="page-header" {
             div {
                 h1 { "Project Settings" }
-                p class="page-subtitle" {
-                    "Edits " code class="mono" { (summary.slug) "/config.yaml" } " atomically."
+                p class="page-subtitle settings-config-note" {
+                    span { "Changes will be saved to" }
+                    code class="mono" { (config_path) }
                 }
             }
             div class="page-actions" {
-                a href=(format!("/projects/{}", summary.slug)) class="btn" { "Back to Project" }
+                a href=(format!("/projects/{project_id}")) class="btn" { "Back to Project" }
             }
         }
 
         form
             class="card form-stack"
-            hx-put=(format!("/api/projects/{}/config", summary.slug))
+            hx-put=(format!("/api/projects/{project_id}/config"))
             hx-swap="none"
         {
             div class="form-error" data-form-error hidden {}
@@ -211,7 +325,7 @@ pub fn render_project_settings(
                     label for="cfg-profile" { "Default Confluence Profile" }
                     select id="cfg-profile" name="default_confluence_profile" {
                         option value="" selected[config.default_confluence_profile.is_none()] { "None" }
-                        @for prof in &shell.confluence_profiles {
+                        @for prof in &webpage.confluence_profiles {
                             option
                                 value=(prof)
                                 selected[config.default_confluence_profile.as_deref() == Some(prof.as_str())]
@@ -220,7 +334,7 @@ pub fn render_project_settings(
                             }
                         }
                         @if let Some(current) = &config.default_confluence_profile {
-                            @if !shell.confluence_profiles.contains(current) {
+                            @if !webpage.confluence_profiles.contains(current) {
                                 option value=(current) selected { (current) " (unknown)" }
                             }
                         }
@@ -255,11 +369,11 @@ pub fn render_project_settings(
             }
 
             div class="form-actions" {
-                button type="submit" class="btn btn-primary" { "Save config.yaml" }
-                a href=(format!("/projects/{}", summary.slug)) class="btn" { "Cancel" }
+                button type="submit" class="btn btn-primary" { "Save Config" }
+                a href=(format!("/projects/{project_id}")) class="btn" { "Cancel" }
             }
         }
     };
 
-    render_shell(shell, content)
+    render_webpage(webpage, content)
 }

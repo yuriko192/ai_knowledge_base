@@ -2,14 +2,14 @@
 
 A local-first knowledge and document management server built in **Rust** for both **humans** and **AI agents** to store, search, review, and update project documentation.
 
-> **Project Status:** Design & specification phase. The full system design is documented in [`notes.md`](notes.md), and the Phase 1 implementation specification is ready in [`plan/phase-1/spec.md`](plan/phase-1/spec.md).
+> **Project Status:** Phase 1 is implemented, and more automated tests are planned. The full system design is documented in [`notes.md`](example/plan/notes.md), and Phase 1 is specified in [`plan/phase-1/spec.md`](example/plan/phase-1/spec.md).
 
 ## Key Features
 
 - **Single Local-Network Server**: Runs as one Rust binary (`http://<LAN>:6900`) serving both a **Web UI** (`/`, `/api/*`, powered by `maud` + HTMX v2 + embedded TS/SCSS bundles with zero runtime Node/CDN dependencies) and a **Streamable HTTP MCP Server** (`/mcp`) for concurrent AI agent connections.
 - **Files First, Rebuildable Index**: Documents live as plain `.md` files on disk inside a single configurable data directory (`AI_KNOWLEDGE_DIR`), backed by an isolated local-only per-project SQLite database (`knowledge.db`) that can always be rebuilt from disk without affecting other projects.
 - **Confluence-Flavored Markdown (CFM)**: Standard GFM + YAML frontmatter + Confluence directives (`:::info`, `:::expand`, `:status`, `:jira`, `::toc`) + lossless HTML/XML escape hatches, with all comment text rendered visibly and script-content warnings for unsafe markup.
-- **Direct Agent Edits with Full Auditability**: Supports both **Live** and **Draft** editing (with **Code Only**, **Side by Side**, and **Preview** editor modes), `_assets/` attachment management, two-layer concurrency control (`expected_hash` optimistic locking + non-blocking per-file locks), and a **BLAKE3 content-addressed Merkle DAG** with activity feeds, side-by-side diffs, and one-click commit or file revert.
+- **Direct Agent Edits with Full Auditability**: Supports both **Live** and **Draft** editing (with **Code Only**, **Side by Side**, and **Preview** editor modes), inline document renaming, a **Move File popup** (project selector + navigable directory picker) for moving documents within a project (preserving document ID) or across projects (add-then-delete), `_assets/` attachment management, two-layer concurrency control (`expected_hash` optimistic locking + non-blocking per-file locks), and a **BLAKE3 content-addressed Merkle DAG** with activity feeds, side-by-side diffs, and one-click commit or file revert.
 - **Hybrid Search**: Combines SQLite **FTS5** (BM25) full-text search and semantic vector search (**`sqlite-vec`** + local **Ollama** `embeddinggemma:300m`) ranked with Reciprocal Rank Fusion (RRF), with automatic offline backfill.
 - **Confluence Cloud Bi-Directional Sync**: Manual single-page URL import, periodic encrypted non-destructive drift polling (Live & Draft), 3-way diffs, scoped single-agent revocable merge tokens for assisted merges, and human-triggered Draft/Live publishing.
 - **Customizable Web UI Themes**: Built-in Light, Dark, and System themes plus user-defined CSS-token themes stored in `<data_dir>/themes/` with a live Web UI Theme Editor, YAML import/export, and zero-FOUC switching.
@@ -51,15 +51,17 @@ A local-first knowledge and document management server built in **Rust** for bot
 
 ## Data Directory Layout
 
-All global settings and project knowledge live under a single root directory (`--data-dir` / `AI_KNOWLEDGE_DIR`, defaulting to `./data`):
+All global settings and project knowledge live under a single root directory (`--data-dir` / `AI_KNOWLEDGE_DIR`, defaulting to `./data`). In this repository, `make` uses [`example/`](example/), which holds the project's own plans:
 
 ```text
 <data_dir>/
 ├── config.yaml                 # Global settings (server, UI theme, auth vault, Ollama, Confluence profiles)
+├── global.db                   # Local-only project folder to UUID mapping
 ├── themes/                     # Optional custom Web UI theme definitions (*.yaml)
 ├── big-project/
 │   ├── config.yaml             # Project marker + durable project/subproject configuration
 │   ├── knowledge.db            # Local-only SQLite DB (WAL mode; rebuildable from disk)
+│   ├── _index.md               # Optional order of the sidebar and project pages
 │   ├── _assets/                # Active images & attachments referenced by live/draft docs
 │   ├── architecture.md         # Root-level document
 │   ├── billing-service/        # Subproject (every non-hidden, non-_assets subfolder)
@@ -72,6 +74,8 @@ All global settings and project knowledge live under a single root directory (`-
     ├── knowledge.db
     └── notes.md
 ```
+
+The root `config.yaml` is not tracked by Git, because it will hold encrypted credentials. The app creates it with defaults on first run, or you can copy [`example/config.yaml.template`](example/config.yaml.template).
 
 ## Planned Tech Stack
 
@@ -88,11 +92,11 @@ All global settings and project knowledge live under a single root directory (`-
 
 ## Implementation Roadmap
 
-Development is organized into 11 incremental phases so the base Web UI ships in Phase 1 and serves as the review harness for every subsequent phase:
+Development is organized into 12 incremental phases so the base Web UI ships in Phase 1 and serves as the review harness for every subsequent phase:
 
 | Phase | Focus | Spec / Status |
 | --- | --- | --- |
-| **Phase 1** | Core Storage, Discovery & Base Web UI | [`plan/phase-1/spec.md`](plan/phase-1/spec.md) — Spec ready |
+| **Phase 1** | Core Storage, Discovery & Base Web UI | [`plan/phase-1/spec.md`](example/plan/phase-1/spec.md) — Implemented |
 | **Phase 2** | Automated Project Health Recovery | Planned |
 | **Phase 3** | Confluence-Flavored Markdown (CFM) Renderer | Planned |
 | **Phase 4** | Merkle DAG History, Concurrency, Drafts & Attachments | Planned |
@@ -101,13 +105,14 @@ Development is organized into 11 incremental phases so the base Web UI ships in 
 | **Phase 7** | MCP Server (Streamable HTTP `/mcp`) | Planned |
 | **Phase 8** | Confluence Cloud Sync, Drift & Publishing | Planned |
 | **Phase 9** | Hybrid Search (FTS5 + Ollama `sqlite-vec` + RRF) | Planned |
-| **Phase 10** | Zero-Downtime Embedding Model Switching | Planned |
+| **Phase 10** | Performance: Partial Page Rendering & Sidebar Refresh | Planned |
 | **Phase 11** | Custom Web UI Themes | Planned |
+| **Phase 12** | Zero-Downtime Embedding Model Switching | Planned |
 
 ## Documentation
 
-- [`notes.md`](notes.md) — Complete system design, security model, Confluence sync workflow, SQLite schema, MCP tool surface, and 11-phase roadmap.
-- [`plan/phase-1/spec.md`](plan/phase-1/spec.md) — Detailed Phase 1 specification (crate layout, CLI, YAML schemas, SQLite v1 migrations, GFM renderer, HTTP routes, and acceptance criteria).
+- [`notes.md`](example/plan/notes.md) — Complete system design, security model, Confluence sync workflow, SQLite schema, MCP tool surface, and 12-phase roadmap.
+- [`plan/phase-1/spec.md`](example/plan/phase-1/spec.md) — Detailed Phase 1 specification (crate layout, CLI, YAML schemas, SQLite migrations, GFM renderer, HTTP routes, and acceptance criteria).
 
 ## License
 

@@ -1,13 +1,106 @@
 use std::collections::HashSet;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
+use uuid::Uuid;
 
-use crate::path::RelPath;
+use crate::{db::normalize_timestamp, path::RelPath};
 
 #[derive(Debug, Clone, Default)]
 pub struct ParsedFrontmatter {
+    /// Set only when the file holds a UUID, because `id` may also be the user's own key.
+    pub id: Option<String>,
     pub title: Option<String>,
     pub tags: Vec<String>,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+/// Returns `None` when the block is malformed or not a mapping.
+fn parse_mapping(yaml: &str) -> Option<Map<String, Value>> {
+    if yaml.trim().is_empty() {
+        return Some(Map::new());
+    }
+    match serde_saphyr::from_str::<Value>(yaml).ok()? {
+        Value::Object(map) => Some(map),
+        Value::Null => Some(Map::new()),
+        _ => None,
+    }
+}
+
+pub fn has_frontmatter_field(raw: &str, key: &str) -> bool {
+    split_frontmatter(raw)
+        .0
+        .and_then(parse_mapping)
+        .is_some_and(|map| map.contains_key(key))
+}
+
+fn yaml_scalar(key: &str, value: &str) -> String {
+    let is_plain_safe = !value.contains(['\r', '\n'])
+        && parse_mapping(&format!("{key}: {value}"))
+            .is_some_and(|map| map.get(key).and_then(Value::as_str) == Some(value));
+    if is_plain_safe {
+        value.to_string()
+    } else {
+        Value::String(value.to_string()).to_string()
+    }
+}
+
+fn trailing_comment(value: &str) -> &str {
+    let value = value.trim_end();
+    let search_from = match value.trim_start().chars().next() {
+        Some(quote @ ('"' | '\'')) => value.rfind(quote).unwrap_or(0),
+        _ => 0,
+    };
+    value[search_from..]
+        .find(" #")
+        .map_or("", |at| &value[search_from + at..])
+}
+
+fn replace_or_append_line(yaml: &str, key: &str, scalar: &str, newline: &str) -> String {
+    let mut out = String::with_capacity(yaml.len() + key.len() + scalar.len() + 4);
+    let mut lines = yaml.split_inclusive('\n').peekable();
+    let mut replaced = false;
+    while let Some(line) = lines.next() {
+        let value = line
+            .strip_prefix(key)
+            .and_then(|rest| rest.strip_prefix(':'))
+            .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace));
+        let Some(value) = value.filter(|_| !replaced) else {
+            out.push_str(line);
+            continue;
+        };
+        let comment = trailing_comment(value);
+        out.push_str(&format!("{key}: {scalar}{comment}{newline}"));
+        while lines.next_if(|l| l.starts_with([' ', '\t'])).is_some() {}
+        replaced = true;
+    }
+    if !replaced {
+        out.push_str(&format!("{key}: {scalar}{newline}"));
+    }
+    out
+}
+
+/// Sets one top-level frontmatter field and leaves every other byte of the document alone.
+/// The YAML is edited as text because re-serializing it loses comments, key order and number
+/// formatting. Returns the input unchanged if the edit would affect anything but `key`.
+pub fn set_frontmatter_field(raw: &str, key: &str, value: &str) -> String {
+    let newline = if raw.contains("\r\n") { "\r\n" } else { "\n" };
+    let scalar = yaml_scalar(key, value);
+
+    let (Some(yaml), body) = split_frontmatter(raw) else {
+        let gap = if raw.is_empty() { "" } else { newline };
+        return format!("---{newline}{key}: {scalar}{newline}---{newline}{gap}{raw}");
+    };
+    let Some(mut expected) = parse_mapping(yaml) else {
+        return raw.to_string();
+    };
+    expected.insert(key.to_string(), Value::String(value.to_string()));
+
+    let updated = replace_or_append_line(yaml, key, &scalar, newline);
+    if parse_mapping(&updated).as_ref() != Some(&expected) {
+        return raw.to_string();
+    }
+    format!("---{newline}{updated}---{newline}{body}")
 }
 
 /// Computes lowercase hex BLAKE3 digest of raw UTF-8 content.
@@ -54,40 +147,19 @@ pub fn split_frontmatter(raw: &str) -> (Option<&str>, &str) {
     (None, raw)
 }
 
-/// Extracts `title` and `tags` from YAML frontmatter leniently, ignoring unknown keys
-/// and falling back to the filename stem if frontmatter is absent or malformed.
+/// Extracts the metadata the app stores, ignoring unknown keys and falling back to the filename
+/// stem if the frontmatter has no usable title.
 pub fn parse_frontmatter(raw: &str, rel_path: &RelPath) -> ParsedFrontmatter {
-    let fallback_title = rel_path.file_stem().to_string();
-    let (yaml_opt, _body) = split_frontmatter(raw);
-
-    let Some(yaml) = yaml_opt else {
-        return ParsedFrontmatter {
-            title: Some(fallback_title),
-            tags: Vec::new(),
-        };
+    let map = split_frontmatter(raw)
+        .0
+        .and_then(parse_mapping)
+        .unwrap_or_default();
+    let text = |key: &str| {
+        map.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
     };
-
-    let Ok(val) = serde_saphyr::from_str::<Value>(yaml) else {
-        return ParsedFrontmatter {
-            title: Some(fallback_title),
-            tags: Vec::new(),
-        };
-    };
-
-    let Some(map) = val.as_object() else {
-        return ParsedFrontmatter {
-            title: Some(fallback_title),
-            tags: Vec::new(),
-        };
-    };
-
-    let title = map
-        .get("title")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .unwrap_or(fallback_title);
 
     let mut seen = HashSet::new();
     let mut tags = Vec::new();
@@ -103,7 +175,142 @@ pub fn parse_frontmatter(raw: &str, rel_path: &RelPath) -> ParsedFrontmatter {
     }
 
     ParsedFrontmatter {
-        title: Some(title),
+        id: text("id")
+            .and_then(|s| Uuid::parse_str(s).ok())
+            .map(|id| id.to_string()),
+        title: Some(text("title").unwrap_or(rel_path.file_stem()).to_string()),
         tags,
+        created_at: text("created_at").and_then(normalize_timestamp),
+        updated_at: text("updated_at").and_then(normalize_timestamp),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(raw: &str) -> ParsedFrontmatter {
+        parse_frontmatter(
+            raw,
+            &RelPath::parse("billing-service/invoicing.md").unwrap(),
+        )
+    }
+
+    #[test]
+    fn frontmatter_needs_both_fences_at_the_start() {
+        assert_eq!(
+            split_frontmatter("---\ntitle: A\n---\nbody"),
+            (Some("title: A\n"), "body")
+        );
+        assert_eq!(
+            split_frontmatter("---\r\ntitle: A\r\n---\r\nbody"),
+            (Some("title: A\r\n"), "body")
+        );
+        assert_eq!(split_frontmatter("---\na: 1\n---"), (Some("a: 1\n"), ""));
+        for raw in [
+            "body",
+            "\n---\na: 1\n---\n",
+            "---\na: 1\n",
+            "----\na: 1\n---\n",
+        ] {
+            assert_eq!(split_frontmatter(raw), (None, raw));
+        }
+    }
+
+    #[test]
+    fn title_falls_back_to_the_filename() {
+        let title = |raw: &str| parse(raw).title.unwrap();
+        assert_eq!(title("---\ntitle: Real\n---\n"), "Real");
+        for raw in [
+            "body",
+            "---\ntitle: ''\n---\n",
+            "---\ntitle: '  '\n---\n",
+            "---\ntitle: 2026\n---\n",
+            "---\ntitle: [broken\n---\n",
+        ] {
+            assert_eq!(title(raw), "invoicing", "{raw}");
+        }
+    }
+
+    #[test]
+    fn tags_are_trimmed_and_deduplicated_and_skip_other_types() {
+        assert_eq!(
+            parse("---\ntags: [b, ' a ', 7, b, null, '', a]\n---\n").tags,
+            ["b", "a"]
+        );
+        for raw in ["body", "---\ntags: b\n---\n", "---\ntags: [b\n---\n"] {
+            assert!(parse(raw).tags.is_empty(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn only_a_uuid_counts_as_a_document_id() {
+        let id = "7f0c1d5e-3a0b-4a53-9c53-0f3b7c1f0a11";
+        assert_eq!(
+            parse(&format!("---\nid: {id}\n---\n")).id.as_deref(),
+            Some(id)
+        );
+        assert_eq!(parse("---\nid: my-key\n---\n").id, None);
+    }
+
+    #[test]
+    fn setting_a_field_changes_only_its_line() {
+        let raw = "---\n# note\nspace_key: ENG\nupdated_at: old # keep\nratio: 1.50\nconfluence_page_id: 0012\n---\n\nbody\n";
+        assert_eq!(
+            set_frontmatter_field(raw, "updated_at", "new"),
+            raw.replace("old", "new")
+        );
+        assert_eq!(
+            set_frontmatter_field("---\r\na: 1\r\n---\r\nbody\r\n", "b", "x"),
+            "---\r\na: 1\r\nb: x\r\n---\r\nbody\r\n"
+        );
+    }
+
+    #[test]
+    fn a_missing_block_is_added_and_a_broken_one_is_left_alone() {
+        assert_eq!(
+            set_frontmatter_field("body", "title", "A"),
+            "---\ntitle: A\n---\n\nbody"
+        );
+        for raw in ["---\ntitle: [broken\n---\nbody", "---\n- a\n- b\n---\nbody"] {
+            assert_eq!(set_frontmatter_field(raw, "title", "A"), raw);
+        }
+    }
+
+    #[test]
+    fn values_that_yaml_would_misread_still_come_back_exactly() {
+        for title in [
+            "a: b",
+            "yes",
+            "2026",
+            "# x",
+            "- x",
+            "say \"hi\"",
+            "null",
+            "a #b",
+        ] {
+            for raw in [
+                "body",
+                "---\ntitle: old\n---\n",
+                "---\ntitle: >\n  old\n  text\n---\n",
+            ] {
+                let updated = set_frontmatter_field(raw, "title", title);
+                assert_eq!(parse(&updated).title.as_deref(), Some(title), "{updated}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "spec 6.1: the fences are rewritten"]
+    fn a_field_edit_keeps_the_line_endings_of_other_lines() {
+        for raw in [
+            "---\nupdated_at: old\n---\nwindows\r\nline\n",
+            "---\nupdated_at: old\n---",
+        ] {
+            assert_eq!(
+                set_frontmatter_field(raw, "updated_at", "new"),
+                raw.replace("old", "new")
+            );
+        }
     }
 }

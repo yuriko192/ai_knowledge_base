@@ -1,0 +1,16 @@
+# Copy to config.yaml and adjust. If config.yaml is missing, the app creates it with these defaults.
+# Never commit config.yaml: it will hold the encrypted vault key and Confluence credentials.
+server:
+  host: 0.0.0.0
+  port: 6900
+  mcp_path: /mcp
+embeddings:
+  provider: ollama
+  base_url: http://127.0.0.1:11434
+  model: embeddinggemma:300m
+confluence:
+  poll_interval_seconds: 1800
+  profiles: {}
+  # profiles:
+  #   work:
+  #     base_url: https://example.atlassian.net/wiki

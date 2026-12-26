@@ -1,9 +1,11 @@
 use maud::{Markup, PreEscaped, html};
 
 use crate::{
-    discovery::{HealthIssue, IssueSeverity, SubprojectInfo},
+    discovery::{DiscoveredProjectSummary, HealthIssue, IssueSeverity},
     document::DocumentRecord,
-    markdown::RenderedMarkdown,
+    markdown::{RenderWarning, RenderedMarkdown},
+    ordering::{ProjectEntry, ordered_children},
+    server::views::icons,
 };
 
 pub fn health_banner(issues: &[(&str, &HealthIssue)], has_errors: bool) -> Markup {
@@ -47,12 +49,12 @@ pub fn health_banner(issues: &[(&str, &HealthIssue)], has_errors: bool) -> Marku
     }
 }
 
-pub fn render_script_warnings(rendered: &RenderedMarkdown) -> Markup {
+pub fn render_script_warnings(warnings: &[RenderWarning]) -> Markup {
     html! {
-        @if !rendered.warnings.is_empty() {
+        @if !warnings.is_empty() {
             div class="script-warning-banner" role="alert" {
                 strong { "Script / Unsafe Markup Detected" }
-                @for warning in &rendered.warnings {
+                @for warning in warnings {
                     span { (warning.message) }
                 }
             }
@@ -62,76 +64,133 @@ pub fn render_script_warnings(rendered: &RenderedMarkdown) -> Markup {
 
 pub fn render_preview_fragment(rendered: &RenderedMarkdown) -> Markup {
     html! {
-        (render_script_warnings(rendered))
+        (render_script_warnings(&rendered.warnings))
         div class="gfm-body" {
             (PreEscaped(&rendered.html))
         }
     }
 }
 
-pub fn sidebar_subproject_tree(
-    project_slug: &str,
-    subprojects: &[SubprojectInfo],
+/// Renders the entries directly inside `parent` (`None` for the project root), recursing into
+/// subprojects.
+pub fn sidebar_entry_tree(
+    project: &DiscoveredProjectSummary,
     docs: &[DocumentRecord],
+    parent: Option<&str>,
+    active_subproject_id: Option<&str>,
     active_doc_id: Option<&str>,
 ) -> Markup {
+    let project_id = &project.id;
     html! {
-        ul class="tree-list" {
-            @for doc in docs.iter().filter(|d| d.subproject_id.is_none()) {
-                @let active = active_doc_id == Some(doc.id.as_str());
-                li {
-                    a
-                        href=(format!("/projects/{project_slug}/doc/{}", doc.id))
-                        class=(if active { "tree-doc-link is-active" } else { "tree-doc-link" })
-                        title=(doc.rel_path)
-                    {
-                        span class="tree-item-label" { (doc.title) }
+        ul
+            class=(if parent.is_none() { "tree-list tree-root-list" } else { "tree-list" })
+            data-order-list
+            data-order-project=(project_id)
+            data-order-parent=(parent.unwrap_or_default())
+        {
+            @for entry in ordered_children(parent, &project.subprojects, docs, &project.order) {
+                li draggable="true" data-order-item=(entry.path()) {
+                    div class="tree-item-slot" {
+                        div class="tree-item-slot-inner" {
+                            @match entry {
+                                ProjectEntry::Document(doc) => {
+                                    @let doc_id = &doc.id;
+                                    a
+                                        href=(format!("/projects/{project_id}/doc/{doc_id}"))
+                                        class=(if active_doc_id == Some(doc.id.as_str()) { "tree-doc-link is-active" } else { "tree-doc-link" })
+                                        title=(doc.rel_path)
+                                        draggable="false"
+                                    {
+                                        span class="tree-item-label" { (doc.title) }
+                                    }
+                                }
+                                ProjectEntry::Subproject(sub) => {
+                                    @let sub_id = &sub.id;
+                                    @let sub_name = &sub.name;
+                                    @let node_key = format!("sub:{project_id}:{sub_id}");
+                                    @let is_active = active_doc_id.is_none() && active_subproject_id == Some(sub.id.as_str());
+                                    div class="tree-folder-row" {
+                                        button
+                                            type="button"
+                                            class="tree-chevron-btn"
+                                            data-tree-toggle=(node_key)
+                                            aria-expanded="true"
+                                            aria-label=(format!("Toggle {sub_name}"))
+                                        {
+                                            (icons::tree_chevron())
+                                        }
+                                        a
+                                            href=(format!("/projects/{project_id}/subprojects/{sub_id}"))
+                                            class=(if is_active { "tree-folder-label is-active" } else { "tree-folder-label" })
+                                            title=(sub.relative_path)
+                                            draggable="false"
+                                        {
+                                            span class="tree-item-label" { (sub.name) }
+                                        }
+                                    }
+                                    div class="tree-children" data-tree-panel=(node_key) {
+                                        div class="tree-children-inner" {
+                                            (sidebar_entry_tree(project, docs, Some(&sub.id), active_subproject_id, active_doc_id))
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-            }
-            @for sub in subprojects.iter().filter(|s| s.parent_id.is_none()) {
-                (render_subproject_branch(project_slug, sub, subprojects, docs, active_doc_id))
             }
         }
     }
 }
 
-fn render_subproject_branch(
-    project_slug: &str,
-    node: &SubprojectInfo,
-    all_subs: &[SubprojectInfo],
-    docs: &[DocumentRecord],
-    active_doc_id: Option<&str>,
+pub fn inline_rename_name_heading(
+    title: &str,
+    hint_label: &str,
+    input_aria_label: &str,
+    action_url: &str,
+    hidden_field: Option<(&str, &str)>,
 ) -> Markup {
     html! {
-        li {
-            div class="tree-folder-label" title=(node.relative_path) {
-                span class="tree-item-label" { (node.name) }
-                a
-                    href=(format!("/projects/{project_slug}/new?subproject={}", node.id))
-                    class="badge badge-neutral"
-                    title="New document in subproject"
-                {
-                    "+"
-                }
+        div class="inline-title-row" data-inline-rename-display {
+            h1 { (title) }
+            button
+                type="button"
+                class="inline-rename-btn"
+                data-inline-rename-start
+                aria-label=(input_aria_label)
+                title="Rename"
+            {
+                (icons::rename_pencil())
             }
-            ul class="tree-list" {
-                @for doc in docs.iter().filter(|d| d.subproject_id.as_deref() == Some(node.id.as_str())) {
-                    @let active = active_doc_id == Some(doc.id.as_str());
-                    li {
-                        a
-                            href=(format!("/projects/{project_slug}/doc/{}", doc.id))
-                            class=(if active { "tree-doc-link is-active" } else { "tree-doc-link" })
-                            title=(doc.rel_path)
-                        {
-                            span class="tree-item-label" { (doc.title) }
-                        }
-                    }
-                }
-                @for child in all_subs.iter().filter(|s| s.parent_id.as_deref() == Some(node.id.as_str())) {
-                    (render_subproject_branch(project_slug, child, all_subs, docs, active_doc_id))
-                }
+        }
+        form
+            class="inline-rename-form"
+            data-inline-rename-form
+            data-original-name=(title)
+            hx-post=(action_url)
+            hx-swap="none"
+            hidden
+        {
+            @if let Some((name, val)) = hidden_field {
+                input type="hidden" name=(name) value=(val);
             }
+            div class="inline-rename-hint" {
+                (hint_label) " "
+                strong { (title) }
+            }
+            div class="inline-rename-controls" {
+                input
+                    type="text"
+                    class="inline-rename-input"
+                    name="name"
+                    data-inline-rename-input
+                    value=(title)
+                    aria-label=(input_aria_label)
+                    required;
+                button type="submit" class="btn btn-primary btn-sm" { "Save" }
+                button type="button" class="btn btn-sm" data-inline-rename-cancel { "Cancel" }
+            }
+            div class="form-error" data-form-error hidden {}
         }
     }
 }

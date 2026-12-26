@@ -1,28 +1,45 @@
 use maud::{Markup, html};
 
 use crate::{
-    discovery::DiscoveredProjectSummary,
+    discovery::{DiscoveredProjectSummary, ProjectHealth},
     document::DocumentWithContent,
     markdown::RenderedMarkdown,
     server::views::{
-        components::{editor_mode_toolbar, render_preview_fragment},
-        layout::{ShellContext, render_shell},
+        components::{editor_mode_toolbar, inline_rename_name_heading, render_preview_fragment},
+        icons,
+        layout::{WebpageContext, render_webpage},
     },
 };
 
 pub fn render_document_view(
-    shell: &ShellContext,
+    webpage: &WebpageContext,
     project: &DiscoveredProjectSummary,
     doc: &DocumentWithContent,
     rendered: &RenderedMarkdown,
 ) -> Markup {
+    let project_id = &project.id;
+    let doc_id = &doc.id;
+    let rel_path = &doc.rel_path;
+    let current_filename = doc.rel_path.rsplit('/').next().unwrap_or(&doc.rel_path);
+    let current_subproject = doc.subproject_id.as_deref().unwrap_or("");
+    let target_projects: Vec<&DiscoveredProjectSummary> = webpage
+        .projects
+        .iter()
+        .filter(|p| p.health != ProjectHealth::Error)
+        .collect();
+
     let content = html! {
         div class="page-header" {
             div {
-                h1 { (doc.title) }
+                (inline_rename_name_heading(
+                    &doc.title,
+                    "changing title and filename from",
+                    "Rename document",
+                    &format!("/api/projects/{project_id}/documents/{doc_id}/rename"),
+                    None,
+                ))
                 p class="page-subtitle" {
-                    code class="mono" { (doc.rel_path) }
-                    span { "Updated " (doc.updated_at) }
+                    code class="mono" { (current_filename) }
                 }
                 @if !doc.tags.is_empty() {
                     div class="tag-list" style="margin-top: 8px;" {
@@ -32,36 +49,136 @@ pub fn render_document_view(
                     }
                 }
             }
-            div class="page-actions" {
-                a href=(format!("/projects/{}/doc/{}/edit", project.slug, doc.id)) class="btn btn-primary" { "Edit" }
-                button type="button" class="btn" data-toggle-target="move-doc-panel" { "Move / Rename" }
-                button
-                    type="button"
-                    class="btn btn-danger"
-                    hx-delete=(format!("/api/projects/{}/documents/{}", project.slug, doc.id))
-                    hx-confirm=(format!("Delete '{}' from disk and index?", doc.rel_path))
-                    hx-swap="none"
-                {
-                    "Delete"
+            div class="doc-header-side" {
+                div class="page-actions" {
+                    a href=(format!("/projects/{project_id}/doc/{doc_id}/edit")) class="btn btn-primary" { "Edit" }
+                    button
+                        type="button"
+                        class="btn"
+                        data-open-move-modal
+                        aria-haspopup="dialog"
+                        aria-controls="move-doc-modal"
+                    {
+                        "Move"
+                    }
+                    button
+                        type="button"
+                        class="btn btn-danger"
+                        hx-delete=(format!("/api/projects/{project_id}/documents/{doc_id}"))
+                        hx-confirm=(format!("Delete '{rel_path}' from disk and index?"))
+                        hx-swap="none"
+                    {
+                        "Delete"
+                    }
+                }
+                div class="doc-updated-meta" {
+                    "Updated "
+                    time
+                        data-relative-time
+                        datetime=(doc.updated_at)
+                        title=(doc.updated_at)
+                    {
+                        (doc.updated_at)
+                    }
                 }
             }
         }
 
-        div id="move-doc-panel" class="inline-panel" hidden {
-            form
-                class="form-stack"
-                hx-post=(format!("/api/projects/{}/documents/{}/move", project.slug, doc.id))
-                hx-swap="none"
-            {
-                div class="form-error" data-form-error hidden {}
-                div class="form-field" {
-                    label for="move-rel-path" { "New Relative Path (.md)" }
-                    input id="move-rel-path" name="new_rel_path" type="text" value=(doc.rel_path) required;
-                    small { "Preserves document ID across renames and moves." }
+        div
+            id="move-doc-modal"
+            class="modal-backdrop"
+            data-move-modal
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="move-doc-modal-title"
+            hidden
+        {
+            div class="modal-dialog move-doc-dialog" {
+                div class="modal-header" {
+                    div class="modal-header-title" {
+                        h2 id="move-doc-modal-title" { "Move File" }
+                        code class="mono modal-subtitle" { (current_filename) }
+                    }
+                    button
+                        type="button"
+                        class="modal-close-btn"
+                        data-close-move-modal
+                        aria-label="Close"
+                    {
+                        (icons::close())
+                    }
                 }
-                div class="form-actions" {
-                    button type="submit" class="btn btn-primary btn-sm" { "Move / Rename" }
-                    button type="button" class="btn btn-sm" data-close-target="move-doc-panel" { "Cancel" }
+
+                form
+                    class="move-doc-form"
+                    data-doc-move-form
+                    data-current-project-id=(project.id)
+                    data-current-subproject=(current_subproject)
+                    data-current-filename=(current_filename)
+                    hx-post=(format!("/api/projects/{project_id}/documents/{doc_id}/move"))
+                    hx-swap="none"
+                {
+                    input type="hidden" name="subproject_id" value=(current_subproject) data-move-subproject-input;
+                    input type="hidden" name="filename" value=(current_filename);
+
+                    div class="modal-body" {
+                        div class="form-error" data-form-error hidden {}
+
+                        div class="form-field" {
+                            label for="move-doc-project" { "Project" }
+                            select id="move-doc-project" name="target_project_id" {
+                                @for p in &target_projects {
+                                    @let subs_json = serde_json::to_string(
+                                        &p.subprojects
+                                            .iter()
+                                            .map(|s| serde_json::json!({
+                                                "id": s.id,
+                                                "parent_id": s.parent_id,
+                                                "name": s.name,
+                                                "relative_path": s.relative_path,
+                                            }))
+                                            .collect::<Vec<_>>()
+                                    ).unwrap_or_else(|_| "[]".to_string());
+                                    option
+                                        value=(p.id)
+                                        selected[p.id == project.id]
+                                        data-slug=(p.slug)
+                                        data-name=(p.name)
+                                        data-subprojects=(subs_json)
+                                    {
+                                        (p.name)
+                                    }
+                                }
+                            }
+                        }
+
+                        div class="folder-picker" {
+                            div class="folder-picker-breadcrumbs" data-folder-breadcrumbs {}
+                            div
+                                class="folder-picker-list"
+                                role="listbox"
+                                aria-label="Directories"
+                                data-folder-list
+                            {}
+                        }
+
+                        div class="move-doc-meta" {
+                            span class="move-doc-preview" {
+                                "Destination: "
+                                code class="mono" data-move-preview {
+                                    (project.slug) "/" (doc.rel_path)
+                                }
+                            }
+                            small class="move-doc-note" data-move-note {
+                                "Preserves document ID when moving within this project."
+                            }
+                        }
+                    }
+
+                    div class="modal-footer" {
+                        button type="button" class="btn" data-close-move-modal { "Cancel" }
+                        button type="submit" class="btn btn-primary" data-move-submit disabled { "Move File" }
+                    }
                 }
             }
         }
@@ -71,22 +188,25 @@ pub fn render_document_view(
         }
     };
 
-    render_shell(shell, content)
+    render_webpage(webpage, content)
 }
 
 pub fn render_document_edit(
-    shell: &ShellContext,
+    webpage: &WebpageContext,
     project: &DiscoveredProjectSummary,
     doc: &DocumentWithContent,
     rendered: &RenderedMarkdown,
 ) -> Markup {
-    let view_url = format!("/projects/{}/doc/{}", project.slug, doc.id);
+    let project_id = &project.id;
+    let doc_id = &doc.id;
+    let view_url = format!("/projects/{project_id}/doc/{doc_id}");
+    let display_path = doc.rel_path.rsplit('/').next().unwrap_or(&doc.rel_path);
     let content = html! {
         div class="page-header" {
             div {
                 h1 { "Edit: " (doc.title) }
                 p class="page-subtitle" {
-                    code class="mono" { (doc.rel_path) }
+                    code class="mono" { (display_path) }
                     span class="badge badge-neutral" { "Direct Live Edit" }
                 }
             }
@@ -97,7 +217,7 @@ pub fn render_document_edit(
             data-editor-workspace
             data-editor-mode="split"
             data-editor-form
-            hx-put=(format!("/api/projects/{}/documents/{}", project.slug, doc.id))
+            hx-put=(format!("/api/projects/{project_id}/documents/{doc_id}"))
             hx-swap="none"
         {
             div class="form-error" data-form-error hidden {}
@@ -110,7 +230,7 @@ pub fn render_document_edit(
                         class="editor-textarea"
                         name="content"
                         data-editor-input
-                        hx-post="/api/preview"
+                        hx-post=(format!("/api/preview?project_id={project_id}&doc_id={doc_id}"))
                         hx-trigger="input changed delay:300ms, refresh-preview"
                         hx-target="#preview-pane"
                         hx-swap="innerHTML"
@@ -129,15 +249,16 @@ pub fn render_document_edit(
         }
     };
 
-    render_shell(shell, content)
+    render_webpage(webpage, content)
 }
 
 pub fn render_new_document(
-    shell: &ShellContext,
+    webpage: &WebpageContext,
     project: &DiscoveredProjectSummary,
     preselected_subproject: Option<&str>,
 ) -> Markup {
-    let cancel_url = format!("/projects/{}", project.slug);
+    let project_id = &project.id;
+    let cancel_url = format!("/projects/{project_id}");
     let content = html! {
         div class="page-header" {
             div {
@@ -151,13 +272,10 @@ pub fn render_new_document(
             data-editor-workspace
             data-editor-mode="split"
             data-editor-form
-            data-doc-create-form
-            hx-post=(format!("/api/projects/{}/documents", project.slug))
+            hx-post=(format!("/api/projects/{project_id}/documents"))
             hx-swap="none"
         {
             div class="form-error" data-form-error hidden {}
-            input type="hidden" name="rel_path" value="";
-
             div class="card form-row" {
                 div class="form-field" {
                     label for="new-doc-subproject" { "Location" }
@@ -214,5 +332,5 @@ pub fn render_new_document(
         }
     };
 
-    render_shell(shell, content)
+    render_webpage(webpage, content)
 }

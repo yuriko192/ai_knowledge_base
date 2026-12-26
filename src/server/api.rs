@@ -13,7 +13,9 @@ use crate::{
     config::{ProjectConfig, SubprojectConfig},
     error::{EngineError, Result},
     markdown::render_html,
-    server::{server::AppState, views::components::render_preview_fragment},
+    server::{
+        links::render_document_html, server::AppState, views::components::render_preview_fragment,
+    },
 };
 
 fn is_htmx(headers: &HeaderMap) -> bool {
@@ -38,45 +40,81 @@ fn hx_refresh() -> Response {
     resp
 }
 
-fn is_json_content_type(headers: &HeaderMap) -> bool {
-    headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|ct| ct.contains("application/json"))
+enum ContentType {
+    Json,
+    FormUrlEncoded,
+    MultipartFormData,
+    TextPlain,
+    TextHtml,
+    TextMarkdown,
+    Xml,
+    OctetStream,
+    Unknown,
+}
+
+impl ContentType {
+    fn from_headers(headers: &HeaderMap) -> Self {
+        let media_type = headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|ct| ct.split(';').next())
+            .map(str::trim)
+            .unwrap_or_default();
+        match media_type {
+            "application/json" => Self::Json,
+            "application/x-www-form-urlencoded" => Self::FormUrlEncoded,
+            "multipart/form-data" => Self::MultipartFormData,
+            "text/plain" => Self::TextPlain,
+            "text/html" => Self::TextHtml,
+            "text/markdown" => Self::TextMarkdown,
+            "application/xml" | "text/xml" => Self::Xml,
+            "application/octet-stream" => Self::OctetStream,
+            _ => Self::Unknown,
+        }
+    }
 }
 
 /// Parses either `application/json` or `application/x-www-form-urlencoded` payloads cleanly.
 fn parse_payload<T: DeserializeOwned>(headers: &HeaderMap, body: &Bytes) -> Result<T> {
-    if is_json_content_type(headers) {
-        serde_json::from_slice(body).map_err(|e| {
-            EngineError::InvalidConfig(format!("invalid JSON payload: {e}"))
-        })
-    } else {
-        let parsed = parse_form_pairs(body);
-        let json_val = serde_json::Value::Object(
-            parsed
-                .into_iter()
-                .map(|(k, v)| (k, serde_json::Value::String(v)))
-                .collect(),
-        );
-        serde_json::from_value(json_val).map_err(|e| {
-            EngineError::InvalidConfig(format!("invalid form payload: {e}"))
-        })
+    match ContentType::from_headers(headers) {
+        ContentType::Json => parse_json(body),
+        ContentType::FormUrlEncoded => parse_form(body),
+        _ => Err(EngineError::UnsupportedContentType),
     }
 }
 
-fn parse_form_pairs(body: &Bytes) -> Vec<(String, String)> {
+fn parse_json<T: DeserializeOwned>(body: &Bytes) -> Result<T> {
+    serde_json::from_slice(body)
+        .map_err(|e| EngineError::InvalidConfig(format!("invalid JSON payload: {e}")))
+}
+
+fn parse_form<T: DeserializeOwned>(body: &Bytes) -> Result<T> {
+    let json_val = serde_json::Value::Object(
+        parse_form_pairs(body)?
+            .into_iter()
+            .map(|(k, v)| (k, serde_json::Value::String(v)))
+            .collect(),
+    );
+    serde_json::from_value(json_val)
+        .map_err(|e| EngineError::InvalidConfig(format!("invalid form payload: {e}")))
+}
+
+fn parse_form_pairs(body: &Bytes) -> Result<Vec<(String, String)>> {
     let s = String::from_utf8_lossy(body);
     s.split('&')
         .filter(|pair| !pair.is_empty())
-        .filter_map(|pair| {
+        .map(|pair| {
             let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-            Some((percent_decode_plus(k)?, percent_decode_plus(v)?))
+            parse_form_element(k)
+                .zip(parse_form_element(v))
+                .ok_or_else(|| {
+                    EngineError::InvalidConfig(format!("invalid form encoding in field '{k}'"))
+                })
         })
         .collect()
 }
 
-fn percent_decode_plus(input: &str) -> Option<String> {
+fn parse_form_element(input: &str) -> Option<String> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -147,7 +185,18 @@ struct PreviewRequest {
     content: String,
 }
 
-pub async fn preview_markdown(headers: HeaderMap, body: Bytes) -> Result<Response> {
+#[derive(Deserialize)]
+pub struct PreviewQuery {
+    project_id: Option<String>,
+    doc_id: Option<String>,
+}
+
+pub async fn preview_markdown(
+    State(state): State<AppState>,
+    Query(query): Query<PreviewQuery>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response> {
     let req: PreviewRequest = if body.is_empty() {
         PreviewRequest {
             content: String::new(),
@@ -155,7 +204,15 @@ pub async fn preview_markdown(headers: HeaderMap, body: Bytes) -> Result<Respons
     } else {
         parse_payload(&headers, &body)?
     };
-    let rendered = render_html(&req.content);
+    let rendered = match (query.project_id, query.doc_id) {
+        (Some(project_id), Some(doc_id)) => {
+            let slug = state.engine.resolve_project_slug(&project_id).await?;
+            let project = state.engine.get_project_summary(&slug).await?;
+            let doc = state.engine.read_document(&slug, &doc_id).await?;
+            render_document_html(&state.engine, &project, &doc.rel_path, &req.content).await
+        }
+        _ => render_html(&req.content),
+    };
     Ok(render_preview_fragment(&rendered).into_response())
 }
 
@@ -179,63 +236,116 @@ pub async fn create_project(
         .await?;
 
     if is_htmx(&headers) {
-        return Ok(hx_redirect(&format!("/projects/{}", summary.slug)));
+        let project_id = &summary.id;
+        return Ok(hx_redirect(&format!("/projects/{project_id}")));
     }
     Ok((StatusCode::CREATED, Json(summary)).into_response())
 }
 
+async fn config_from_form(state: &AppState, slug: &str, body: &Bytes) -> Result<ProjectConfig> {
+    let existing = state.engine.get_project_config(slug).await?;
+    let mut name = existing.name;
+    let mut default_confluence_profile: Option<String> = None;
+    let mut subprojects: BTreeMap<String, SubprojectConfig> = BTreeMap::new();
+
+    for (k, v) in parse_form_pairs(body)? {
+        if k == "name" {
+            name = v;
+        } else if k == "default_confluence_profile" {
+            let trimmed = v.trim().to_string();
+            default_confluence_profile = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            };
+        } else if let Some(sp_key) = k.strip_prefix("subproject_name:") {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                subprojects.insert(
+                    sp_key.to_string(),
+                    SubprojectConfig {
+                        name: trimmed.to_string(),
+                    },
+                );
+            }
+        }
+    }
+
+    Ok(ProjectConfig {
+        name,
+        default_confluence_profile,
+        embeddings: existing.embeddings,
+        subprojects,
+    })
+}
+
 pub async fn update_project_config(
     State(state): State<AppState>,
-    Path(slug): Path<String>,
+    Path(project_id): Path<String>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response> {
-    let updated: ProjectConfig = if is_json_content_type(&headers) {
-        serde_json::from_slice(&body)
-            .map_err(|e| EngineError::InvalidConfig(format!("invalid JSON payload: {e}")))?
-    } else {
-        let existing = state.engine.get_project_config(&slug).await?;
-        let pairs = parse_form_pairs(&body);
-        let mut name = existing.name.clone();
-        let mut default_confluence_profile: Option<String> = None;
-        let mut subprojects: BTreeMap<String, SubprojectConfig> = BTreeMap::new();
-
-        for (k, v) in pairs {
-            if k == "name" {
-                name = v;
-            } else if k == "default_confluence_profile" {
-                let trimmed = v.trim().to_string();
-                default_confluence_profile = if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(trimmed)
-                };
-            } else if let Some(sp_key) = k.strip_prefix("subproject_name:") {
-                let trimmed = v.trim();
-                if !trimmed.is_empty() {
-                    subprojects.insert(
-                        sp_key.to_string(),
-                        SubprojectConfig {
-                            name: trimmed.to_string(),
-                        },
-                    );
-                }
-            }
-        }
-
-        ProjectConfig {
-            name,
-            default_confluence_profile,
-            embeddings: existing.embeddings,
-            subprojects,
-        }
+    let slug = state.engine.resolve_project_slug(&project_id).await?;
+    let updated: ProjectConfig = match ContentType::from_headers(&headers) {
+        ContentType::Json => parse_json(&body)?,
+        ContentType::FormUrlEncoded => config_from_form(&state, &slug, &body).await?,
+        _ => return Err(EngineError::UnsupportedContentType),
     };
 
     let saved = state.engine.update_project_config(&slug, updated).await?;
     if is_htmx(&headers) {
-        return Ok(hx_redirect(&format!("/projects/{slug}/settings")));
+        return Ok(hx_redirect(&format!("/projects/{project_id}/settings")));
     }
     Ok(Json(saved).into_response())
+}
+
+#[derive(Deserialize)]
+struct RenameProjectRequest {
+    name: String,
+}
+
+pub async fn rename_project(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response> {
+    let slug = state.engine.resolve_project_slug(&project_id).await?;
+    let req: RenameProjectRequest = parse_payload(&headers, &body)?;
+    let saved = state.engine.rename_project(&slug, &req.name).await?;
+
+    if is_htmx(&headers) {
+        return Ok(hx_redirect(&format!("/projects/{project_id}")));
+    }
+    Ok(Json(saved).into_response())
+}
+
+#[derive(Deserialize)]
+struct RenameSubprojectRequest {
+    subproject_id: String,
+    name: String,
+}
+
+pub async fn rename_subproject(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response> {
+    let slug = state.engine.resolve_project_slug(&project_id).await?;
+    let req: RenameSubprojectRequest = parse_payload(&headers, &body)?;
+    let info = state
+        .engine
+        .rename_subproject(&slug, &req.subproject_id, &req.name)
+        .await?;
+
+    if is_htmx(&headers) {
+        let subproject_id = &info.id;
+        return Ok(hx_redirect(&format!(
+            "/projects/{project_id}/subprojects/{subproject_id}"
+        )));
+    }
+    Ok(Json(info).into_response())
 }
 
 #[derive(Deserialize)]
@@ -247,10 +357,11 @@ struct CreateSubprojectRequest {
 
 pub async fn create_subproject(
     State(state): State<AppState>,
-    Path(slug): Path<String>,
+    Path(project_id): Path<String>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response> {
+    let slug = state.engine.resolve_project_slug(&project_id).await?;
     let req: CreateSubprojectRequest = parse_payload(&headers, &body)?;
     let info = state
         .engine
@@ -258,9 +369,32 @@ pub async fn create_subproject(
         .await?;
 
     if is_htmx(&headers) {
-        return Ok(hx_redirect(&format!("/projects/{slug}")));
+        return Ok(hx_redirect(&format!("/projects/{project_id}")));
     }
     Ok((StatusCode::CREATED, Json(info)).into_response())
+}
+
+#[derive(Deserialize)]
+struct ReorderEntriesRequest {
+    #[serde(default)]
+    parent: Option<String>,
+    paths: Vec<String>,
+}
+
+pub async fn reorder_entries(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response> {
+    let slug = state.engine.resolve_project_slug(&project_id).await?;
+    let req: ReorderEntriesRequest = parse_payload(&headers, &body)?;
+    let parent = req.parent.as_deref().filter(|p| !p.is_empty());
+    let paths = state
+        .engine
+        .reorder_entries(&slug, parent, &req.paths)
+        .await?;
+    Ok(Json(serde_json::json!({ "paths": paths })).into_response())
 }
 
 #[derive(Deserialize)]
@@ -271,9 +405,10 @@ pub struct ListDocumentsQuery {
 
 pub async fn list_documents(
     State(state): State<AppState>,
-    Path(slug): Path<String>,
+    Path(project_id): Path<String>,
     Query(query): Query<ListDocumentsQuery>,
 ) -> Result<Response> {
+    let slug = state.engine.resolve_project_slug(&project_id).await?;
     let recursive = query.recursive.unwrap_or(true);
     let docs = state
         .engine
@@ -294,37 +429,51 @@ struct CreateDocumentRequest {
     content: String,
 }
 
+async fn build_doc_rel_path(
+    state: &AppState,
+    slug: &str,
+    rel_path: &str,
+    subproject_id: Option<&str>,
+    filename: Option<&str>,
+) -> Result<String> {
+    let trimmed = rel_path.trim();
+    if !trimmed.is_empty() {
+        return Ok(trimmed.to_string());
+    }
+    let mut fname = filename
+        .unwrap_or_default()
+        .trim()
+        .trim_start_matches('/')
+        .to_string();
+    if !fname.is_empty() && !fname.to_ascii_lowercase().ends_with(".md") {
+        fname.push_str(".md");
+    }
+    let subproject_id = subproject_id.map(str::trim).filter(|id| !id.is_empty());
+    match subproject_id {
+        Some(id) if !fname.is_empty() => {
+            let parent = state.engine.get_subproject(slug, id).await?.relative_path;
+            Ok(format!("{parent}/{fname}"))
+        }
+        _ => Ok(fname),
+    }
+}
+
 pub async fn create_document(
     State(state): State<AppState>,
-    Path(slug): Path<String>,
+    Path(project_id): Path<String>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response> {
+    let slug = state.engine.resolve_project_slug(&project_id).await?;
     let req: CreateDocumentRequest = parse_payload(&headers, &body)?;
-    let rel_path = if !req.rel_path.trim().is_empty() {
-        req.rel_path.trim().to_string()
-    } else {
-        let mut fname = req
-            .filename
-            .unwrap_or_default()
-            .trim()
-            .trim_start_matches('/')
-            .to_string();
-        if !fname.is_empty() && !fname.to_ascii_lowercase().ends_with(".md") {
-            fname.push_str(".md");
-        }
-        let sp = req
-            .subproject_id
-            .unwrap_or_default()
-            .trim()
-            .trim_matches('/')
-            .to_string();
-        if !sp.is_empty() && !fname.is_empty() {
-            format!("{sp}/{fname}")
-        } else {
-            fname
-        }
-    };
+    let rel_path = build_doc_rel_path(
+        &state,
+        &slug,
+        &req.rel_path,
+        req.subproject_id.as_deref(),
+        req.filename.as_deref(),
+    )
+    .await?;
 
     let created = state
         .engine
@@ -332,31 +481,33 @@ pub async fn create_document(
         .await?;
 
     if is_htmx(&headers) {
-        return Ok(hx_redirect(&format!("/projects/{slug}/doc/{}", created.id)));
+        let doc_id = &created.id;
+        return Ok(hx_redirect(&format!("/projects/{project_id}/doc/{doc_id}")));
     }
     Ok((StatusCode::CREATED, Json(created)).into_response())
 }
 
 pub async fn read_document(
     State(state): State<AppState>,
-    Path((slug, id)): Path<(String, String)>,
+    Path((project_id, id)): Path<(String, String)>,
 ) -> Result<Response> {
+    let slug = state.engine.resolve_project_slug(&project_id).await?;
     let doc = state.engine.read_document(&slug, &id).await?;
     Ok(Json(doc).into_response())
 }
 
 #[derive(Deserialize)]
 struct UpdateDocumentRequest {
-    #[serde(default)]
     content: String,
 }
 
 pub async fn update_document(
     State(state): State<AppState>,
-    Path((slug, id)): Path<(String, String)>,
+    Path((project_id, id)): Path<(String, String)>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response> {
+    let slug = state.engine.resolve_project_slug(&project_id).await?;
     let req: UpdateDocumentRequest = parse_payload(&headers, &body)?;
     let updated = state
         .engine
@@ -364,42 +515,101 @@ pub async fn update_document(
         .await?;
 
     if is_htmx(&headers) {
-        return Ok(hx_redirect(&format!("/projects/{slug}/doc/{}", updated.id)));
+        let doc_id = &updated.id;
+        return Ok(hx_redirect(&format!("/projects/{project_id}/doc/{doc_id}")));
     }
     Ok(Json(updated).into_response())
 }
 
 #[derive(Deserialize)]
+struct RenameDocumentRequest {
+    name: String,
+}
+
+pub async fn rename_document(
+    State(state): State<AppState>,
+    Path((project_id, id)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response> {
+    let slug = state.engine.resolve_project_slug(&project_id).await?;
+    let req: RenameDocumentRequest = parse_payload(&headers, &body)?;
+    let renamed = state.engine.rename_document(&slug, &id, &req.name).await?;
+
+    if is_htmx(&headers) {
+        let doc_id = &renamed.id;
+        return Ok(hx_redirect(&format!("/projects/{project_id}/doc/{doc_id}")));
+    }
+    Ok(Json(renamed).into_response())
+}
+
+#[derive(Deserialize)]
 struct MoveDocumentRequest {
+    #[serde(default)]
     new_rel_path: String,
+    #[serde(default)]
+    target_project_id: Option<String>,
+    #[serde(default)]
+    subproject_id: Option<String>,
+    #[serde(default)]
+    filename: Option<String>,
 }
 
 pub async fn move_document(
     State(state): State<AppState>,
-    Path((slug, id)): Path<(String, String)>,
+    Path((project_id, id)): Path<(String, String)>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response> {
+    let slug = state.engine.resolve_project_slug(&project_id).await?;
     let req: MoveDocumentRequest = parse_payload(&headers, &body)?;
-    let moved = state
-        .engine
-        .move_document(&slug, &id, req.new_rel_path.trim())
-        .await?;
+    let target_ref = req
+        .target_project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let target_project_id = target_ref.unwrap_or(&project_id);
+    let target_slug = state.engine.resolve_project_slug(target_project_id).await?;
+
+    let new_rel_path = build_doc_rel_path(
+        &state,
+        &target_slug,
+        &req.new_rel_path,
+        req.subproject_id.as_deref(),
+        req.filename.as_deref(),
+    )
+    .await?;
+
+    let moved = if target_slug == slug {
+        state
+            .engine
+            .move_document(&slug, &id, &new_rel_path)
+            .await?
+    } else {
+        state
+            .engine
+            .move_document_across_projects(&slug, &id, &target_slug, &new_rel_path)
+            .await?
+    };
 
     if is_htmx(&headers) {
-        return Ok(hx_redirect(&format!("/projects/{slug}/doc/{}", moved.id)));
+        let doc_id = &moved.id;
+        return Ok(hx_redirect(&format!(
+            "/projects/{target_project_id}/doc/{doc_id}"
+        )));
     }
     Ok(Json(moved).into_response())
 }
 
 pub async fn delete_document(
     State(state): State<AppState>,
-    Path((slug, id)): Path<(String, String)>,
+    Path((project_id, id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Result<Response> {
+    let slug = state.engine.resolve_project_slug(&project_id).await?;
     let deleted = state.engine.delete_document(&slug, &id).await?;
     if is_htmx(&headers) {
-        return Ok(hx_redirect(&format!("/projects/{slug}")));
+        return Ok(hx_redirect(&format!("/projects/{project_id}")));
     }
     Ok(Json(serde_json::json!({ "deleted": deleted })).into_response())
 }

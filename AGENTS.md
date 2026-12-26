@@ -2,10 +2,17 @@
 
 ## Branching
 
-- Create a new branch off `main` at the start of every session, before making any edits. Never work directly on `main`.
-- Use a short, descriptive branch name (for example, `session/<topic>` or `<type>/<topic>`).
+- By default, continue on the branch the user is on. Create a new branch only when the user asks for one.
 - **This repo uses colocated Jujutsu (`jj`) + Git.** Prefer `jj` commands over `git checkout -b` (which breaks `jj`'s detached-HEAD working copy):
-  1. Start from `main`: `jj new main`
-  2. Name the session branch with a bookmark: `jj bookmark create <branch-name> -r @`
-  3. After committing changes (`jj commit`), update the bookmark to point to the committed revision if needed (for example, `jj bookmark set <branch-name> -r @-`).
-- If working in a plain Git clone without `.jj/`, run `git checkout -b <branch-name> main`.
+  - After committing (`jj commit`), move the current branch's bookmark to the committed revision: `jj bookmark set <branch-name> -r @-`.
+  - When asked for a new branch, start from `main` unless told otherwise: `jj new main`, then `jj bookmark create <branch-name> -r @`.
+- If working in a plain Git clone without `.jj/`, create a requested branch with `git checkout -b <branch-name> main`.
+
+## Plans and notes
+
+- Create plans and specs in `example/plan/` (for example, `example/plan/phase-2/spec.md`).
+- Design notes are in `example/plan/notes.md`.
+
+## Testing
+
+- Do not add unit tests unless the user asks for them.

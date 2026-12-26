@@ -2,10 +2,10 @@ use maud::{Markup, html};
 
 use crate::{
     error::EngineError,
-    server::views::layout::{ShellContext, render_shell},
+    server::views::layout::{WebpageContext, render_webpage},
 };
 
-pub fn render_error_page(shell: &ShellContext, err: &EngineError) -> Markup {
+pub fn render_error_page(webpage: &WebpageContext, err: &EngineError) -> Markup {
     let status = err.status_code();
     let content = html! {
         div class="card empty-state" {
@@ -16,5 +16,5 @@ pub fn render_error_page(shell: &ShellContext, err: &EngineError) -> Markup {
         }
     };
 
-    render_shell(shell, content)
+    render_webpage(webpage, content)
 }

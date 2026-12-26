@@ -5,6 +5,7 @@ pub mod document;
 pub mod engine;
 pub mod error;
 pub mod markdown;
+pub mod ordering;
 pub mod path;
 pub mod server;
 

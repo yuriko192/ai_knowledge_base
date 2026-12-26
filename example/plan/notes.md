@@ -21,11 +21,13 @@ All configuration and project knowledge live inside a **single root directory** 
 
 ```text
 <data_dir>/
-├── config.yaml                 # Global config only: server, UI theme, Ollama, Confluence auth profiles
+├── config.yaml                 # Global config only: server, UI theme, Ollama, Confluence auth profiles (never committed)
+├── global.db                   # Local-only project folder to UUID mapping (never committed)
 ├── themes/                     # Optional custom Web UI theme definitions (*.yaml)
 ├── big-project/
 │   ├── config.yaml             # Project marker + durable project/subproject & Confluence config
 │   ├── knowledge.db            # Local-only SQLite DB for big-project + all subprojects (never committed)
+│   ├── _index.md               # Optional order of the sidebar and project pages (not a document)
 │   ├── _assets/                # Project images & attachments (referenced via relative Markdown links)
 │   │   └── architecture/
 │   │       └── flow.png
@@ -43,10 +45,13 @@ All configuration and project knowledge live inside a **single root directory** 
 ```
 
 **Key properties:**
-- **Global `config.yaml`** at the root holds only global app settings (server, default UI theme, Ollama embeddings, Confluence auth profiles)—no duplicate project registry to maintain. Optional custom Web UI themes live under `<data_dir>/themes/*.yaml` (ignored by project discovery).
+- **Global `config.yaml`** at the root holds only global app settings (server, default UI theme, Ollama embeddings, Confluence auth profiles). There is no list of projects to maintain: projects are found by scanning the folder. The file is never committed, because it holds the wrapped vault key and encrypted credentials (Phase 5). Optional custom Web UI themes live under `<data_dir>/themes/*.yaml` (ignored by project discovery).
+- **`global.db`** at the root maps each project folder to a stable UUID. The app creates and updates it by itself. Renaming a project folder on disk or deleting `global.db` gives new project IDs.
+- **URLs and the API use UUIDs** for projects, subprojects, and documents, so changing a display name or moving a document within its project does not change its URL. Folder paths stay in `config.yaml` and `_index.md`, so those files are readable.
 - **Per-project `<project>/config.yaml`** serves as both the **project marker file** and durable project configuration (managed primarily via the Web UI using atomic write-and-rename, and synced into SQLite).
-- **One local-only SQLite DB per top-level project** (`<project>/knowledge.db`): Holds search indexes (FTS5 + vectors), version history, and Confluence sync cache. Never committed if VCS (`git`/`jj`) is enabled in the future—it can always be rebuilt from `<project>/config.yaml` and the `.md` files.
+- **One local-only SQLite DB per top-level project** (`<project>/knowledge.db`): Holds search indexes (FTS5 + vectors), version history, and Confluence sync cache. Never committed if VCS (`git`/`jj`) is enabled in the future—it can always be rebuilt from `<project>/config.yaml` and the `.md` files. A rebuild keeps each document ID found in frontmatter and assigns new IDs to other documents and to all subprojects.
 - **No plain subfolders — every subdirectory is a subproject**: Any subdirectory inside `<project>/` (except the reserved `_assets/` directory) is automatically treated as a **subproject** (supporting nested subprojects as well). Documents live directly under `<project>/*.md` (root project) or `<project>/<subproject>/*.md`.
+- **Manual order in `_index.md`**: An optional Markdown list at the project root sets the order of documents and subprojects in the sidebar and on project pages. Dragging items in the Web UI updates it. Unlisted items come last, sorted by file name.
 - **Subprojects share the parent project's SQLite DB**: All subproject directories inside `<project>/` are indexed into the parent `<project>/knowledge.db` and tracked in the `subprojects` table.
 
 ### 2.2 Project Discovery & Error Reporting
@@ -57,6 +62,7 @@ On startup and on filesystem changes, the server scans immediate subdirectories 
   - Invalid/unparseable `config.yaml` or unknown Confluence profile reference -> show exact validation error
   - Configured subproject path missing on disk -> flag broken subproject
   - Corrupted/unreadable `knowledge.db` -> quick action to rebuild index DB
+- **Exception**: `global.db` is shared by all projects, so a corrupted/unreadable `global.db` stops the whole application with an error that names the file.
 
 ### 2.3 Config Examples
 
@@ -124,7 +130,11 @@ Confluence stores pages in **Confluence Storage Format** (an XHTML dialect with 
 All documents are stored as `.md` files using **Confluence-Flavored Markdown**—standard GFM + YAML frontmatter + structured extensions + lossless XML/HTML fallbacks:
 
 1. **YAML Frontmatter (durable metadata)**:
-   - Stores `title`, `tags`, and (for Confluence-linked pages) `confluence_url`, `confluence_page_id`, `confluence_profile`, `space_key`.
+   - Stores `id`, `title`, `tags`, `created_at`, `updated_at`, and (for Confluence-linked pages) `confluence_url`, `confluence_page_id`, `confluence_profile`, `space_key`.
+   - **Title**: a frontmatter `title` wins, which is the usual case for Confluence documents. Without one, the filename is the title. The app never writes a title taken from the filename.
+   - **Rename**: renaming a document in the Web UI changes the frontmatter `title` if there is one, and the filename follows the title. If the filename cannot hold the title exactly (for example, it contains `/`), the frontmatter keeps the exact title.
+   - **Minimal edits**: the app changes only the lines it needs. Creating a document adds `id` and `created_at` if missing, and create and update set `updated_at`. All other lines, including comments and formatting, stay unchanged.
+   - **Outside edits**: frontmatter changed outside the app is synced to SQLite on startup, on rescan, and when the document is opened (`id` only on startup and rescan). The sync never writes to the file.
 2. **Standard GFM (1:1 lossless mapping)**:
    - Headings, paragraphs, emphasis, bullet/numbered lists, task lists (`- [x]` <-> `<ac:task-list>`), fenced code blocks (mapped to Confluence `code` macro with language/title), links, simple tables, and images/attachments.
 3. **Structured Directives for Common Confluence Macros**:
@@ -146,7 +156,7 @@ Targets **Confluence Cloud** (`*.atlassian.net`, e.g., `https://borobudur.atlass
 
 - **Manual Single-Page Import / Linking (by URL)**:
   - No automatic space/tree crawling. The user pastes a Confluence page URL in the Web UI, picks the target project/subproject and filename (or links an existing `.md`).
-  - The app extracts the page ID, fetches **that single page only**, converts XHTML -> CFM (`.md`), writes durable link metadata (`confluence_url`, `confluence_page_id`, `confluence_profile`, `space_key`) to YAML frontmatter, and stores the **encrypted** baseline snapshot in SQLite.
+  - The app extracts the page ID, fetches **that single page only**, converts XHTML -> CFM (`.md`), writes the page `title` and durable link metadata (`confluence_url`, `confluence_page_id`, `confluence_profile`, `space_key`) to YAML frontmatter, and stores the **encrypted** baseline snapshot in SQLite.
 - **Periodic & Manual Drift Polling (Strictly Non-Destructive & Encrypted at Rest)**:
   - While the vault is unlocked, a background poller checks linked Confluence pages every **30 minutes** (configurable in root `config.yaml`) or whenever the user triggers a manual check in the Web UI.
   - Fetches both the **Confluence Live** page (`?body-format=storage`) and, if present, the **Confluence Draft** version (`?get-draft=true&body-format=storage`).
@@ -273,7 +283,7 @@ HEAD ──► Commit C2 (parent: C1, author: agent, summary: "Split auth docs")
 - **Trees (`trees`)**: Immutable directory snapshots (`tree_hash = BLAKE3(canonical sorted entries)`). Editing one file only creates 1 new blob + 1 tree per ancestor folder—untouched folders and files are reused by hash.
 - **Commits (`commits`) + `refs`**: Immutable project-wide snapshots (`commit_hash`, `parent_hashes` [1 parent normally, 2 for merges], `root_tree_hash`, `author_type`, `author_name`, `summary`, `reviewed_at`, `created_at`), with `refs.HEAD` pointing to the latest commit.
 - **Per-file history index (`commit_changes`)**: Materialized index `(commit_hash, document_id, path, old_path, old_blob_hash, new_blob_hash, change_kind)` written alongside each commit so per-document history queries—even across renames—stay O(1) indexed SQL lookups (`WHERE document_id = ?`) instead of walking trees.
-- **Renames & atomic multi-file changes**: Renaming/moving a file updates `documents.rel_path` (and `subproject_id`) in place while preserving `documents.id` (keeping `confluence_pages`, `attachments`, `document_drafts`, and full history attached) and reuses the same `blob_hash` in `trees`. Multi-file ops (e.g., via `batch_update_documents`) record a single atomic commit that can be reviewed or reverted as a whole—or per file.
+- **Renames & atomic multi-file changes**: Renaming/moving a file within the same project updates `documents.rel_path` (and `subproject_id`) in place while preserving `documents.id` (keeping `confluence_pages`, `attachments`, `document_drafts`, and full history attached) and reuses the same `blob_hash` in `trees`. Moving a file **across projects** is performed as a safe add-then-delete across the two isolated project databases (creating the copy with a new `documents.id` in the destination project first, then deleting the original from the source project so conflicts or I/O errors never lose data). Multi-file ops (e.g., via `batch_update_documents`) record a single atomic commit that can be reviewed or reverted as a whole—or per file.
 
 ### 5.3 Concurrency Control (Rejecting Conflicting Concurrent Writes)
 To prevent simultaneous or stale writes from silently overwriting another agent's or user's edits:
@@ -287,7 +297,7 @@ To prevent simultaneous or stale writes from silently overwriting another agent'
 
 ### 5.4 External File System Edits
 - A background file watcher (`notify`) monitors project directories and debounces rapid saves (e.g., ~500ms).
-- Within a debounced batch, a deleted path + added path with an identical `blob_hash` (or matching frontmatter `confluence_page_id`) is automatically detected as a **rename**, preserving `documents.id` and recording `change_kind = 'renamed'` with `old_path`.
+- Within a debounced batch, a deleted path + added path with the same frontmatter `id`, an identical `blob_hash`, or a matching frontmatter `confluence_page_id` is automatically detected as a **rename**, preserving `documents.id` and recording `change_kind = 'renamed'` with `old_path`.
 - Any edits made outside the app (e.g., in an IDE) are captured as a single clean `external_fs` commit in the Merkle DAG and trigger incremental FTS5 + Ollama embedding re-indexing.
 
 ### 5.5 Review & Revert UX
@@ -371,7 +381,7 @@ Exposed on the local server (e.g., `POST/GET /mcp` per the MCP Streamable HTTP t
   - `create_document` — create a new document (`target: "live" | "draft"`, default `"live"`) in a project/child path with summary/reason; returns the resulting `hash` (live creates a Merkle commit; draft creates an unpublished draft in SQLite).
   - `update_document` — update full content or apply targeted section/patch edit to either **live** (`target: "live"`, default) or **draft** (`target: "draft"`). **Requires `expected_hash`** (matched against live `blob_hash` for live, or `draft_hash` / live `blob_hash` when starting a new draft) to reject stale or simultaneous writes with `409 Conflict`, returns the new `hash`, records `author_name` and `change_summary`, is always allowed during drift, and never clears drift state.
   - `batch_update_documents` — atomically create/update/move/delete multiple live documents in a single Merkle commit (requires `expected_hash` per modified file).
-  - `move_document` / `delete_document` — reorganize or delete (captured in tree diff and fully recoverable from DAG history).
+  - `move_document` / `delete_document` — reorganize or delete (same-project moves preserve `documents.id` and are captured in tree diff; cross-project moves perform add-then-delete across isolated project databases; all changes remain recoverable from each project's DAG history).
 - **Attachments & Images**
   - `list_attachments` — list images and file attachments linked to a document or project.
   - `read_attachment` — read attachment metadata and content (returns MCP image content for images so vision-capable agents can inspect diagrams/screenshots).
@@ -384,12 +394,14 @@ Exposed on the local server (e.g., `POST/GET /mcp` per the MCP Streamable HTTP t
 
 ### 7.3 Web UI Features
 - **Single-User Password Login & Vault Controls**: First-run master password setup, password-only login screen, change password (re-wraps vault key), manual **"Lock Vault"** button, and Confluence profile credential management (encrypts email & API token into `config.yaml`).
-- **Project & Child Tree Sidebar**: Switch discovered projects, browse parent + subproject trees, create/configure projects and subprojects via UI (writes `<project>/config.yaml` atomically).
+- **Breadcrumbs**: Shown above the page title on every project page, linking to the project and every parent subproject by display name.
+- **Visible errors**: A failed action shows its error in its own form, or at the top of the page if it has no form.
+- **Project & Child Tree Sidebar**: Switch discovered projects, browse parent + subproject trees, drag items to reorder them (saved in `_index.md`), create/configure projects and subprojects via UI (writes `<project>/config.yaml` atomically).
 - **Project Health & Error Banner**: Surfaces invalid directories (missing `config.yaml`, YAML parse errors, broken subproject paths, corrupted `knowledge.db`) with exact error messages and one-click recovery actions.
 - **Document Page Modes (2-Level Switcher: Source -> Live / Draft)**:
   - **Primary Mode**: **Local Mode** (default) <-> **Confluence Mode** (available on Confluence-linked pages).
   - **Local Mode**:
-    - **Live (Default View)**: Clean read-only rendered Confluence-Flavored Markdown view (with Confluence macro/panel rendering), metadata/tags, backlinks, Confluence sync badge, an **"Edit"** button, and a banner if an unpublished local draft exists (*"Draft available — Resume Editing"*).
+    - **Live (Default View)**: Clean read-only rendered Confluence-Flavored Markdown view (with Confluence macro/panel rendering), metadata/tags, backlinks, Confluence sync badge, inline title rename, a **"Move"** modal popup (project selector at top, navigable file-picker directory list below, **Move File** / **Cancel** footer for same-project and cross-project moves), an **"Edit"** button, and a banner if an unpublished local draft exists (*"Draft available — Resume Editing"*).
     - **Draft / Editor (Distinct Editor View)**: Dedicated Markdown editor with 3 switchable view modes (**Code Only**, **Side by Side**, **Preview**) + server-rendered HTMX live preview (`POST /api/preview`, sharing the exact same Rust CFM renderer as View Mode) + frontmatter/tag editor + drag-and-drop / paste image upload & Attachments drawer. Auto-saves work-in-progress to `document_drafts` (invisible to MCP and Local Live view); includes **"Save to Live"** (writes `.md` to disk, creates Merkle commit, re-indexes, returns to Local Live; warns with diff if live changed since `base_blob_hash`) and **"Discard Draft"**.
   - **Confluence Mode** *(on Confluence-linked pages; always diffs against **Local Live**)*:
     - **Live**: Read-only Confluence-styled preview of the latest cached live Confluence page (`status=current`), with remote version/last-checked timestamp and optional diff vs. **Local Live**.
@@ -411,7 +423,7 @@ Exposed on the local server (e.g., `POST/GET /mcp` per the MCP Streamable HTTP t
 
 ## 8. Proposed SQLite Schema (Per Root Project)
 
-All tables live inside `<project>/knowledge.db` (WAL mode). No explicit SQLite `FOREIGN KEY` constraints are enforced—logical table references are documented in the **Notes** column and managed in application code. Every regular table includes `created_at` and `updated_at` (ISO-8601 UTC timestamps).
+All tables in 8.1 to 8.3 live inside `<project>/knowledge.db` (WAL mode). The only other database is `<data_dir>/global.db` (8.4). No explicit SQLite `FOREIGN KEY` constraints are enforced—logical table references are documented in the **Notes** column and managed in application code. Every regular table includes `created_at` and `updated_at` (ISO-8601 UTC timestamps).
 
 ### 8.1 Table Overview
 
@@ -447,7 +459,7 @@ All tables live inside `<project>/knowledge.db` (WAL mode). No explicit SQLite `
 #### `subprojects`
 | Column | Type | Keys / Constraints | Notes |
 | --- | --- | --- | --- |
-| `id` | `TEXT` | `PRIMARY KEY` | Subproject slug/path ID (e.g., `billing-service`) |
+| `id` | `TEXT` | `PRIMARY KEY` | Stable UUID, used in URLs and the API. A rebuilt `knowledge.db` gets new ones, because the ID is stored only there |
 | `parent_id` | `TEXT` | `NULL` | Ref: `subprojects.id` — `NULL` for top-level subprojects, set for nested subprojects |
 | `name` | `TEXT` | `NOT NULL` | Display name (from `config.yaml` override or folder name) |
 | `relative_path` | `TEXT` | `NOT NULL UNIQUE` | Relative folder path inside `<project>/` (every non-`_assets` subfolder is a subproject) |
@@ -457,7 +469,7 @@ All tables live inside `<project>/knowledge.db` (WAL mode). No explicit SQLite `
 #### `documents`
 | Column | Type | Keys / Constraints | Notes |
 | --- | --- | --- | --- |
-| `id` | `TEXT` | `PRIMARY KEY` | Stable UUID |
+| `id` | `TEXT` | `PRIMARY KEY` | Stable UUID. Documents created in the app also store it as `id` in frontmatter, so it survives a rebuild |
 | `subproject_id` | `TEXT` | `NULL` | Ref: `subprojects.id` — `NULL` for root project docs, set for subproject docs |
 | `rel_path` | `TEXT` | `NOT NULL UNIQUE` | Path relative to project root (e.g., `billing-service/invoicing.md`) |
 | `title` | `TEXT` | `NOT NULL` | Parsed from frontmatter `title` / filename stem |
@@ -643,7 +655,7 @@ All tables live inside `<project>/knowledge.db` (WAL mode). No explicit SQLite `
 | --- | --- | --- | --- |
 | `subprojects` | `idx_subprojects_parent_id` | `(parent_id)` | Build nested subproject tree in sidebar |
 | `documents` | `idx_documents_subproject_path` | `(subproject_id, rel_path)` | List/filter live docs per subproject (or root `IS NULL`) ordered by path |
-| `documents` | `idx_documents_blob_hash` | `(blob_hash)` | Fast external FS rename matching by identical `blob_hash` |
+| `documents` | `idx_documents_blob_hash` | `(blob_hash)` | Fast external FS rename matching by identical `blob_hash` (used after matching by frontmatter `id`) |
 | `documents` | `idx_documents_updated_at` | `(updated_at DESC)` | Recently modified documents feed |
 | `document_drafts` | `idx_document_drafts_subproject_id` | `(subproject_id)` | List unpublished drafts per subproject |
 | `attachments` | `idx_attachments_document_id` | `(document_id)` | List active live attachments for a document |
@@ -661,6 +673,17 @@ All tables live inside `<project>/knowledge.db` (WAL mode). No explicit SQLite `
 | `confluence_attachments` | `idx_confluence_attachments_doc_state` | `UNIQUE (document_id, remote_state, filename)` | Resolve `<ri:attachment>` in Confluence Mode (Live/Draft) & prevent duplicates |
 | `merge_tokens` | `idx_merge_tokens_doc_status` | `(document_id, status)` | List active/revokable merge tokens per document in Web UI |
 | `merge_tokens` | `idx_merge_tokens_active_expires` | `(expires_at) WHERE status = 'active'` | Fast expiry sweep for active tokens |
+
+### 8.4 Global Database (`<data_dir>/global.db`)
+
+#### `projects`
+| Column | Type | Keys / Constraints | Notes |
+| --- | --- | --- | --- |
+| `id` | `TEXT` | `PRIMARY KEY` | Stable UUID, used in URLs and the API |
+| `slug` | `TEXT` | `NOT NULL UNIQUE` | Project folder name under `<data_dir>/` |
+| `name` | `TEXT` | `NOT NULL` | Display name, copied from `<project>/config.yaml` |
+| `created_at` | `TEXT` | `NOT NULL` | ISO-8601 UTC timestamp |
+| `updated_at` | `TEXT` | `NOT NULL` | ISO-8601 UTC timestamp |
 
 ---
 
@@ -681,7 +704,7 @@ All tables live inside `<project>/knowledge.db` (WAL mode). No explicit SQLite `
 - **Hashing, Diffing & Compression**: `blake3` (Merkle DAG content addressing), `diffy` / `similar` (deterministic unified diffs & patching), `zstd` (blob compression)
 - **Web UI (Server-Rendered + HTMX + TS/SCSS)**:
   - `maud` (compile-time checked HTML-in-Rust macros with `axum` `IntoResponse` support) + **HTMX v2** (`htmx.org` `^2`).
-  - Frontend assets authored in **TypeScript** and **SCSS** under `frontend/`, managed exclusively with **`pnpm`** (not `npm`), compiled/minified/watched with **`esbuild` CLI** + **Dart `sass` CLI** (type-checked via `tsc --noEmit`) into `static/dist/{app.js,app.css}`, and embedded into the single Rust binary via `rust-embed` (zero runtime Node or CDN dependency).
+  - Frontend assets authored in **TypeScript** and **SCSS** under `frontend/`, managed exclusively with **`pnpm`** (not `npm`), compiled/minified/watched with **`esbuild` CLI** + **Dart `sass` CLI** (type-checked via `tsc --noEmit`) into `static/dist/{app.js,app.css}` plus one bundle per page in `static/dist/pages/`, and embedded into the single Rust binary via `rust-embed` (zero runtime Node or CDN dependency).
   - TypeScript client bundle hooks `htmx:configRequest` to automatically sign every `/api/*` HTMX request with the in-memory Ed25519 key (`@noble/curves` + `@noble/ciphers` + `@noble/hashes`).
   - `axum::extract::Multipart` for image/attachment uploads.
 
@@ -689,7 +712,7 @@ All tables live inside `<project>/knowledge.db` (WAL mode). No explicit SQLite `
 
 ## 10. Implementation Phases & Milestones
 
-Implementation is broken into **11 incremental phases**, designed so **Phase 1 ships the foundational Web UI right away**—allowing every subsequent phase's work to be reviewed and tested directly through the browser UI.
+Implementation is broken into **12 incremental phases**, designed so **Phase 1 ships the foundational Web UI right away**—allowing every subsequent phase's work to be reviewed and tested directly through the browser UI.
 
 | Phase | Focus | Primary Milestone |
 | --- | --- | --- |
@@ -702,8 +725,9 @@ Implementation is broken into **11 incremental phases**, designed so **Phase 1 s
 | **Phase 7** | MCP Server (Streamable HTTP) | Concurrent AI agents connect to `/mcp` for project/subproject creation & discovery, Live/Draft read/write with `expected_hash`, attachments, and history—all reviewable in the Web UI. |
 | **Phase 8** | Confluence Cloud Sync, Drift & Publishing | Lossless CFM <-> Storage XHTML sync, encrypted Live/Draft drift polling, Confluence Mode previews, 3-way diff, single-agent merge tokens, and Draft/Live publishing in the Web UI. |
 | **Phase 9** | Hybrid Search | Web UI Hybrid Search Bar and MCP `search_knowledge` powered by FTS5 + Ollama `sqlite-vec` (RRF) with incremental re-indexing and offline backfill. |
-| **Phase 10** | Embedding Model Switching *(Low Priority)* | Zero-downtime global or per-project embedding model changes from Web UI/config with live `chunks_vec` migration and background re-embedding status. |
+| **Phase 10** | Performance: Partial Page Rendering & Sidebar Refresh | Navigation re-renders only the page content; the sidebar loads separately and refreshes on rescan, after in-app changes, and periodically. |
 | **Phase 11** | Custom Web UI Themes | Built-in Light/Dark/System themes plus validated custom CSS-token themes in `<data_dir>/themes/` with a live Web UI Theme Editor, YAML import/export, and zero-FOUC switching. |
+| **Phase 12** | Embedding Model Switching *(Last / Low Priority)* | Zero-downtime global or per-project embedding model changes from Web UI/config with live `chunks_vec` migration and background re-embedding status. |
 
 ---
 
@@ -711,22 +735,22 @@ Implementation is broken into **11 incremental phases**, designed so **Phase 1 s
 **What it does:**
 - **Single data directory & YAML config**: Parse, validate, and atomically write (temp-file + rename) root `<data_dir>/config.yaml` and per-project `<project>/config.yaml` (preserving optional future `auth`, `embeddings`, and `confluence` blocks).
 - **Project/subproject discovery & manual-recovery diagnostics**: Scan `<data_dir>/` for projects and recursively sync all non-`_assets/` subdirectories into `subprojects`; detect broken states (missing/invalid `config.yaml`, unknown Confluence profile ref, missing subproject folder, corrupted `knowledge.db`) and report **which file/directory has the issue and the exact error** so the user can fix it manually on disk (automated recovery is added in Phase 2).
-- **Per-project SQLite initialization**: Open `<project>/knowledge.db` in WAL mode with incremental schema migrations creating Phase 1 tables (`project_parameters`, `subprojects`, `documents`).
-- **Live `.md` document CRUD & frontmatter**: Create, read, update, move/rename (preserving `documents.id`), and delete live `.md` files on disk; parse YAML frontmatter (`title`, `tags`, preserving unknown keys) with filename title fallback and no hidden comments.
+- **Per-project SQLite initialization**: Open `<project>/knowledge.db` in WAL mode with incremental schema migrations creating Phase 1 tables (`project_parameters`, `subprojects`, `documents`), plus `<data_dir>/global.db` for project UUIDs.
+- **Live `.md` document CRUD & frontmatter**: Create, read, update, move/rename within a project (preserving `documents.id`), move across projects (add-then-delete), and delete live `.md` files on disk; parse YAML frontmatter (`id`, `title`, `tags`, `created_at`, `updated_at`) with filename title fallback and no hidden comments, change only the related frontmatter lines on save, and sync frontmatter edited outside the app.
 - **Foundational Web UI (Maud + HTMX + TS/SCSS)**: Single Axum HTTP server rendering compile-time HTML in Rust via `maud` alongside TypeScript/SCSS/HTMX bundles built via `pnpm` (`esbuild` + `sass`) and embedded via `rust-embed`:
-  - Project & nested subproject tree sidebar, plus UI-driven project/subproject creation and config editing.
+  - Project & nested subproject tree sidebar with drag-to-reorder (`_index.md`), breadcrumbs through every parent subproject, plus UI-driven project/subproject creation, renaming, and config editing.
   - **Project Health & Error Banner** listing affected file/folder paths and exact validation/DB error messages for manual resolution (plus a refresh/rescan trigger).
   - **Standard GFM renderer** (`pulldown-cmark`, with visible HTML-escaped comment text—full CFM macro/panel rendering is added in Phase 3) powering **Local Live View** and a basic direct live Markdown editor with 3 view modes (**Code Only**, **Side by Side**, **Preview**) and HTMX live preview (`POST /api/preview`).
 
 **Milestone:**
-- Opening the Web UI in a browser displays all discovered projects, nested subprojects, and clear file-level diagnostics for any broken config/folder/DB so the user can fix them manually, and lets the user create/configure projects and subprojects, browse GFM-rendered docs, and create/edit/move/delete live `.md` files directly from the UI—establishing the visual shell for reviewing all later phases.
+- Opening the Web UI in a browser displays all discovered projects, nested subprojects, and clear file-level diagnostics for any broken config/folder/DB so the user can fix them manually, and lets the user create/configure projects and subprojects, browse GFM-rendered docs, and create/edit/rename/move (within or across projects via the Move File popup directory picker)/delete live `.md` files directly from the UI—establishing the visual shell for reviewing all later phases.
 
 ---
 
 ### Phase 2: Automated Project Health Recovery
 **What it does:**
 - **One-click `config.yaml` initialization**: Add a Web UI quick action on directories missing `<project>/config.yaml` to generate a valid default `config.yaml` atomically and immediately load the project.
-- **One-click `knowledge.db` rebuild**: Add a Web UI quick action for corrupted or unreadable `<project>/knowledge.db` files to safely recreate the database from `<project>/config.yaml` and disk `.md` files (re-syncing `subprojects` and `documents`, and providing the rebuild hook that later phases extend for Merkle DAG initialization and search re-indexing).
+- **One-click `knowledge.db` rebuild**: Add a Web UI quick action for corrupted or unreadable `<project>/knowledge.db` files to safely recreate the database from `<project>/config.yaml` and disk `.md` files (re-syncing `subprojects` and `documents`, keeping document IDs found in frontmatter, and providing the rebuild hook that later phases extend for Merkle DAG initialization and search re-indexing).
 - **Broken subproject reconciliation**: Add quick actions on missing configured subprojects to either recreate the folder on disk or remove the stale entry from `<project>/config.yaml`.
 
 **Milestone:**
@@ -774,7 +798,7 @@ Implementation is broken into **11 incremental phases**, designed so **Phase 1 s
 ### Phase 6: File Watcher
 **What it does:**
 - **Debounced filesystem watcher (`notify`)**: Monitor `<data_dir>` and project directories (~500ms debounce via `notify-debouncer-mini`), ignoring hidden files/dirs and `knowledge.db*`.
-- **External `.md` change & rename detection**: Capture external IDE/filesystem creates, edits, and deletions, automatically pairing deleted + added files with identical `blob_hash` (or matching frontmatter `confluence_page_id`) as **renames** that preserve `documents.id`.
+- **External `.md` change & rename detection**: Capture external IDE/filesystem creates, edits, and deletions, automatically pairing deleted + added files with the same frontmatter `id`, identical `blob_hash`, or matching frontmatter `confluence_page_id` as **renames** that preserve `documents.id`.
 - **Project/subproject & config live sync**: Automatically sync newly created/removed subproject folders and refresh project health diagnostics when `<project>/config.yaml` or project directories change on disk.
 - **Merkle DAG commits & re-index hook**: Record debounced external changes as clean `external_fs` commits in the Merkle DAG (and expose a post-commit hook that Phase 9 connects to incremental FTS5 + embedding re-indexing).
 
@@ -799,7 +823,7 @@ Implementation is broken into **11 incremental phases**, designed so **Phase 1 s
 ### Phase 8: Confluence Cloud Sync, Drift & Publishing
 **What it does:**
 - **Lossless CFM <-> Confluence Storage XHTML converter**: Bidirectional conversion (`pulldown-cmark` + `quick-xml` / `scraper` / `html5ever`) supporting GFM, task lists, code macros, structured directives (`:::info`, `:::expand`, `:status`, `:jira`, `::toc`), raw HTML complex tables, verbatim `confluence-xml` blocks, and `<ac:image>` / `<ac:link>` `<ri:attachment>` mapping.
-- **Single-page URL import & attachment sync**: Paste a Confluence Cloud page URL in the Web UI to fetch that single page and its Live/Draft attachments via REST API v2 (`/wiki/api/v2/pages/{id}`), write frontmatter link metadata, and store AEAD-encrypted baselines in `confluence_pages` and remote attachments in `confluence_attachments`.
+- **Single-page URL import & attachment sync**: Paste a Confluence Cloud page URL in the Web UI to fetch that single page and its Live/Draft attachments via REST API v2 (`/wiki/api/v2/pages/{id}`), write the page `title` and link metadata to frontmatter, and store AEAD-encrypted baselines in `confluence_pages` and remote attachments in `confluence_attachments`.
 - **Encrypted non-destructive drift polling**: Periodic (30-min) and manual checks fetch both Confluence Live (`?body-format=storage`) and Draft (`?get-draft=true&body-format=storage`) while unlocked, encrypt snapshots at rest, never auto-overwrite local `.md`, raise drift alerts in Web UI and MCP `read_document` metadata (never exposing remote body without a token), and keep local editing unblocked during drift.
 - **Confluence Mode (Live / Draft) & 3-way diff UI**: 2-level document mode switcher (`Local` <-> `Confluence`, each with `Live` / `Draft`) decrypting remote previews and attachments on the fly, 3-way diff (`base` / `local_live` / `latest_remote`), and manual **"Mark Drift Resolved"**.
 - **Scoped, single-agent, revocable merge tokens (`merge_tokens`)**: HMAC-indexed (`token_mac`), AEAD-encrypted (`payload_enc`) short-TTL tokens minted/revoked in the Web UI (with 1-click **"Copy Merge Prompt"**), locked to one MCP session on first use, enabling the Confluence MCP tools (`get_confluence_sync_status`, `get_confluence_drift`, `resolve_confluence_drift`).
@@ -823,7 +847,33 @@ Implementation is broken into **11 incremental phases**, designed so **Phase 1 s
 
 ---
 
-### Phase 10: Embedding Model Switching *(Low Priority)*
+### Phase 10: Performance: Partial Page Rendering & Sidebar Refresh
+**What it does:**
+- **Content-only navigation (HTMX)**: Page links swap only the main content and breadcrumbs. On `HX-Request` requests the server skips the project and document listing for the sidebar. Direct URL visits and browser refresh still return the full page.
+- **Separate sidebar fragment**: The sidebar is served by its own HTML fragment endpoint, fetched on first page load, after **Rescan**, and after in-app create, rename, move, delete, and reorder.
+- **Client-side active state**: The active item highlight and the active project's **Settings** and **Add...** buttons are set in the browser after navigation. The **New Subproject** modal updates along with the content.
+- **Page scripts**: The editor and new-document pages keep full page loads, so their scripts initialize as they do today.
+- **Periodic refresh (added last)**: Refresh the sidebar about once a minute, only after content swapping works. Skip the swap when nothing changed, pause during a drag or an open menu, and keep collapsed folders and scroll position. The refresh reads the SQLite index, not the disk.
+- **Listing errors**: Log document listing failures instead of showing an empty project tree.
+
+**Milestone:**
+- Moving between pages no longer re-lists every project's documents, and the sidebar stays current after in-app changes, rescans, and the periodic refresh without losing its state.
+
+---
+
+### Phase 11: Custom Web UI Themes
+**What it does:**
+- **Tokenized theme system & built-in presets**: Formalize CSS custom property tokens (surfaces, borders, text hierarchy, accents, status colors, radius/shadows, typography, code/diff colors, and CFM panels/macros) in `frontend/styles/_tokens.scss` and across the entire Web UI, replacing any remaining hardcoded colors. Ship built-in **Light** (`default`), **Dark**, and **System** (`prefers-color-scheme`) themes.
+- **Custom theme files (`<data_dir>/themes/*.yaml`)**: Discover user-defined themes under `<data_dir>/themes/<slug>.yaml` (ignored by project discovery), parsed with `serde-saphyr` and inheriting from a `light` or `dark` base theme so partial token overrides remain forward-compatible. Strictly validate all token names and values against an allowlist (blocking arbitrary CSS injection, external `url(...)`, and `@import` to preserve offline zero-CDN LAN security), surfacing invalid theme YAML errors cleanly without breaking the UI.
+- **Zero-FOUC resolution & persistence**: Persist the server-wide default theme in root `<data_dir>/config.yaml` (`ui.theme`) with optional per-browser override (`localStorage`), injecting resolved theme CSS variables pre-paint so full page loads, HTMX swaps, and the locked-vault login screen render with zero flash of unstyled content.
+- **Web UI Theme Switcher & Theme Editor**: Add a quick theme switcher plus a Theme Manager in Web UI settings to create, duplicate, edit (color pickers, typography/radius controls, and instant live preview), import/export (`.yaml`), and delete custom themes—writing files atomically (temp-file + rename) via authenticated Ed25519-signed `/api/*` endpoints.
+
+**Milestone:**
+- Users can switch smoothly between Light, Dark, System, and custom themes with zero FOUC (including on the login screen), customize Web UI and CFM styling live in the browser Theme Editor or by dropping validated `.yaml` files into `<data_dir>/themes/`, and import/export themes cleanly while maintaining full offline LAN security.
+
+---
+
+### Phase 12: Embedding Model Switching *(Last Phase / Low Priority)*
 **What it does:**
 - **Global & per-project model switching**: Allow changing the embedding model/endpoint in global `<data_dir>/config.yaml`, per-project `<project>/config.yaml`, or Web UI settings.
 - **Mismatch detection & safe vector migration**: Compare active config against `embedding_model` and `embedding_dim` in `project_parameters`; on change, drop and recreate `chunks_vec` with the new dimensions and update `project_parameters`.
@@ -831,15 +881,3 @@ Implementation is broken into **11 incremental phases**, designed so **Phase 1 s
 
 **Milestone:**
 - Switching the global or per-project embedding model from the Web UI (or config) shows live background re-embedding progress while reading, editing, and FTS5 search stay live, restoring full hybrid search once migration completes.
-
----
-
-### Phase 11: Custom Web UI Themes
-**What it does:**
-- **Tokenized theme system & built-in presets**: Formalize CSS custom property tokens across the entire Web UI (surfaces, borders, text hierarchy, accents, status colors, radius/shadows, typography, code/diff colors, and CFM panels/macros) and ship built-in **Light** (`default`), **Dark**, and **System** (`prefers-color-scheme`) themes.
-- **Custom theme files (`<data_dir>/themes/*.yaml`)**: Discover user-defined themes under `<data_dir>/themes/<slug>.yaml` (ignored by project discovery), parsed with `serde-saphyr` and inheriting from a `light` or `dark` base theme so partial token overrides remain forward-compatible. Strictly validate all token names and values against an allowlist (blocking arbitrary CSS injection, external `url(...)`, and `@import` to preserve offline zero-CDN LAN security), surfacing invalid theme YAML errors cleanly without breaking the UI.
-- **Zero-FOUC resolution & persistence**: Persist the server-wide default theme in root `<data_dir>/config.yaml` (`ui.theme`) with optional per-browser override (`localStorage`), injecting resolved theme CSS variables pre-paint so full page loads, HTMX swaps, and the locked-vault login screen render with zero flash of unstyled content.
-- **Web UI Theme Switcher & Theme Editor**: Add a quick theme switcher plus a Theme Manager in Web UI settings to create, duplicate, edit (color pickers, typography/radius controls, and instant live preview), import/export (`.yaml`), and delete custom themes—writing files atomically (temp-file + rename) via authenticated Ed25519-signed `/api/*` endpoints.
-
-**Milestone:**
-- Users can switch smoothly between Light, Dark, System, and custom themes with zero FOUC (including on the login screen), customize Web UI and CFM styling live in the browser Theme Editor or by dropping validated `.yaml` files into `<data_dir>/themes/`, and import/export themes cleanly while maintaining full offline LAN security.

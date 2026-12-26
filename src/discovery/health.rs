@@ -77,10 +77,13 @@ pub struct SubprojectInfo {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DiscoveredProjectSummary {
+    pub id: String,
     pub slug: String,
     pub name: String,
     pub health: ProjectHealth,
     pub document_count: usize,
     pub subprojects: Vec<SubprojectInfo>,
+    /// Paths listed in `_index.md`, in file order.
+    pub order: Vec<String>,
     pub issues: Vec<HealthIssue>,
 }
