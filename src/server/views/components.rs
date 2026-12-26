@@ -1,9 +1,10 @@
 use maud::{Markup, PreEscaped, html};
 
 use crate::{
-    discovery::{HealthIssue, IssueSeverity, SubprojectInfo},
+    discovery::{DiscoveredProjectSummary, HealthIssue, IssueSeverity},
     document::DocumentRecord,
     markdown::RenderedMarkdown,
+    ordering::{ProjectEntry, ordered_children},
 };
 
 pub fn health_banner(issues: &[(&str, &HealthIssue)], has_errors: bool) -> Markup {
@@ -88,91 +89,65 @@ pub fn tree_chevron_svg() -> Markup {
     }
 }
 
-pub fn sidebar_subproject_tree(
-    project_id: &str,
-    subprojects: &[SubprojectInfo],
+/// Renders the entries directly inside `parent` (`None` for the project root), recursing into
+/// subprojects.
+pub fn sidebar_entry_tree(
+    project: &DiscoveredProjectSummary,
     docs: &[DocumentRecord],
+    parent: Option<&str>,
     active_subproject_id: Option<&str>,
     active_doc_id: Option<&str>,
 ) -> Markup {
+    let project_id = &project.id;
     html! {
-        ul class="tree-list tree-root-list" {
-            @for doc in docs.iter().filter(|d| d.subproject_id.is_none()) {
-                @let active = active_doc_id == Some(doc.id.as_str());
-                li {
+        ul
+            class=(if parent.is_none() { "tree-list tree-root-list" } else { "tree-list" })
+            data-order-list
+            data-order-project=(project_id)
+            data-order-parent=(parent.unwrap_or_default())
+        {
+            @for entry in ordered_children(parent, &project.subprojects, docs, &project.order) {
+                li draggable="true" data-order-item=(entry.path()) {
                     div class="tree-item-slot" {
                         div class="tree-item-slot-inner" {
-                            a
-                                href=(format!("/projects/{project_id}/doc/{}", doc.id))
-                                class=(if active { "tree-doc-link is-active" } else { "tree-doc-link" })
-                                title=(doc.rel_path)
-                            {
-                                span class="tree-item-label" { (doc.title) }
-                            }
-                        }
-                    }
-                }
-            }
-            @for sub in subprojects.iter().filter(|s| s.parent_id.is_none()) {
-                (render_subproject_branch(project_id, sub, subprojects, docs, active_subproject_id, active_doc_id))
-            }
-        }
-    }
-}
-
-fn render_subproject_branch(
-    project_id: &str,
-    node: &SubprojectInfo,
-    all_subs: &[SubprojectInfo],
-    docs: &[DocumentRecord],
-    active_subproject_id: Option<&str>,
-    active_doc_id: Option<&str>,
-) -> Markup {
-    let node_key = format!("sub:{project_id}:{}", node.id);
-    let is_sub_active = active_doc_id.is_none() && active_subproject_id == Some(node.id.as_str());
-    html! {
-        li class="tree-branch" {
-            div class="tree-item-slot" {
-                div class="tree-item-slot-inner" {
-                    div class="tree-folder-row" {
-                        button
-                            type="button"
-                            class="tree-chevron-btn"
-                            data-tree-toggle=(node_key)
-                            aria-expanded="true"
-                            aria-label=(format!("Toggle {}", node.name))
-                        {
-                            (tree_chevron_svg())
-                        }
-                        a
-                            href=(format!("/projects/{project_id}/subprojects/{}", node.id))
-                            class=(if is_sub_active { "tree-folder-label is-active" } else { "tree-folder-label" })
-                            title=(node.relative_path)
-                        {
-                            span class="tree-item-label" { (node.name) }
-                        }
-                    }
-                    div class="tree-children" data-tree-panel=(node_key) {
-                        div class="tree-children-inner" {
-                            ul class="tree-list" {
-                                @for doc in docs.iter().filter(|d| d.subproject_id.as_deref() == Some(node.id.as_str())) {
-                                    @let active = active_doc_id == Some(doc.id.as_str());
-                                    li {
-                                        div class="tree-item-slot" {
-                                            div class="tree-item-slot-inner" {
-                                                a
-                                                    href=(format!("/projects/{project_id}/doc/{}", doc.id))
-                                                    class=(if active { "tree-doc-link is-active" } else { "tree-doc-link" })
-                                                    title=(doc.rel_path)
-                                                {
-                                                    span class="tree-item-label" { (doc.title) }
-                                                }
-                                            }
-                                        }
+                            @match entry {
+                                ProjectEntry::Document(doc) => {
+                                    a
+                                        href=(format!("/projects/{project_id}/doc/{}", doc.id))
+                                        class=(if active_doc_id == Some(doc.id.as_str()) { "tree-doc-link is-active" } else { "tree-doc-link" })
+                                        title=(doc.rel_path)
+                                        draggable="false"
+                                    {
+                                        span class="tree-item-label" { (doc.title) }
                                     }
                                 }
-                                @for child in all_subs.iter().filter(|s| s.parent_id.as_deref() == Some(node.id.as_str())) {
-                                    (render_subproject_branch(project_id, child, all_subs, docs, active_subproject_id, active_doc_id))
+                                ProjectEntry::Subproject(sub) => {
+                                    @let node_key = format!("sub:{project_id}:{}", sub.id);
+                                    @let is_active = active_doc_id.is_none() && active_subproject_id == Some(sub.id.as_str());
+                                    div class="tree-folder-row" {
+                                        button
+                                            type="button"
+                                            class="tree-chevron-btn"
+                                            data-tree-toggle=(node_key)
+                                            aria-expanded="true"
+                                            aria-label=(format!("Toggle {}", sub.name))
+                                        {
+                                            (tree_chevron_svg())
+                                        }
+                                        a
+                                            href=(format!("/projects/{project_id}/subprojects/{}", sub.id))
+                                            class=(if is_active { "tree-folder-label is-active" } else { "tree-folder-label" })
+                                            title=(sub.relative_path)
+                                            draggable="false"
+                                        {
+                                            span class="tree-item-label" { (sub.name) }
+                                        }
+                                    }
+                                    div class="tree-children" data-tree-panel=(node_key) {
+                                        div class="tree-children-inner" {
+                                            (sidebar_entry_tree(project, docs, Some(&sub.id), active_subproject_id, active_doc_id))
+                                        }
+                                    }
                                 }
                             }
                         }

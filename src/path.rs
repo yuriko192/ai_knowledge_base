@@ -9,6 +9,7 @@ use crate::error::{EngineError, Result};
 
 pub const RESERVED_ASSETS_DIR: &str = "_assets";
 pub const PROJECT_CONFIG_FILE: &str = "config.yaml";
+pub const PROJECT_INDEX_FILE: &str = "_index.md";
 pub const PROJECT_DB_FILE: &str = "knowledge.db";
 pub const GLOBAL_DB_FILE: &str = "global.db";
 
@@ -80,7 +81,10 @@ impl RelPath {
                 "document path '{raw}' must have a filename before '.md'"
             )));
         }
-        if rel.0 == PROJECT_CONFIG_FILE || rel.0.starts_with(PROJECT_DB_FILE) {
+        if rel.0 == PROJECT_CONFIG_FILE
+            || rel.0.starts_with(PROJECT_DB_FILE)
+            || rel.0.eq_ignore_ascii_case(PROJECT_INDEX_FILE)
+        {
             return Err(EngineError::InvalidPath(format!(
                 "document path '{raw}' uses a reserved filename"
             )));

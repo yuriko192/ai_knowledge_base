@@ -161,6 +161,7 @@ Subcommands:
 ├── <project-slug>/
 │   ├── config.yaml             # Project marker + durable project/subproject config
 │   ├── knowledge.db            # Local-only SQLite DB (WAL mode; rebuildable from disk)
+│   ├── _index.md               # Optional sidebar/project page order (not a document)
 │   ├── _assets/                # Reserved directory (ignored by Phase 1 subproject discovery)
 │   ├── <doc>.md                # Root-level live Markdown document
 │   └── <subproject>/           # Any non-hidden, non-_assets subdirectory is a subproject
@@ -176,7 +177,7 @@ All stored relative paths (`subprojects.relative_path`, `documents.rel_path`) MU
 3. No path segment may start with `.` (blocks `.git`, `.jj`, `.DS_Store`, hidden files/dirs).
 4. First path segment MUST NOT be `_assets` (reserved for Phase 4 attachments).
 5. **Project slugs**: Immediate directory names under `<data_dir>/`. Must be a single non-hidden directory segment containing no path separators (`/` or `\`) and not equal to `.` or `..`.
-6. **Document paths**: Must end with `.md` (lowercase `.md` enforced for app-created documents; discovery recognizes `.md` files). Cannot equal `config.yaml` or `knowledge.db*`.
+6. **Document paths**: Must end with `.md` (lowercase `.md` enforced for app-created documents; discovery recognizes `.md` files). Cannot equal `config.yaml`, `knowledge.db*`, or the project-root `_index.md`.
 7. **Symlink & traversal safety**: Before disk reads/writes, resolved parent paths are checked to remain strictly within `<project_root>`. Symlinks escaping `<project_root>` are rejected.
 
 ### 3.3 Root `<data_dir>/config.yaml` Schema
@@ -231,6 +232,21 @@ Validation rules:
 - `default_confluence_profile`: optional string. If `Some(profile)`, cross-checked against root `config.yaml`'s `confluence.profiles` map (mismatch produces an `UnknownConfluenceProfile` warning).
 - `embeddings`: optional override with the same schema as root `embeddings` (preserved verbatim when editing other fields via the Web UI).
 - `subprojects`: optional `BTreeMap<String, SubprojectConfig>` (defaults to empty map). Every key MUST pass `RelPath` validation (non-hidden, not `_assets`, no traversal). `SubprojectConfig.name` must be non-empty after trimming.
+
+### 3.5 Per-Project `<data_dir>/<project>/_index.md`
+Optional Markdown file that sets the order of items in the sidebar and on project pages. The Web UI creates it on the first reorder.
+```markdown
+# Index
+
+- overview.md
+- billing-service/
+- billing-service/invoicing.md
+```
+
+- A bullet counts as an entry only if it ends with `.md` (document) or `/` (subproject). Paths are relative to the project root. All other content is preserved.
+- Order applies among items in the same folder. Unlisted items come last, sorted by file name. Entries that no longer exist are ignored.
+- Renaming a document in the same folder keeps its position. Moving it to another folder or deleting it removes its entry.
+- The file is not indexed as a document. Only the one at the project root is special.
 
 ### 3.5 Atomic File Persistence
 All config writes and live `.md` document writes MUST use atomic write-and-rename:
@@ -484,11 +500,11 @@ pub struct AppState {
    - **Left Sidebar**:
      - List of all discovered projects (broken projects shown with error badges; healthy projects expandable).
      - **"+ New Project"** toggleable form/modal (`slug`, `name`, optional `default_confluence_profile`).
-     - For the active project: **"Settings"** link, **"+ New Subproject"** form/modal, **"+ New Document"** link, root-level documents, and recursively nested subproject folders with their documents ordered by path.
+     - For the active project: **"Settings"** link, **"+ New Subproject"** form/modal, **"+ New Document"** link, and one tree that mixes documents and recursively nested subprojects in the order from `_index.md` (section 3.5). Items can be dragged to reorder them within their folder.
 2. **Dashboard (`GET /`)**:
    - Grid/list of discovered projects showing name, slug, health status, subproject count, and document count, plus an onboarding prompt to create a project when `<data_dir>` is empty.
 3. **Project Overview (`GET /projects/{slug}`)**:
-   - Project header, any project-specific warnings, quick links (+ New Document, + New Subproject, Project Settings), and structured listing of root documents and subprojects.
+   - Project header, any project-specific warnings, quick links (+ New Document, + New Subproject, Project Settings), and a single table of root documents and subprojects in the same order as the sidebar, also reorderable by dragging. Subproject pages use the same table.
 4. **Project Settings (`GET /projects/{slug}/settings`)**:
    - Form editing `<project>/config.yaml`: project `name`, optional `default_confluence_profile` (selecting from profiles defined in root `config.yaml` or clearing it), and display-name overrides for discovered/configured subprojects.
    - Submits via HTMX (`PUT /api/projects/{slug}/config`) and writes `<project>/config.yaml` atomically.
@@ -537,6 +553,7 @@ pub struct AppState {
 | `POST /api/projects` | Create new project (`slug`, `name`, optional `default_confluence_profile`) | `201 Created` JSON or `HX-Redirect: /projects/{slug}` |
 | `PUT /api/projects/{slug}/config` | Validate & atomically write `<project>/config.yaml` | `200 OK` JSON or `HX-Redirect: /projects/{slug}/settings` |
 | `POST /api/projects/{slug}/subprojects` | Create subproject folder + optional display name in `config.yaml` | `201 Created` JSON or `HX-Redirect: /projects/{slug}` |
+| `PUT /api/projects/{slug}/order` | Save the order of one folder in `_index.md` (`parent` subproject ID or empty for the root, `paths`) | `200 OK` JSON `{ "paths": [...] }` |
 | `GET /api/projects/{slug}/documents` | List live documents (optional `?subproject=...&recursive=true\|false`) | `200 OK` JSON `{ "documents": [...] }` |
 | `POST /api/projects/{slug}/documents` | Create new live `.md` document (`rel_path`, `content`) | `201 Created` JSON or `HX-Redirect: /projects/{slug}/doc/{id}` |
 | `GET /api/projects/{slug}/documents/{id}` | Read live `.md` document content & metadata | `200 OK` JSON `{ "id", "subproject_id", "rel_path", "title", "tags", "content", "hash", "created_at", "updated_at" }` |

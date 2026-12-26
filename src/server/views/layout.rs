@@ -5,7 +5,7 @@ use maud::{DOCTYPE, Markup, PreEscaped, html};
 use crate::{
     discovery::{DiscoveredProjectSummary, IssueSeverity, ProjectHealth},
     document::DocumentRecord,
-    server::views::components::{health_banner, sidebar_subproject_tree, tree_chevron_svg},
+    server::views::components::{health_banner, sidebar_entry_tree, tree_chevron_svg},
 };
 
 #[derive(Debug, Clone)]
@@ -309,10 +309,10 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                                                 @if has_tree {
                                                     div class="tree-children" data-tree-panel=(node_key) {
                                                         div class="tree-children-inner" {
-                                                            (sidebar_subproject_tree(
-                                                                &p.id,
-                                                                &p.subprojects,
+                                                            (sidebar_entry_tree(
+                                                                p,
                                                                 p_docs,
+                                                                None,
                                                                 if is_active { ctx.active_subproject_id.as_deref() } else { None },
                                                                 if is_active { ctx.active_doc_id.as_deref() } else { None },
                                                             ))

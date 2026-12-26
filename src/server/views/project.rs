@@ -4,6 +4,7 @@ use crate::{
     config::ProjectConfig,
     discovery::{DiscoveredProjectSummary, IssueSeverity, SubprojectInfo},
     document::DocumentRecord,
+    ordering::{ProjectEntry, ordered_children},
     server::views::{
         components::inline_rename_name_heading,
         layout::{ShellContext, render_shell},
@@ -58,17 +59,49 @@ pub fn render_project_error(shell: &ShellContext, summary: &DiscoveredProjectSum
     render_shell(shell, content)
 }
 
-fn render_documents_section(
-    project_id: &str,
+fn entry_icon(entry: ProjectEntry<'_>) -> Markup {
+    let (label, path) = match entry {
+        ProjectEntry::Document(_) => (
+            "Document",
+            "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6",
+        ),
+        ProjectEntry::Subproject(_) => (
+            "Subproject",
+            "M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z",
+        ),
+    };
+    html! {
+        svg
+            class="entry-icon"
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            role="img"
+            aria-label=(label)
+        {
+            path d=(path) {}
+        }
+    }
+}
+
+fn render_contents_section(
+    summary: &DiscoveredProjectSummary,
+    parent: Option<&str>,
     docs: &[DocumentRecord],
     new_doc_href: &str,
 ) -> Markup {
+    let project_id = &summary.id;
+    let entries = ordered_children(parent, &summary.subprojects, docs, &summary.order);
     html! {
         section class="card" {
-            h2 style="margin: 0 0 12px; font-size: 16px;" { "Documents" }
-            @if docs.is_empty() {
+            @if entries.is_empty() {
                 div class="empty-state" {
-                    h2 { "No documents yet" }
+                    h2 { "Nothing here yet" }
                     p { "Create a live Markdown document to get started." }
                     a href=(new_doc_href) class="btn btn-primary" { "+ New Document" }
                 }
@@ -76,35 +109,54 @@ fn render_documents_section(
                 table class="data-table" {
                     thead {
                         tr {
-                            th { "Title" }
+                            th { "Name" }
                             th { "Tags" }
                             th { "Last Update" }
                         }
                     }
-                    tbody {
-                        @for doc in docs {
-                            tr
-                                class="clickable-row"
-                                data-href=(format!("/projects/{project_id}/doc/{}", doc.id))
-                            {
+                    tbody
+                        data-order-list
+                        data-order-project=(project_id)
+                        data-order-parent=(parent.unwrap_or_default())
+                    {
+                        @for entry in entries {
+                            @let (href, name, tags, updated_at) = match entry {
+                                ProjectEntry::Document(doc) => (
+                                    format!("/projects/{project_id}/doc/{}", doc.id),
+                                    &doc.title,
+                                    doc.tags.as_slice(),
+                                    &doc.updated_at,
+                                ),
+                                ProjectEntry::Subproject(sub) => (
+                                    format!("/projects/{project_id}/subprojects/{}", sub.id),
+                                    &sub.name,
+                                    &[][..],
+                                    &sub.updated_at,
+                                ),
+                            };
+                            tr class="clickable-row" data-href=(href) data-order-item=(entry.path()) {
                                 td {
-                                    div class="doc-title-cell" {
-                                        a href=(format!("/projects/{project_id}/doc/{}", doc.id)) {
-                                            strong { (doc.title) }
+                                    div class="entry-cell" {
+                                        span
+                                            class="entry-drag-handle"
+                                            draggable="true"
+                                            data-order-handle
+                                            title="Drag to reorder"
+                                            aria-hidden="true"
+                                        {
+                                            "⠿"
                                         }
-                                        @let display_path = doc
-                                            .subproject_id
-                                            .as_deref()
-                                            .and_then(|sp| doc.rel_path.strip_prefix(sp))
-                                            .and_then(|rest| rest.strip_prefix('/'))
-                                            .unwrap_or(&doc.rel_path);
-                                        span class="doc-path mono" { (display_path) }
+                                        (entry_icon(entry))
+                                        div class="doc-title-cell" {
+                                            a href=(href) { strong { (name) } }
+                                            span class="doc-path mono" { (entry.file_name()) }
+                                        }
                                     }
                                 }
                                 td {
-                                    @if !doc.tags.is_empty() {
+                                    @if !tags.is_empty() {
                                         div class="tag-list" {
-                                            @for tag in &doc.tags {
+                                            @for tag in tags {
                                                 span class="badge badge-neutral" { (tag) }
                                             }
                                         }
@@ -114,55 +166,10 @@ fn render_documents_section(
                                     time
                                         class="doc-updated"
                                         data-relative-time
-                                        datetime=(doc.updated_at)
-                                        title=(doc.updated_at)
+                                        datetime=(updated_at)
+                                        title=(updated_at)
                                     {
-                                        (doc.updated_at)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn render_subprojects_section(project_id: &str, subprojects: &[&SubprojectInfo]) -> Markup {
-    html! {
-        @if !subprojects.is_empty() {
-            section class="card" {
-                h2 style="margin: 0 0 12px; font-size: 16px;" { "Subprojects" }
-                table class="data-table" {
-                    thead {
-                        tr {
-                            th { "Name" }
-                            th { "Last Update" }
-                        }
-                    }
-                    tbody {
-                        @for sub in subprojects {
-                            tr
-                                class="clickable-row"
-                                data-href=(format!("/projects/{project_id}/subprojects/{}", sub.id))
-                            {
-                                td {
-                                    div class="doc-title-cell" {
-                                        a href=(format!("/projects/{project_id}/subprojects/{}", sub.id)) {
-                                            strong { (sub.name) }
-                                        }
-                                        span class="doc-path mono" { (sub.relative_path) }
-                                    }
-                                }
-                                td {
-                                    time
-                                        class="doc-updated"
-                                        data-relative-time
-                                        datetime=(sub.updated_at)
-                                        title=(sub.updated_at)
-                                    {
-                                        (sub.updated_at)
+                                        (updated_at)
                                     }
                                 }
                             }
@@ -180,11 +187,6 @@ pub fn render_project_overview(
     docs: &[DocumentRecord],
     project_path: &str,
 ) -> Markup {
-    let direct_subprojects: Vec<&SubprojectInfo> = summary
-        .subprojects
-        .iter()
-        .filter(|s| s.parent_id.is_none())
-        .collect();
     let new_doc_href = format!("/projects/{}/new", summary.id);
 
     let content = html! {
@@ -241,8 +243,7 @@ pub fn render_project_overview(
             }
         }
 
-        (render_documents_section(&summary.id, docs, &new_doc_href))
-        (render_subprojects_section(&summary.id, &direct_subprojects))
+        (render_contents_section(summary, None, docs, &new_doc_href))
     };
 
     render_shell(shell, content)
@@ -253,7 +254,6 @@ pub fn render_subproject_overview(
     summary: &DiscoveredProjectSummary,
     subproject: &SubprojectInfo,
     docs: &[DocumentRecord],
-    child_subprojects: &[&SubprojectInfo],
     subproject_path: &str,
 ) -> Markup {
     let new_doc_href = format!("/projects/{}/new?subproject={}", summary.id, subproject.id);
@@ -276,8 +276,7 @@ pub fn render_subproject_overview(
             }
         }
 
-        (render_documents_section(&summary.id, docs, &new_doc_href))
-        (render_subprojects_section(&summary.id, child_subprojects))
+        (render_contents_section(summary, Some(&subproject.id), docs, &new_doc_href))
     };
 
     render_shell(shell, content)

@@ -58,6 +58,7 @@ All global settings and project knowledge live under a single root directory (`-
 ├── big-project/
 │   ├── config.yaml             # Project marker + durable project/subproject configuration
 │   ├── knowledge.db            # Local-only SQLite DB (WAL mode; rebuildable from disk)
+│   ├── _index.md               # Optional order of the sidebar and project pages
 │   ├── _assets/                # Active images & attachments referenced by live/draft docs
 │   ├── architecture.md         # Root-level document
 │   ├── billing-service/        # Subproject (every non-hidden, non-_assets subfolder)

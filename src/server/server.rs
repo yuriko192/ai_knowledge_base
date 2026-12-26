@@ -45,6 +45,7 @@ pub fn build_router(state: AppState) -> Router {
             "/api/projects/{project_id}/subprojects/rename",
             post(api::rename_subproject),
         )
+        .route("/api/projects/{project_id}/order", put(api::reorder_entries))
         .route(
             "/api/projects/{project_id}/documents",
             get(api::list_documents).post(api::create_document),

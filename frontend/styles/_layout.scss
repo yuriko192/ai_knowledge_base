@@ -228,6 +228,34 @@ html.sidebar-initializing {
   border-left: 1px solid var(--border);
 }
 
+.tree-list > [data-order-item] {
+  position: relative;
+
+  &.is-dragging {
+    opacity: 0.45;
+  }
+
+  &.is-drop-before::after,
+  &.is-drop-after::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 2px;
+    border-radius: 1px;
+    background: var(--accent);
+    pointer-events: none;
+  }
+
+  &.is-drop-before::after {
+    top: 0;
+  }
+
+  &.is-drop-after::after {
+    bottom: 0;
+  }
+}
+
 .sidebar-project-node {
   margin-bottom: 2px;
 }

@@ -315,6 +315,29 @@ pub async fn create_subproject(
 }
 
 #[derive(Deserialize)]
+struct ReorderEntriesRequest {
+    #[serde(default)]
+    parent: Option<String>,
+    paths: Vec<String>,
+}
+
+pub async fn reorder_entries(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response> {
+    let slug = state.engine.resolve_project_slug(&project_id).await?;
+    let req: ReorderEntriesRequest = parse_payload(&headers, &body)?;
+    let parent = req.parent.as_deref().filter(|p| !p.is_empty());
+    let paths = state
+        .engine
+        .reorder_entries(&slug, parent, &req.paths)
+        .await?;
+    Ok(Json(serde_json::json!({ "paths": paths })).into_response())
+}
+
+#[derive(Deserialize)]
 pub struct ListDocumentsQuery {
     pub subproject: Option<String>,
     pub recursive: Option<bool>,

@@ -270,13 +270,8 @@ pub async fn subproject_overview(
         .list_documents(&slug, Some(&subproject.id), false)
         .await
         .unwrap_or_default();
-    let children: Vec<_> = summary
-        .subprojects
-        .iter()
-        .filter(|s| s.parent_id.as_deref() == Some(subproject.id.as_str()))
-        .collect();
 
-    render_subproject_overview(&shell, &summary, subproject, &docs, &children, &display_path)
+    render_subproject_overview(&shell, &summary, subproject, &docs, &display_path)
         .into_response()
 }
 

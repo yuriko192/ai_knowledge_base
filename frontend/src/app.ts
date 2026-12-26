@@ -454,7 +454,7 @@ function initClickableRows(): void {
       return;
     }
 
-    if (target.closest("a, button, input, select, textarea, label")) {
+    if (target.closest("a, button, input, select, textarea, label, [data-order-handle]")) {
       return;
     }
 
@@ -474,6 +474,142 @@ function initClickableRows(): void {
     } else {
       window.location.href = href;
     }
+  });
+}
+
+let pendingOrderSave: Promise<void> = Promise.resolve();
+
+function orderPaths(list: HTMLElement): string[] {
+  return [...list.querySelectorAll<HTMLElement>(":scope > [data-order-item]")].map(
+    (item) => item.dataset.orderItem ?? ""
+  );
+}
+
+async function saveOrder(project: string, parent: string, paths: string[]): Promise<void> {
+  try {
+    const response = await fetch(`/api/projects/${encodeURIComponent(project)}/order`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ parent, paths }),
+      keepalive: true,
+    });
+    if (!response.ok) {
+      throw new Error(`Request failed (${response.status})`);
+    }
+  } catch (error) {
+    window.alert(`Could not save the new order. ${error instanceof Error ? error.message : ""}`);
+    window.location.reload();
+  }
+}
+
+function commitOrder(source: HTMLElement): void {
+  const project = source.dataset.orderProject ?? "";
+  const parent = source.dataset.orderParent ?? "";
+  const paths = orderPaths(source);
+
+  // The same folder can be shown in both the sidebar and the project page.
+  document.querySelectorAll<HTMLElement>("[data-order-list]").forEach((list) => {
+    if (list === source || list.dataset.orderProject !== project || list.dataset.orderParent !== parent) {
+      return;
+    }
+    const items = new Map(
+      [...list.querySelectorAll<HTMLElement>(":scope > [data-order-item]")].map((item) => [
+        item.dataset.orderItem ?? "",
+        item,
+      ])
+    );
+    paths.forEach((path) => {
+      const item = items.get(path);
+      if (item) {
+        list.append(item);
+      }
+    });
+  });
+
+  // Saves run one at a time so that a slow earlier request cannot overwrite a later order.
+  pendingOrderSave = pendingOrderSave.then(() => saveOrder(project, parent, paths));
+}
+
+function initOrderDragging(): void {
+  let dragged: HTMLElement | null = null;
+  let dropTarget: HTMLElement | null = null;
+
+  const clearDropTarget = (): void => {
+    dropTarget?.classList.remove("is-drop-before", "is-drop-after");
+    dropTarget = null;
+  };
+
+  const findSibling = (target: EventTarget | null): HTMLElement | null => {
+    let item = target instanceof Element ? target.closest<HTMLElement>("[data-order-item]") : null;
+    while (item && item.parentElement !== dragged?.parentElement) {
+      item = item.parentElement?.closest<HTMLElement>("[data-order-item]") ?? null;
+    }
+    return item;
+  };
+
+  document.addEventListener("dragstart", (event: DragEvent) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target?.matches("[data-order-item], [data-order-handle]") || !event.dataTransfer) {
+      return;
+    }
+    dragged = target.closest<HTMLElement>("[data-order-item]");
+    if (!dragged) {
+      return;
+    }
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", dragged.dataset.orderItem ?? "");
+    if (target !== dragged) {
+      event.dataTransfer.setDragImage(dragged, 12, 12);
+    }
+    dragged.classList.add("is-dragging");
+  });
+
+  const trackDrop = (event: DragEvent): void => {
+    if (!dragged) {
+      return;
+    }
+    const item = findSibling(event.target);
+    clearDropTarget();
+    if (!item) {
+      return;
+    }
+    event.preventDefault();
+    if (item === dragged) {
+      return;
+    }
+    const rect = item.getBoundingClientRect();
+    const before = event.clientY < rect.top + rect.height / 2;
+    dropTarget = item;
+    item.classList.add(before ? "is-drop-before" : "is-drop-after");
+  };
+  // Without dragenter, releasing right after entering an item would cancel the drop.
+  document.addEventListener("dragenter", trackDrop);
+  document.addEventListener("dragover", trackDrop);
+
+  document.addEventListener("drop", (event: DragEvent) => {
+    if (!dragged) {
+      return;
+    }
+    event.preventDefault();
+    const list = dragged.parentElement;
+    if (!dropTarget || !list) {
+      return;
+    }
+    const previous = orderPaths(list).join("\n");
+    if (dropTarget.classList.contains("is-drop-before")) {
+      dropTarget.before(dragged);
+    } else {
+      dropTarget.after(dragged);
+    }
+    if (orderPaths(list).join("\n") !== previous) {
+      commitOrder(list);
+    }
+  });
+
+  document.addEventListener("dragend", () => {
+    dragged?.classList.remove("is-dragging");
+    dragged = null;
+    clearDropTarget();
   });
 }
 
@@ -584,6 +720,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initModalControls();
   initToggleControls();
   initClickableRows();
+  initOrderDragging();
   initInlineRename(document);
   initHtmxErrorFeedback();
   updateRelativeTimestamps(document);

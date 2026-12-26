@@ -10,7 +10,7 @@ use crate::{
     db::utc_now_rfc3339,
     document::{compute_blob_hash, parse_frontmatter},
     error::Result,
-    path::{RESERVED_ASSETS_DIR, RelPath, fs_rel_to_string},
+    path::{PROJECT_INDEX_FILE, RESERVED_ASSETS_DIR, RelPath, fs_rel_to_string},
 };
 
 #[derive(Debug, Clone, Default)]
@@ -73,6 +73,8 @@ fn collect_markdown_files(project_root: &Path, dir: &Path, is_root: bool, out: &
 
         if file_type.is_dir() {
             collect_markdown_files(project_root, &path, false, out)?;
+        } else if is_root && name.eq_ignore_ascii_case(PROJECT_INDEX_FILE) {
+            continue;
         } else if file_type.is_file() && name.to_ascii_lowercase().ends_with(".md") {
             let Some(rel_str) = fs_rel_to_string(project_root, &path) else {
                 continue;

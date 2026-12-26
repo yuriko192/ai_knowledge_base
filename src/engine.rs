@@ -21,9 +21,13 @@ use crate::{
         DocumentRecord, DocumentWithContent, DocumentWriteResult,
         create_document as doc_create, delete_document as doc_delete,
         list_documents as doc_list, move_document as doc_move, read_document as doc_read,
-        update_document as doc_update,
+        resolve_document_row, update_document as doc_update,
     },
     error::{EngineError, Result},
+    ordering::{
+        load_order, ordered_children, read_index_file, with_document_moved, with_folder_order,
+        write_index_file,
+    },
     path::{RelPath, ensure_within_root, validate_project_slug},
 };
 
@@ -167,7 +171,7 @@ impl KnowledgeEngine {
 
         let mut out = Vec::with_capacity(snapshot.len());
         for (id, slug, name, health, issues, handle) in snapshot {
-            let (document_count, subprojects) = match handle {
+            let (document_count, subprojects, order) = match handle {
                 Some(h) => {
                     let conn = h.conn.lock().await;
                     let count: usize = conn
@@ -175,9 +179,9 @@ impl KnowledgeEngine {
                         .unwrap_or(0)
                         .max(0) as usize;
                     let subs = list_subprojects_from_db(&conn).unwrap_or_default();
-                    (count, subs)
+                    (count, subs, load_order(&h.root_dir))
                 }
-                None => (0, Vec::new()),
+                None => (0, Vec::new(), Vec::new()),
             };
             out.push(DiscoveredProjectSummary {
                 id,
@@ -186,6 +190,7 @@ impl KnowledgeEngine {
                 health,
                 document_count,
                 subprojects,
+                order,
                 issues,
             });
         }
@@ -203,7 +208,7 @@ impl KnowledgeEngine {
             (id, p.name.clone(), p.health, p.issues.clone(), p.handle.clone())
         };
 
-        let (document_count, subprojects) = match handle {
+        let (document_count, subprojects, order) = match handle {
             Some(h) => {
                 let conn = h.conn.lock().await;
                 let count: usize = conn
@@ -211,9 +216,9 @@ impl KnowledgeEngine {
                     .unwrap_or(0)
                     .max(0) as usize;
                 let subs = list_subprojects_from_db(&conn).unwrap_or_default();
-                (count, subs)
+                (count, subs, load_order(&h.root_dir))
             }
-            None => (0, Vec::new()),
+            None => (0, Vec::new(), Vec::new()),
         };
 
         Ok(DiscoveredProjectSummary {
@@ -223,6 +228,7 @@ impl KnowledgeEngine {
             health,
             document_count,
             subprojects,
+            order,
             issues,
         })
     }
@@ -554,7 +560,10 @@ impl KnowledgeEngine {
         let handle = self.get_project_handle(project_slug).await?;
         let _write_guard = handle.write_lock.lock().await;
         let mut conn = handle.conn.lock().await;
-        doc_move(&handle.root_dir, &mut conn, doc_ref, new_rel_path)
+        let old_rel_path = resolve_document_row(&conn, doc_ref)?.rel_path;
+        let moved = doc_move(&handle.root_dir, &mut conn, doc_ref, new_rel_path)?;
+        sync_order_after_move(&handle.root_dir, &old_rel_path, Some(&moved.rel_path));
+        Ok(moved)
     }
 
     pub async fn move_document_across_projects(
@@ -610,6 +619,7 @@ impl KnowledgeEngine {
             let _ = doc_delete(&dst_handle.root_dir, &mut dst_conn, &created.id);
             return Err(err);
         }
+        sync_order_after_move(&src_handle.root_dir, &source_doc.rel_path, None);
 
         Ok(DocumentRecord {
             id: created.id,
@@ -631,6 +641,85 @@ impl KnowledgeEngine {
         let handle = self.get_project_handle(project_slug).await?;
         let _write_guard = handle.write_lock.lock().await;
         let mut conn = handle.conn.lock().await;
-        doc_delete(&handle.root_dir, &mut conn, doc_ref)
+        let deleted = doc_delete(&handle.root_dir, &mut conn, doc_ref)?;
+        sync_order_after_move(&handle.root_dir, &deleted.rel_path, None);
+        Ok(deleted)
+    }
+
+    /// Saves the order of the entries directly inside `parent` (`None` for the project root) and
+    /// returns the resulting paths. Unknown paths are dropped and missing ones go last, because
+    /// the caller's page may be older than the files on disk.
+    pub async fn reorder_entries(
+        &self,
+        project_slug: &str,
+        parent: Option<&str>,
+        paths: &[String],
+    ) -> Result<Vec<String>> {
+        let handle = self.get_project_handle(project_slug).await?;
+        let _write_guard = handle.write_lock.lock().await;
+        let conn = handle.conn.lock().await;
+        let subprojects = list_subprojects_from_db(&conn)?;
+        if let Some(id) = parent
+            && !subprojects.iter().any(|s| s.id == id)
+        {
+            return Err(EngineError::SubprojectNotFound(id.to_string()));
+        }
+        let docs = doc_list(&conn, parent, false)?;
+
+        let entries = ordered_children(parent, &subprojects, &docs, paths);
+        let current = read_index_file(&handle.root_dir)?;
+        write_index_file(
+            &handle.root_dir,
+            &with_folder_order(&current, parent, &entries),
+        )?;
+        Ok(entries.iter().map(|e| e.path().to_string()).collect())
+    }
+}
+
+/// The document change is already on disk, so a failure here is logged instead of returned.
+fn sync_order_after_move(project_root: &Path, old: &str, new: Option<&str>) {
+    let result = read_index_file(project_root).and_then(|text| {
+        match with_document_moved(&text, old, new) {
+            Some(updated) => write_index_file(project_root, &updated),
+            None => Ok(()),
+        }
+    });
+    if let Err(err) = result {
+        tracing::warn!(error = %err, path = old, "failed to update index file");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn index_file_follows_reorders_and_document_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (engine, _) = KnowledgeEngine::open(dir.path().to_path_buf()).unwrap();
+        engine.create_project("proj", "Proj", None).await.unwrap();
+        for path in ["a.md", "b.md", "billing/x.md"] {
+            engine.create_document("proj", path, "text").await.unwrap();
+        }
+
+        let submitted = ["b.md", "gone.md", "billing"].map(String::from);
+        let saved = engine.reorder_entries("proj", None, &submitted).await.unwrap();
+        assert_eq!(saved, ["b.md", "billing", "a.md"]);
+
+        engine.refresh_all().await.unwrap();
+        let summary = engine.get_project_summary("proj").await.unwrap();
+        assert_eq!(summary.order, ["b.md", "billing", "a.md"]);
+        assert_eq!(summary.document_count, 3);
+
+        engine.move_document("proj", "b.md", "z.md").await.unwrap();
+        engine.delete_document("proj", "a.md").await.unwrap();
+        let summary = engine.get_project_summary("proj").await.unwrap();
+        assert_eq!(summary.order, ["z.md", "billing"]);
+
+        assert!(matches!(
+            engine.reorder_entries("proj", Some("nope"), &[]).await,
+            Err(EngineError::SubprojectNotFound(_))
+        ));
+        assert!(engine.create_document("proj", "_index.md", "x").await.is_err());
     }
 }
