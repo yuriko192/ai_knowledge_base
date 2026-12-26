@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashSet},
     path::Path,
 };
 
@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::{
     db::utc_now_rfc3339,
-    document::{compute_blob_hash, parse_frontmatter},
+    document::{compute_blob_hash, parse_frontmatter, updated_at_after_outside_edit},
     error::Result,
     path::{PROJECT_INDEX_FILE, RESERVED_ASSETS_DIR, RelPath, fs_rel_to_string},
 };
@@ -28,6 +28,9 @@ struct DiskDoc {
     blob_hash: String,
     title: String,
     tags_json: String,
+    file_id: Option<String>,
+    created_at: Option<String>,
+    updated_at: Option<String>,
 }
 
 #[derive(Debug)]
@@ -38,6 +41,27 @@ struct DbDoc {
     blob_hash: String,
     title: String,
     tags_json: String,
+    created_at: String,
+    updated_at: String,
+}
+
+/// Follows an `id` that was changed in the file, unless another document already uses it, as
+/// happens when a file is copied.
+fn resolve_id(
+    file_id: Option<&String>,
+    current: Option<&str>,
+    used: &mut HashSet<String>,
+) -> String {
+    if let Some(id) = file_id
+        && (current == Some(id.as_str()) || !used.contains(id))
+    {
+        used.insert(id.clone());
+        return id.clone();
+    }
+    match current {
+        Some(id) => id.to_string(),
+        None => Uuid::new_v4().to_string(),
+    }
 }
 
 fn collect_markdown_files(
@@ -100,6 +124,9 @@ fn collect_markdown_files(
                 blob_hash,
                 title,
                 tags_json,
+                file_id: fm.id,
+                created_at: fm.created_at,
+                updated_at: fm.updated_at,
             });
         }
     }
@@ -108,7 +135,7 @@ fn collect_markdown_files(
 }
 
 /// Reconciles live `.md` files on disk into the `documents` table,
-/// detecting renames by matching BLAKE3 `blob_hash` (1-to-1 sorted greedy match)
+/// detecting renames by matching frontmatter `id` or BLAKE3 `blob_hash` (1-to-1 sorted greedy match)
 /// so `documents.id` is preserved across offline moves/renames.
 pub fn reconcile_documents(project_root: &Path, conn: &mut Connection) -> Result<ReconcileStats> {
     let mut disk_docs = Vec::new();
@@ -125,7 +152,7 @@ pub fn reconcile_documents(project_root: &Path, conn: &mut Connection) -> Result
     let mut db_map: BTreeMap<String, DbDoc> = BTreeMap::new();
     {
         let mut stmt = tx.prepare(
-            "SELECT id, subproject_id, rel_path, blob_hash, title, tags_json
+            "SELECT id, subproject_id, rel_path, blob_hash, title, tags_json, created_at, updated_at
              FROM documents
              ORDER BY rel_path ASC",
         )?;
@@ -137,6 +164,8 @@ pub fn reconcile_documents(project_root: &Path, conn: &mut Connection) -> Result
                 blob_hash: row.get(3)?,
                 title: row.get(4)?,
                 tags_json: row.get(5)?,
+                created_at: row.get(6)?,
+                updated_at: row.get(7)?,
             })
         })?;
         for r in rows {
@@ -149,116 +178,124 @@ pub fn reconcile_documents(project_root: &Path, conn: &mut Connection) -> Result
     let mut stats = ReconcileStats::default();
 
     let mut added: Vec<&DiskDoc> = Vec::new();
-    let mut deleted: Vec<&DbDoc> = Vec::new();
+    let mut deleted: BTreeMap<&str, &DbDoc> = BTreeMap::new();
+    let mut existing: Vec<(&DiskDoc, &DbDoc)> = Vec::new();
 
     for (rel_str, disk) in &disk_map {
-        if let Some(db) = db_map.get(rel_str) {
-            let expected_sp = disk.rel_path.parent().map(RelPath::into_string);
-            if db.blob_hash == disk.blob_hash {
-                if db.subproject_id != expected_sp
-                    || db.title != disk.title
-                    || db.tags_json != disk.tags_json
-                {
-                    tx.execute(
-                        "UPDATE documents
-                         SET subproject_id = ?1, title = ?2, tags_json = ?3, updated_at = ?4
-                         WHERE id = ?5",
-                        params![expected_sp, disk.title, disk.tags_json, now, db.id],
-                    )?;
-                }
-                stats.unchanged += 1;
-            } else {
-                tx.execute(
-                    "UPDATE documents
-                     SET subproject_id = ?1, title = ?2, blob_hash = ?3, tags_json = ?4, updated_at = ?5
-                     WHERE id = ?6",
-                    params![
-                        expected_sp,
-                        disk.title,
-                        disk.blob_hash,
-                        disk.tags_json,
-                        now,
-                        db.id
-                    ],
-                )?;
-                stats.modified += 1;
-            }
-        } else {
-            added.push(disk);
+        match db_map.get(rel_str) {
+            Some(db) => existing.push((disk, db)),
+            None => added.push(disk),
         }
     }
-
     for (rel_str, db) in &db_map {
         if !disk_map.contains_key(rel_str) {
-            deleted.push(db);
+            deleted.insert(rel_str, db);
         }
     }
 
-    // Rename detection: greedy 1-to-1 match sorted by path on identical blob_hash.
-    let mut deleted_by_hash: HashMap<&str, Vec<&DbDoc>> = HashMap::new();
-    for db in &deleted {
-        deleted_by_hash
-            .entry(db.blob_hash.as_str())
-            .or_default()
-            .push(*db);
-    }
-    // Reverse each vec so `.pop()` yields the lexicographically smallest path first.
-    for list in deleted_by_hash.values_mut() {
-        list.sort_by(|a, b| b.rel_path.cmp(&a.rel_path));
+    // Rename detection: the frontmatter `id` also finds files that were edited while moving, and
+    // identical content finds files without one.
+    let mut renamed: Vec<(&DiskDoc, &DbDoc)> = Vec::new();
+    for by_id in [true, false] {
+        added.retain(|disk| {
+            let matched = deleted.values().copied().find(|db| {
+                if by_id {
+                    disk.file_id.as_deref() == Some(db.id.as_str())
+                } else {
+                    disk.blob_hash == db.blob_hash
+                }
+            });
+            if let Some(db) = matched {
+                deleted.remove(db.rel_path.as_str());
+                renamed.push((disk, db));
+            }
+            matched.is_none()
+        });
     }
 
-    let mut matched_deleted_ids: HashSet<&str> = HashSet::new();
-    let mut unmatched_added: Vec<&DiskDoc> = Vec::new();
+    for db in deleted.values() {
+        tx.execute("DELETE FROM documents WHERE id = ?1", params![db.id])?;
+        stats.deleted += 1;
+    }
 
-    for disk in added {
-        if let Some(candidates) = deleted_by_hash.get_mut(disk.blob_hash.as_str())
-            && let Some(old_db) = candidates.pop()
-        {
-            let new_sp = disk.rel_path.parent().map(RelPath::into_string);
-            tx.execute(
-                "UPDATE documents
-                 SET subproject_id = ?1, rel_path = ?2, title = ?3, tags_json = ?4, updated_at = ?5
-                 WHERE id = ?6",
-                params![
-                    new_sp,
-                    disk.rel_path.as_str(),
-                    disk.title,
-                    disk.tags_json,
-                    now,
-                    old_db.id
-                ],
-            )?;
-            matched_deleted_ids.insert(old_db.id.as_str());
+    let mut used_ids: HashSet<String> = existing
+        .iter()
+        .chain(&renamed)
+        .map(|(_, db)| db.id.clone())
+        .collect();
+
+    let kept = existing
+        .iter()
+        .map(|pair| (pair, false))
+        .chain(renamed.iter().map(|pair| (pair, true)));
+    for ((disk, db), is_renamed) in kept {
+        let id = resolve_id(disk.file_id.as_ref(), Some(&db.id), &mut used_ids);
+        let subproject_id = disk.rel_path.parent().map(RelPath::into_string);
+        let created_at = disk.created_at.as_ref().unwrap_or(&db.created_at);
+        let is_modified = db.blob_hash != disk.blob_hash;
+        let updated_at = if is_modified {
+            updated_at_after_outside_edit(disk.updated_at.as_deref(), &db.updated_at, &now)
+        } else if is_renamed {
+            now.clone()
+        } else {
+            db.updated_at.clone()
+        };
+
+        if is_renamed {
             stats.renamed += 1;
+        } else if is_modified {
+            stats.modified += 1;
+        } else {
+            stats.unchanged += 1;
+        }
+
+        let is_current = !is_renamed
+            && !is_modified
+            && db.id == id
+            && db.subproject_id == subproject_id
+            && db.title == disk.title
+            && db.tags_json == disk.tags_json
+            && &db.created_at == created_at;
+        if is_current {
             continue;
         }
-        unmatched_added.push(disk);
-    }
-
-    for disk in unmatched_added {
-        let id = Uuid::new_v4().to_string();
-        let sp = disk.rel_path.parent().map(RelPath::into_string);
         tx.execute(
-            "INSERT INTO documents (id, subproject_id, rel_path, title, blob_hash, tags_json, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+            "UPDATE documents
+             SET id = ?1, subproject_id = ?2, rel_path = ?3, title = ?4, blob_hash = ?5,
+                 tags_json = ?6, created_at = ?7, updated_at = ?8
+             WHERE id = ?9",
             params![
                 id,
-                sp,
+                subproject_id,
                 disk.rel_path.as_str(),
                 disk.title,
                 disk.blob_hash,
                 disk.tags_json,
-                now
+                created_at,
+                updated_at,
+                db.id
+            ],
+        )?;
+    }
+
+    for disk in added {
+        let id = resolve_id(disk.file_id.as_ref(), None, &mut used_ids);
+        let subproject_id = disk.rel_path.parent().map(RelPath::into_string);
+        tx.execute(
+            "INSERT INTO documents (id, subproject_id, rel_path, title, blob_hash, tags_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                id,
+                subproject_id,
+                disk.rel_path.as_str(),
+                disk.title,
+                disk.blob_hash,
+                disk.tags_json,
+                disk.created_at.as_ref().unwrap_or(&now),
+                disk.updated_at.as_ref().unwrap_or(&now)
             ],
         )?;
         stats.added += 1;
-    }
-
-    for db in deleted {
-        if !matched_deleted_ids.contains(db.id.as_str()) {
-            tx.execute("DELETE FROM documents WHERE id = ?1", params![db.id])?;
-            stats.deleted += 1;
-        }
     }
 
     tx.commit()?;

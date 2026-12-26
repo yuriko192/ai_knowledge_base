@@ -335,10 +335,11 @@ Runs for every healthy project during startup discovery and whenever the user tr
 1. Recursively collect all valid `.md` files under `<project>/` (skipping hidden entries and `_assets/`), reading `content`, computing `blob_hash = hex(blake3(content))`, and extracting frontmatter (`title`, `tags`).
 2. Compare disk `.md` files against current `documents` rows inside a `BEGIN IMMEDIATE` transaction:
    - **Unchanged** (`rel_path` in both and `disk_blob_hash == db.blob_hash`): keep existing row (refreshing `subproject_id` if needed).
-   - **Modified** (`rel_path` in both and `disk_blob_hash != db.blob_hash`): update `blob_hash`, `title`, `tags_json`, `updated_at`.
+   - **Modified** (`rel_path` in both and `disk_blob_hash != db.blob_hash`): update `blob_hash`, `title`, `tags_json`, `created_at`, `updated_at`. The file's `updated_at` is used if it is newer than the stored one; otherwise the scan time is used.
+   - **Changed `id`**: if the file holds a different UUID that no other document uses, `documents.id` follows it.
    - **Added** (`rel_path` on disk, absent in DB) and **Deleted** (`rel_path` in DB, absent on disk):
-     - **Rename detection**: Pair deleted rows with added files sharing an identical `blob_hash` (1-to-1 greedy match sorted by path). For each matched pair, update `documents.rel_path`, `subproject_id`, `title`, `tags_json`, `updated_at` in place—**preserving `documents.id`**.
-     - Insert remaining added files as new `documents` rows with fresh UUIDv4 `id`s.
+     - **Rename detection**: Pair deleted rows with added files that have the same frontmatter `id`, then with files sharing an identical `blob_hash` (1-to-1 greedy match sorted by path). For each matched pair, update `documents.rel_path`, `subproject_id`, `title`, `tags_json`, `updated_at` in place—**preserving `documents.id`**.
+     - Insert remaining added files as new `documents` rows, using the frontmatter `id` if it is an unused UUID and a fresh UUIDv4 otherwise.
      - Remove remaining deleted rows from `documents`.
 3. Commit transaction. *(Phase 4 extends this step to also record an `external_fs` commit in the Merkle DAG; Phase 6 triggers it automatically from the `notify` file watcher.)*
 
@@ -420,7 +421,13 @@ When creating, updating, moving, or reconciling a live `.md` file:
   - Parse the YAML block via `serde-saphyr` into a lenient map/frontmatter model (ignoring unknown keys).
   - Extract `title` if it is a non-empty string.
   - Extract `tags` if present (YAML sequence of strings, trimmed and deduplicated preserving order; ignores non-string entries gracefully without failing document save).
-  - **Unknown fields** (such as `confluence_url`, `confluence_page_id`, `confluence_profile`, `space_key`) are preserved verbatim; Phase 1 never strips or rewrites user frontmatter on read/save.
+  - **Unknown fields** (such as `confluence_url`, `confluence_page_id`, `confluence_profile`, `space_key`) are preserved verbatim.
+  - **App-written fields**: the app edits single frontmatter lines and leaves all others byte for byte (comments, key order, number formatting).
+    - Create: adds `id` and `created_at` if missing, and sets `updated_at`. An `id` that is a UUID is replaced, because it was copied from another document; any other `id` is the user's own key and is kept.
+    - Update: sets only `updated_at`.
+    - Move/rename: sets `updated_at` only if the file already has it. Never changes `title`.
+    - If the YAML is malformed or the line cannot be edited safely, the frontmatter is left unchanged.
+  - **Stored fields**: `documents` keeps `id`, `title`, `tags`, `created_at` and `updated_at`. Changes made outside the app are synced from the file on startup and rescan, and when the document is opened (except `id`). Syncing never writes to the file.
   - Malformed YAML frontmatter does **not** block saving a document: fall back gracefully to the filename title and empty tags (`[]`).
 - **Title resolution**:
   1. Frontmatter `title` (if non-empty)
@@ -435,8 +442,8 @@ Each `ProjectHandle` serializes mutations via a per-project async write mutex pa
 | `list_documents(project, subproject_id, recursive)` | Project healthy | Lists live `documents` rows ordered by `rel_path` (supports root-only `subproject_id = None`, exact subproject, or recursive prefix). |
 | `read_document(project, doc_ref)` | `doc_ref` by `document_id` or `rel_path` | Reads live `.md` from disk alongside `documents` metadata, returning `{ id, subproject_id, rel_path, title, tags, content, hash (blob_hash), created_at, updated_at }`. |
 | `create_document(project, rel_path, content)` | Valid `RelPath` ending in `.md`; path does not already exist | Auto-creates missing parent subproject dirs (and registers them in `subprojects`), writes `.md` atomically, parses frontmatter, computes `blob_hash = hex(blake3(content))`, inserts `documents` with new UUIDv4, returns `{ id, subproject_id, rel_path, title, tags, hash }`. |
-| `update_document(project, doc_ref, content)` | Document exists | Computes `new_hash = hex(blake3(content))`. If unchanged (`new_hash == current.blob_hash`), returns `{ ..., changed: false }`. Otherwise writes `.md` atomically, updates `documents` (`blob_hash`, `title`, `tags_json`, `updated_at`), returns `{ id, rel_path, title, tags, hash, changed: true }`. |
-| `move_document(project, doc_ref, new_rel_path)` | Source exists; destination valid `.md` `RelPath` and does not already exist (case-only renames handled via intermediate temp path) | Auto-creates destination subproject dirs (registering in `subprojects`), moves `.md` on disk, re-resolves title (in case title came from filename stem), updates `documents.rel_path`, `subproject_id`, `title`, `updated_at` **preserving `documents.id`**, returns updated metadata. |
+| `update_document(project, doc_ref, content)` | Document exists | Computes `new_hash = hex(blake3(content))`. If unchanged (`new_hash == current.blob_hash`), returns `{ ..., changed: false }`. Otherwise writes `.md` atomically, updates `documents` (`blob_hash`, `title`, `tags_json`, `created_at`, `updated_at`), returns `{ id, rel_path, title, tags, hash, changed: true }`. |
+| `move_document(project, doc_ref, new_rel_path)` | Source exists; destination valid `.md` `RelPath` and does not already exist (case-only renames handled via intermediate temp path) | Auto-creates destination subproject dirs (registering in `subprojects`), moves `.md` on disk, re-resolves title (a frontmatter `title` wins; otherwise the new filename stem is used), updates `documents.rel_path`, `subproject_id`, `title`, `updated_at` **preserving `documents.id`**, returns updated metadata. |
 | `move_document_across_projects(src_project, doc_ref, dst_project, new_rel_path)` | Source and destination projects healthy; source exists; destination valid `.md` `RelPath` and does not already exist in destination project (delegates to `move_document` when `src_project == dst_project`) | Acquires both projects' write locks in deterministic slug order, reads source `.md`, creates the copy in destination project (`create_document`, auto-creating target subprojects and assigning a new UUIDv4 `documents.id`), then deletes the original from source project (`delete_document`, rolling back destination on delete failure), returning the new destination metadata. |
 | `delete_document(project, doc_ref)` | Document exists | Removes `.md` file from disk and deletes row from `documents`. |
 

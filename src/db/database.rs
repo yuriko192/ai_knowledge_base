@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use jiff::Timestamp;
+use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use rusqlite::{Connection, OpenFlags};
 
 use crate::{
@@ -14,11 +14,23 @@ pub const CURRENT_SCHEMA_VERSION: i64 = 1;
 /// Current UTC timestamp formatted as RFC 3339 with millisecond precision
 /// (e.g., `2026-12-26T06:13:25.123Z`).
 pub fn utc_now_rfc3339() -> String {
-    let now = Timestamp::now();
-    let secs = now.as_second();
-    let millis = now.subsec_nanosecond().rem_euclid(1_000_000_000) / 1_000_000;
-    let rounded = Timestamp::new(secs, millis * 1_000_000).unwrap_or(now);
+    format_timestamp(Timestamp::now())
+}
+
+fn format_timestamp(ts: Timestamp) -> String {
+    let secs = ts.as_second();
+    let millis = ts.subsec_nanosecond().rem_euclid(1_000_000_000) / 1_000_000;
+    let rounded = Timestamp::new(secs, millis * 1_000_000).unwrap_or(ts);
     rounded.to_string()
+}
+
+/// Converts a hand-written timestamp or plain date (read as UTC midnight) to the stored format.
+pub fn normalize_timestamp(raw: &str) -> Option<String> {
+    let ts = raw.parse::<Timestamp>().ok().or_else(|| {
+        let date = raw.parse::<Date>().ok()?;
+        Some(date.to_zoned(TimeZone::UTC).ok()?.timestamp())
+    })?;
+    Some(format_timestamp(ts))
 }
 
 /// Opens (or creates) `<project_dir>/knowledge.db`, applies required PRAGMAs,

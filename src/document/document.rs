@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use jiff::Timestamp;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 use uuid::Uuid;
@@ -8,7 +9,7 @@ use crate::{
     config::write_bytes_atomic,
     db::utc_now_rfc3339,
     document::frontmatter::{
-        DocumentFrontmatterMeta, compute_blob_hash, parse_frontmatter, upsert_frontmatter_metadata,
+        compute_blob_hash, has_frontmatter_field, parse_frontmatter, set_frontmatter_field,
     },
     error::{EngineError, Result},
     path::{RelPath, ensure_within_root},
@@ -159,12 +160,63 @@ pub fn get_document_record(conn: &Connection, doc_ref: &str) -> Result<DocumentR
     resolve_document_row(conn, doc_ref)
 }
 
+/// The file keeps its old `updated_at` when someone edits only the body in another editor, so
+/// the file's value is used only if it is newer than the stored one.
+pub fn updated_at_after_outside_edit(in_file: Option<&str>, stored: &str, now: &str) -> String {
+    let parse = |s: &str| s.parse::<Timestamp>().ok();
+    in_file
+        .filter(|s| parse(s) > parse(stored))
+        .unwrap_or(now)
+        .to_string()
+}
+
+/// Brings the stored metadata up to date when the file was edited outside the app since the last
+/// scan. The `id` is left to the scan, because the caller is using the current one.
+fn sync_record_with_content(
+    conn: &Connection,
+    record: &mut DocumentRecord,
+    rel: &RelPath,
+    content: &str,
+) -> Result<()> {
+    let hash = compute_blob_hash(content);
+    if hash == record.hash {
+        return Ok(());
+    }
+    let fm = parse_frontmatter(content, rel);
+    record.hash = hash;
+    record.title = fm.title.unwrap_or_else(|| rel.file_stem().to_string());
+    record.tags = fm.tags;
+    record.updated_at = updated_at_after_outside_edit(
+        fm.updated_at.as_deref(),
+        &record.updated_at,
+        &utc_now_rfc3339(),
+    );
+    if let Some(created_at) = fm.created_at {
+        record.created_at = created_at;
+    }
+    let tags_json = serde_json::to_string(&record.tags).unwrap_or_else(|_| "[]".to_string());
+    conn.execute(
+        "UPDATE documents
+         SET title = ?1, blob_hash = ?2, tags_json = ?3, created_at = ?4, updated_at = ?5
+         WHERE id = ?6",
+        params![
+            record.title,
+            record.hash,
+            tags_json,
+            record.created_at,
+            record.updated_at,
+            record.id
+        ],
+    )?;
+    Ok(())
+}
+
 pub fn read_document(
     project_root: &Path,
     conn: &Connection,
     doc_ref: &str,
 ) -> Result<DocumentWithContent> {
-    let record = resolve_document_row(conn, doc_ref)?;
+    let mut record = resolve_document_row(conn, doc_ref)?;
     let rel = RelPath::parse(&record.rel_path)?;
     let full_path = rel.join_fs(project_root);
     ensure_within_root(project_root, &full_path)?;
@@ -176,6 +228,7 @@ pub fn read_document(
             EngineError::io_path(full_path.display().to_string(), e)
         }
     })?;
+    sync_record_with_content(conn, &mut record, &rel, &content)?;
 
     Ok(DocumentWithContent {
         id: record.id,
@@ -279,16 +332,16 @@ pub fn create_document(
         .map(RelPath::as_str)
         .map(ToString::to_string);
     let now = utc_now_rfc3339();
-    let final_content = upsert_frontmatter_metadata(
-        content,
-        &DocumentFrontmatterMeta {
-            id: &id,
-            title: &title,
-            tags: &tags,
-            created_at: &now,
-            updated_at: &now,
-        },
-    );
+    let created_at = fm.created_at.unwrap_or_else(|| now.clone());
+    let mut final_content = content.to_string();
+    // A UUID was copied from another document, but any other `id` is the user's own.
+    if fm.id.is_some() || !has_frontmatter_field(content, "id") {
+        final_content = set_frontmatter_field(&final_content, "id", &id);
+    }
+    if !has_frontmatter_field(content, "created_at") {
+        final_content = set_frontmatter_field(&final_content, "created_at", &created_at);
+    }
+    final_content = set_frontmatter_field(&final_content, "updated_at", &now);
     let hash = compute_blob_hash(&final_content);
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -300,8 +353,17 @@ pub fn create_document(
 
     tx.execute(
         "INSERT INTO documents (id, subproject_id, rel_path, title, blob_hash, tags_json, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
-        params![id, subproject_id, rel.as_str(), title, hash, tags_json, now],
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            id,
+            subproject_id,
+            rel.as_str(),
+            title,
+            hash,
+            tags_json,
+            created_at,
+            now
+        ],
     )?;
 
     write_bytes_atomic(&target, final_content.as_bytes())?;
@@ -315,7 +377,7 @@ pub fn create_document(
         tags,
         hash,
         changed: true,
-        created_at: now.clone(),
+        created_at,
         updated_at: now,
     })
 }
@@ -351,24 +413,16 @@ pub fn update_document(
     let tags = fm.tags;
     let tags_json = serde_json::to_string(&tags).unwrap_or_else(|_| "[]".to_string());
     let now = utc_now_rfc3339();
-    let final_content = upsert_frontmatter_metadata(
-        content,
-        &DocumentFrontmatterMeta {
-            id: &record.id,
-            title: &title,
-            tags: &tags,
-            created_at: &record.created_at,
-            updated_at: &now,
-        },
-    );
+    let created_at = fm.created_at.unwrap_or(record.created_at);
+    let final_content = set_frontmatter_field(content, "updated_at", &now);
     let new_hash = compute_blob_hash(&final_content);
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute(
         "UPDATE documents
-         SET title = ?1, blob_hash = ?2, tags_json = ?3, updated_at = ?4
-         WHERE id = ?5",
-        params![title, new_hash, tags_json, now, record.id],
+         SET title = ?1, blob_hash = ?2, tags_json = ?3, created_at = ?4, updated_at = ?5
+         WHERE id = ?6",
+        params![title, new_hash, tags_json, created_at, now, record.id],
     )?;
 
     write_bytes_atomic(&target, final_content.as_bytes())?;
@@ -382,7 +436,7 @@ pub fn update_document(
         tags,
         hash: new_hash,
         changed: true,
-        created_at: record.created_at,
+        created_at,
         updated_at: now,
     })
 }
@@ -413,8 +467,13 @@ pub fn move_document(
         validate_free_on_disk("destination", &new_path, &new_rel)?;
     }
 
-    let content = std::fs::read_to_string(&old_path)
+    let original = std::fs::read_to_string(&old_path)
         .map_err(|e| EngineError::io_path(old_path.display().to_string(), e))?;
+    let now = utc_now_rfc3339();
+    let mut content = original.clone();
+    if has_frontmatter_field(&original, "updated_at") {
+        content = set_frontmatter_field(&content, "updated_at", &now);
+    }
     let fm = parse_frontmatter(&content, &new_rel);
     let title = fm.title.unwrap_or_else(|| new_rel.file_stem().to_string());
     let tags = fm.tags;
@@ -425,7 +484,6 @@ pub fn move_document(
         .as_ref()
         .map(RelPath::as_str)
         .map(ToString::to_string);
-    let now = utc_now_rfc3339();
 
     if let Some(p) = &new_parent {
         let dir = p.join_fs(project_root);
@@ -471,6 +529,12 @@ pub fn move_document(
     } else {
         std::fs::rename(&old_path, &new_path)
             .map_err(|e| EngineError::io_path(new_path.display().to_string(), e))?;
+    }
+    if content != original
+        && let Err(err) = write_bytes_atomic(&new_path, content.as_bytes())
+    {
+        let _ = std::fs::rename(&new_path, &old_path);
+        return Err(err);
     }
 
     tx.commit()?;
