@@ -128,7 +128,10 @@ pub fn render_project_overview(
                     }
                     tbody {
                         @for doc in docs {
-                            tr {
+                            tr
+                                class="clickable-row"
+                                data-href=(format!("/projects/{}/doc/{}", summary.id, doc.id))
+                            {
                                 td {
                                     div class="doc-title-cell" {
                                         a href=(format!("/projects/{}/doc/{}", summary.id, doc.id)) {
@@ -176,7 +179,10 @@ pub fn render_project_overview(
                     }
                     tbody {
                         @for sub in &summary.subprojects {
-                            tr {
+                            tr
+                                class="clickable-row"
+                                data-href=(format!("/projects/{}/new?subproject={}", summary.id, sub.id))
+                            {
                                 td { strong { (sub.name) } }
                                 td class="mono" { (sub.relative_path) }
                                 td {

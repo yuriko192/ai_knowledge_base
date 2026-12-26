@@ -271,10 +271,41 @@ function updateRelativeTimestamps(root: ParentNode): void {
   });
 }
 
+function initClickableRows(): void {
+  document.addEventListener("click", (event: MouseEvent) => {
+    const target = event.target as HTMLElement | null;
+    if (!target) {
+      return;
+    }
+
+    if (target.closest("a, button, input, select, textarea, label")) {
+      return;
+    }
+
+    const selection = window.getSelection()?.toString();
+    if (selection) {
+      return;
+    }
+
+    const row = target.closest<HTMLElement>("[data-href]");
+    const href = row?.dataset.href;
+    if (!href) {
+      return;
+    }
+
+    if (event.metaKey || event.ctrlKey) {
+      window.open(href, "_blank", "noopener");
+    } else {
+      window.location.href = href;
+    }
+  });
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   initSidebarToggle();
   initMenuControls();
   initToggleControls();
+  initClickableRows();
   initHtmxErrorFeedback();
   updateRelativeTimestamps(document);
 });
