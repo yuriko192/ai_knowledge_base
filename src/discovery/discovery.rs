@@ -419,3 +419,137 @@ pub fn discover_all(
 
     Ok(projects)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    struct Project {
+        dir: TempDir,
+        document_id: String,
+    }
+
+    impl Project {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            fs::write(dir.path().join(PROJECT_CONFIG_FILE), "name: P\n").unwrap();
+            fs::write(dir.path().join("a.md"), "x").unwrap();
+            let mut project = Self {
+                dir,
+                document_id: String::new(),
+            };
+            assert_eq!(project.discover().health, ProjectHealth::Healthy);
+            project.document_id = project.stored_id();
+            project
+        }
+
+        fn discover(&self) -> DiscoveredProject {
+            discover_project(&RootConfig::default(), self.dir.path(), "p")
+        }
+
+        fn db_path(&self) -> PathBuf {
+            self.dir.path().join(PROJECT_DB_FILE)
+        }
+
+        fn db(&self) -> Connection {
+            Connection::open(self.db_path()).unwrap()
+        }
+
+        fn stored_id(&self) -> String {
+            self.db()
+                .query_row("SELECT id FROM documents", [], |row| row.get(0))
+                .unwrap()
+        }
+
+        fn issue_code(&self) -> HealthIssueCode {
+            let project = self.discover();
+            assert_eq!(project.health, ProjectHealth::Error);
+            assert_eq!(project.issues.len(), 1);
+            assert_eq!(project.issues[0].target_path, "p/knowledge.db");
+            project.issues[0].code
+        }
+
+        fn assert_loads_with_the_same_data(&self) {
+            assert_eq!(self.discover().health, ProjectHealth::Healthy);
+            assert_eq!(self.stored_id(), self.document_id);
+        }
+    }
+
+    #[test]
+    fn damaged_databases_are_reported_as_corrupted() {
+        let garbage = Project::new();
+        fs::write(garbage.db_path(), "garbage ".repeat(500)).unwrap();
+        assert_eq!(garbage.issue_code(), HealthIssueCode::CorruptedDatabase);
+
+        let no_table = Project::new();
+        no_table.db().execute_batch("DROP TABLE documents").unwrap();
+        assert_eq!(no_table.issue_code(), HealthIssueCode::CorruptedDatabase);
+    }
+
+    #[test]
+    #[ignore = "phase 2 spec 2.1: a write lock is reported as corruption"]
+    fn a_database_with_a_write_lock_is_not_corrupted() {
+        let project = Project::new();
+        let other = project.db();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let code = project.issue_code();
+        drop(other);
+        project.assert_loads_with_the_same_data();
+        assert_ne!(code, HealthIssueCode::CorruptedDatabase);
+    }
+
+    #[test]
+    #[ignore = "phase 2 spec 2.1: an exclusive lock is reported as corruption"]
+    fn a_database_with_an_exclusive_lock_is_not_corrupted() {
+        let project = Project::new();
+        let other = project.db();
+        other
+            .execute_batch("PRAGMA locking_mode = EXCLUSIVE; UPDATE documents SET title = title;")
+            .unwrap();
+        let code = project.issue_code();
+        drop(other);
+        project.assert_loads_with_the_same_data();
+        assert_ne!(code, HealthIssueCode::CorruptedDatabase);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "phase 2 spec 2.1: a permission error is reported as corruption"]
+    fn a_database_without_permission_is_not_corrupted() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let project = Project::new();
+        let set_mode = |mode| {
+            fs::set_permissions(project.db_path(), fs::Permissions::from_mode(mode)).unwrap();
+        };
+        set_mode(0o000);
+        let code = project.issue_code();
+        set_mode(0o644);
+        project.assert_loads_with_the_same_data();
+        assert_ne!(code, HealthIssueCode::CorruptedDatabase);
+    }
+
+    #[test]
+    #[ignore = "phase 2 spec 2.1: a newer schema version is reported as corruption"]
+    fn a_database_from_a_newer_version_is_not_corrupted() {
+        let project = Project::new();
+        let set_version = |version: &str| {
+            project
+                .db()
+                .execute(
+                    "UPDATE project_parameters SET value = ?1 WHERE key = 'schema_version'",
+                    [version],
+                )
+                .unwrap();
+        };
+        set_version("3");
+        let code = project.issue_code();
+        set_version("2");
+        project.assert_loads_with_the_same_data();
+        assert_ne!(code, HealthIssueCode::CorruptedDatabase);
+    }
+}
