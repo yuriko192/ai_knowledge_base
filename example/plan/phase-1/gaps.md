@@ -1,6 +1,6 @@
 # Phase 1 Gaps
 
-The code was compared with the [Phase 1 spec](spec.md) and the [Phase 2 spec](../phase-2/spec.md) at `a3589e9c` on 2026-12-26. All 15 gaps found then were resolved on 2026-12-27. Each has a test, and `cargo test` must pass without failures. Two related gaps were found later: section 4 is resolved, and section 5 is open.
+The code was compared with the [Phase 1 spec](spec.md) and the [Phase 2 spec](../phase-2/spec.md) at `a3589e9c` on 2026-12-26. All 15 gaps found then were resolved on 2026-12-27. Each has a test, and `cargo test` must pass without failures. Two related gaps, found later, are also resolved (sections 4 and 5). No gap is open.
 
 ## 1. Code did not match the Phase 1 spec
 
@@ -48,8 +48,10 @@ The Phase 1 spec counted a missing permission (2.3) and a newer `schema_version`
 - **Problem**: `open_global_db` reported every failure to open the file as `Database corruption detected`, including a missing permission or an exclusive lock. A user who then deleted the healthy file would get new project IDs, so old URLs would return `404`.
 - **Fix**: it uses `classify_db_error`, as `open_project_db` does. These cases now report `Database unavailable`. The application still stops with exit code 6. An ordinary write lock does not stop it.
 
-## 5. A read-only `global.db` gives an unclear error
+## 5. A read-only `global.db` gave an unclear error
 
-**Status**: open, needs a decision from the user. Found on 2026-12-27 with the `status` command.
+**Status**: resolved on 2026-12-27. Checked with the `status` command; there is no automated test for it.
 
-If `global.db` is read-only and there is a new project folder to register, the application stops with exit code 1 and `Database error: attempt to write a readonly database`. The message does not name the file, although section 4.1 of the spec asks for that and for exit code 6. If nothing has to be written, the application starts.
+- **Problem**: with a read-only `global.db` and a new project folder to register, the application stopped with exit code 1 and `Database error: attempt to write a readonly database`. The message did not name the file, although section 4.1 of the spec asks for that and for exit code 6.
+- **Fix**: `ensure_project_id` also uses `classify_db_error`, so the error is `Database unavailable`, names the file and has exit code 6. The same applies if another process holds a write lock for more than 5 seconds.
+- **Unchanged**: if nothing has to be written, the application starts with a read-only `global.db`.

@@ -634,7 +634,7 @@ pub struct AppState {
 | `ProjectUnhealthy` | `PROJECT_UNHEALTHY` | `503` | Operation attempted on a project in `Error` health state |
 | `AlreadyExists` | `ALREADY_EXISTS` | `409` | Creating a project, subproject, or document at an existing path |
 | `UnsupportedSchemaVersion` / `DatabaseCorruption` | `STORAGE_CORRUPTION` | `500` | Corrupted `knowledge.db` or unsupported DB schema version |
-| `DatabaseUnavailable` | `STORAGE_UNAVAILABLE` | `503` | `knowledge.db` or `global.db` is locked or cannot be opened, or `knowledge.db` is read-only (CLI exit code 6) |
+| `DatabaseUnavailable` | `STORAGE_UNAVAILABLE` | `503` | `knowledge.db` or `global.db` is locked or cannot be opened, `knowledge.db` is read-only, or `global.db` is read-only and has to be changed (CLI exit code 6) |
 | `Io` / `Database` | `INTERNAL_ERROR` | `500` | Unexpected filesystem or SQLite failure |
 
 *(Phase 4 adds `CommitNotFound`, `StaleVersion`, `WriteInProgress`, and `BlobIntegrityError` when introducing the Merkle DAG and two-layer concurrency control.)*

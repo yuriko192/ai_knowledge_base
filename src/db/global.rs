@@ -55,6 +55,13 @@ fn open_and_create_table(db_path: &Path) -> Result<Connection> {
 /// Ensures a project directory `slug` has a stable UUID in `global.db`, updating
 /// its stored display `name` if it changed, and returns the project's UUID.
 pub fn ensure_project_id(conn: &Connection, slug: &str, name: &str) -> Result<String> {
+    find_or_insert_project(conn, slug, name).map_err(|err| {
+        let db_path = Path::new(conn.path().unwrap_or(GLOBAL_DB_FILE));
+        classify_db_error(db_path, err)
+    })
+}
+
+fn find_or_insert_project(conn: &Connection, slug: &str, name: &str) -> Result<String> {
     let existing: Option<(String, String)> = conn
         .query_row(
             "SELECT id, name FROM projects WHERE slug = ?1",
