@@ -2,7 +2,7 @@
 
 A local-first knowledge and document management server built in **Rust** for both **humans** and **AI agents** to store, search, review, and update project documentation.
 
-> **Project Status:** Design & specification phase. The full system design is documented in [`notes.md`](example/plan/notes.md), and the Phase 1 implementation specification is ready in [`plan/phase-1/spec.md`](example/plan/phase-1/spec.md).
+> **Project Status:** Phase 1 is implemented, and more automated tests are planned. The full system design is documented in [`notes.md`](example/plan/notes.md), and Phase 1 is specified in [`plan/phase-1/spec.md`](example/plan/phase-1/spec.md).
 
 ## Key Features
 
@@ -55,6 +55,7 @@ All global settings and project knowledge live under a single root directory (`-
 ```text
 <data_dir>/
 ├── config.yaml                 # Global settings (server, auth vault, Ollama, Confluence profiles)
+├── global.db                   # Local-only project folder to UUID mapping
 ├── big-project/
 │   ├── config.yaml             # Project marker + durable project/subproject configuration
 │   ├── knowledge.db            # Local-only SQLite DB (WAL mode; rebuildable from disk)
@@ -93,7 +94,7 @@ Development is organized into 12 incremental phases so the base Web UI ships in 
 
 | Phase | Focus | Spec / Status |
 | --- | --- | --- |
-| **Phase 1** | Core Storage, Discovery & Base Web UI | [`plan/phase-1/spec.md`](example/plan/phase-1/spec.md) — Spec ready |
+| **Phase 1** | Core Storage, Discovery & Base Web UI | [`plan/phase-1/spec.md`](example/plan/phase-1/spec.md) — Implemented |
 | **Phase 2** | Automated Project Health Recovery | Planned |
 | **Phase 3** | Confluence-Flavored Markdown (CFM) Renderer | Planned |
 | **Phase 4** | Merkle DAG History, Concurrency, Drafts & Attachments | Planned |
@@ -109,7 +110,7 @@ Development is organized into 12 incremental phases so the base Web UI ships in 
 ## Documentation
 
 - [`notes.md`](example/plan/notes.md) — Complete system design, security model, Confluence sync workflow, SQLite schema, MCP tool surface, and 12-phase roadmap.
-- [`plan/phase-1/spec.md`](example/plan/phase-1/spec.md) — Detailed Phase 1 specification (crate layout, CLI, YAML schemas, SQLite v1 migrations, GFM renderer, HTTP routes, and acceptance criteria).
+- [`plan/phase-1/spec.md`](example/plan/phase-1/spec.md) — Detailed Phase 1 specification (crate layout, CLI, YAML schemas, SQLite migrations, GFM renderer, HTTP routes, and acceptance criteria).
 
 ## License
 
