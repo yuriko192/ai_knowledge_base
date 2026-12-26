@@ -2,7 +2,7 @@
 
 DATA_DIR ?= ./data
 HOST ?=
-PORT ?=
+PORT ?= 6901
 
 SERVE_ARGS := --data-dir "$(DATA_DIR)"
 ifneq ($(HOST),)

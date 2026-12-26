@@ -1,5 +1,6 @@
 /target/
-/data/
+/data/*
+!/data/ai-knowledge/
 /frontend/node_modules/
 /static/dist/
 .DS_Store
