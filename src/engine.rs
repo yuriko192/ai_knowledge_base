@@ -445,6 +445,9 @@ impl KnowledgeEngine {
     ) -> Result<Vec<DocumentRecord>> {
         let handle = self.get_project_handle(project_slug).await?;
         let conn = handle.conn.lock().await;
+        if let Some(id) = subproject_id {
+            find_subproject(&conn, id)?;
+        }
         doc_list(&conn, subproject_id, recursive)
     }
 
@@ -1139,8 +1142,6 @@ mod tests {
         assert_eq!(list(None, true).await.len(), 4);
     }
 
-    // EXPECTED FAILURE (phase 1 spec 9): an empty list is returned.
-    // Ask the user before you change the code, the spec or this test.
     #[tokio::test]
     async fn listing_an_unknown_subproject_is_an_error() {
         let f = Fixture::new().await;
