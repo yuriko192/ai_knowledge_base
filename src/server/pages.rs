@@ -149,7 +149,7 @@ pub async fn project_overview(
 
     let docs = state
         .engine
-        .list_documents(&slug, None, true)
+        .list_documents(&slug, None, false)
         .await
         .unwrap_or_default();
     render_project_overview(&shell, &summary, &docs, &project_path).into_response()
