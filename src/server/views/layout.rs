@@ -204,6 +204,62 @@ fn render_sidebar(ctx: &WebpageContext) -> Markup {
     }
 }
 
+fn render_topbar(ctx: &WebpageContext, error_count: usize, warning_count: usize) -> Markup {
+    html! {
+        header class="topbar" {
+            div class="topbar-left" {
+                button
+                    type="button"
+                    class="sidebar-toggle"
+                    data-sidebar-toggle
+                    aria-label="Collapse sidebar"
+                    aria-expanded="true"
+                    aria-controls="workspace-sidebar"
+                    title="Collapse sidebar"
+                {
+                    (icons::sidebar_toggle())
+                }
+                a href="/" class="brand" {
+                    span class="brand-mark" { "ak" }
+                    span { "AI Knowledge" }
+                }
+            }
+            div class="topbar-center" {
+                @if !ctx.breadcrumbs.is_empty() {
+                    nav class="breadcrumbs" aria-label="Breadcrumb" {
+                        @for (idx, crumb) in ctx.breadcrumbs.iter().enumerate() {
+                            @if idx > 0 {
+                                span class="sep" { "/" }
+                            }
+                            @if let Some(href) = &crumb.href {
+                                a href=(href) { (crumb.label) }
+                            } @else {
+                                span class="current" { (crumb.label) }
+                            }
+                        }
+                    }
+                }
+            }
+            div class="topbar-right" {
+                @if error_count > 0 {
+                    span class="badge badge-error" { (error_count) " error(s)" }
+                }
+                @if warning_count > 0 {
+                    span class="badge badge-warning" { (warning_count) " warning(s)" }
+                }
+                button
+                    type="button"
+                    class="btn btn-sm"
+                    hx-post="/api/system/projects/refresh"
+                    hx-swap="none"
+                {
+                    "Rescan"
+                }
+            }
+        }
+    }
+}
+
 pub fn render_webpage(ctx: &WebpageContext, content: Markup) -> Markup {
     let mut error_count = 0usize;
     let mut warning_count = 0usize;
@@ -244,57 +300,7 @@ pub fn render_webpage(ctx: &WebpageContext, content: Markup) -> Markup {
             }
             body {
                 div class="app-webpage" {
-                    header class="topbar" {
-                        div class="topbar-left" {
-                            button
-                                type="button"
-                                class="sidebar-toggle"
-                                data-sidebar-toggle
-                                aria-label="Collapse sidebar"
-                                aria-expanded="true"
-                                aria-controls="workspace-sidebar"
-                                title="Collapse sidebar"
-                            {
-                                (icons::sidebar_toggle())
-                            }
-                            a href="/" class="brand" {
-                                span class="brand-mark" { "ak" }
-                                span { "AI Knowledge" }
-                            }
-                        }
-                        div class="topbar-center" {
-                            @if !ctx.breadcrumbs.is_empty() {
-                                nav class="breadcrumbs" aria-label="Breadcrumb" {
-                                    @for (idx, crumb) in ctx.breadcrumbs.iter().enumerate() {
-                                        @if idx > 0 {
-                                            span class="sep" { "/" }
-                                        }
-                                        @if let Some(href) = &crumb.href {
-                                            a href=(href) { (crumb.label) }
-                                        } @else {
-                                            span class="current" { (crumb.label) }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        div class="topbar-right" {
-                            @if error_count > 0 {
-                                span class="badge badge-error" { (error_count) " error(s)" }
-                            }
-                            @if warning_count > 0 {
-                                span class="badge badge-warning" { (warning_count) " warning(s)" }
-                            }
-                            button
-                                type="button"
-                                class="btn btn-sm"
-                                hx-post="/api/system/projects/refresh"
-                                hx-swap="none"
-                            {
-                                "Rescan"
-                            }
-                        }
-                    }
+                    (render_topbar(ctx, error_count, warning_count))
 
                     div class="workspace-body" {
                         (render_sidebar(ctx))
