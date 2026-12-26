@@ -70,7 +70,7 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { (ctx.page_title) " — AI Knowledge" }
                 script {
-                    (PreEscaped(r#"try{if(localStorage.getItem("ai_knowledge_sidebar_collapsed")==="true"){document.documentElement.classList.add("sidebar-collapsed","sidebar-initializing")}}catch(e){}"#))
+                    (PreEscaped(r#"try{if(localStorage.getItem("ai_knowledge_sidebar_collapsed")==="true"){document.documentElement.classList.add("sidebar-collapsed","sidebar-initializing")}}catch(e){}try{var t=JSON.parse(localStorage.getItem("ai_knowledge_sidebar_tree_collapsed")||"[]");if(Array.isArray(t)&&t.length){document.documentElement.classList.add("tree-initializing");var c=t.map(function(k){var s=String(k).replace(/\\/g,"\\\\").replace(/"/g,'\\"');return '[data-tree-panel="'+s+'"]:not(:has(.is-active)){grid-template-rows:0fr}[data-tree-panel="'+s+'"]:not(:has(.is-active))>.tree-children-inner{opacity:0}[data-tree-panel="'+s+'"]:has(.is-active) li:not(:has(.is-active))>.tree-item-slot{grid-template-rows:0fr;opacity:0}[data-tree-toggle="'+s+'"] .tree-chevron-icon{transform:rotate(-90deg)}'}).join("");var e=document.createElement("style");e.id="tree-initial-state";e.textContent=c;document.head.appendChild(e)}}catch(e){}"#))
                 }
                 link rel="stylesheet" href="/static/app.css";
                 @for href in &ctx.page_styles {

@@ -29,6 +29,22 @@ function saveCollapsedTreeKeys(keys: Set<string>): void {
   }
 }
 
+function syncTreeInert(): void {
+  document.querySelectorAll<HTMLElement>("[data-tree-panel]").forEach((panel) => {
+    const isCollapsed = panel.classList.contains("is-collapsed");
+    const hasActive = Boolean(panel.querySelector(".is-active"));
+    panel.inert = isCollapsed && !hasActive;
+  });
+  document.querySelectorAll<HTMLElement>(".tree-item-slot").forEach((slot) => {
+    const li = slot.parentElement;
+    if (!li || li.querySelector(".is-active")) {
+      slot.inert = false;
+      return;
+    }
+    slot.inert = Boolean(li.closest("[data-tree-panel].is-collapsed"));
+  });
+}
+
 function applyTreeNodeState(key: string, collapsed: boolean): void {
   const escaped = CSS.escape(key);
   document.querySelectorAll<HTMLButtonElement>(`[data-tree-toggle="${escaped}"]`).forEach((btn) => {
@@ -36,8 +52,8 @@ function applyTreeNodeState(key: string, collapsed: boolean): void {
   });
   document.querySelectorAll<HTMLElement>(`[data-tree-panel="${escaped}"]`).forEach((panel) => {
     panel.classList.toggle("is-collapsed", collapsed);
-    panel.inert = collapsed;
   });
+  syncTreeInert();
 }
 
 function expandAncestorTreePanels(el: HTMLElement): void {
@@ -69,6 +85,15 @@ function initTreeToggles(): void {
       applyTreeNodeState(key, true);
     }
   });
+
+  document.getElementById("tree-initial-state")?.remove();
+  if (document.documentElement.classList.contains("tree-initializing")) {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        document.documentElement.classList.remove("tree-initializing");
+      });
+    });
+  }
 
   document.addEventListener("click", (event: MouseEvent) => {
     const target = event.target as HTMLElement | null;

@@ -232,12 +232,26 @@ html.sidebar-initializing {
   margin-bottom: 2px;
 }
 
+.tree-item-slot {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 160ms ease;
+
+  > .tree-item-slot-inner {
+    min-height: 0;
+    overflow: hidden;
+  }
+}
+
 .tree-children {
   display: grid;
   grid-template-rows: 1fr;
   transition: grid-template-rows 200ms cubic-bezier(0.22, 1, 0.36, 1);
 
-  &.is-collapsed {
+  &.is-collapsed:not(:has(.is-active)) {
     grid-template-rows: 0fr;
 
     > .tree-children-inner {
@@ -245,12 +259,27 @@ html.sidebar-initializing {
       pointer-events: none;
     }
   }
+
+  &.is-collapsed:has(.is-active) li:not(:has(.is-active)) > .tree-item-slot {
+    grid-template-rows: 0fr;
+    opacity: 0;
+    pointer-events: none;
+  }
 }
 
 .tree-children-inner {
   min-height: 0;
   overflow: hidden;
   transition: opacity 160ms ease;
+}
+
+html.tree-initializing {
+  .tree-children,
+  .tree-children-inner,
+  .tree-item-slot,
+  .tree-chevron-icon {
+    transition: none !important;
+  }
 }
 
 .tree-chevron-btn {
