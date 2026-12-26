@@ -51,7 +51,7 @@ All configuration and project knowledge live inside a **single root directory** 
 ### 2.2 Project Discovery & Error Reporting
 On startup and on filesystem changes, the server scans immediate subdirectories of `<data_dir>/`:
 - A directory containing a valid `config.yaml` is loaded as a project (automatically creating/opening `<project>/knowledge.db` and syncing all non-`_assets` subdirectories into the `subprojects` table).
-- Any invalid state is surfaced directly as an **error/warning in the Web UI** with clear diagnostics and recovery actions:
+- Any invalid state is strictly **isolated to the affected project** (for example, a corrupted/unreadable `knowledge.db` only locks that project from being loaded and never blocks server startup or other projects) and is surfaced directly as an **error/warning in the Web UI** with clear diagnostics and recovery actions:
   - Directory missing `config.yaml` (e.g., empty or uninitialized folder) -> quick action to initialize `config.yaml`
   - Invalid/unparseable `config.yaml` or unknown Confluence profile reference -> show exact validation error
   - Configured subproject path missing on disk -> flag broken subproject
@@ -78,7 +78,7 @@ embeddings:
   model: embeddinggemma:300m
 
 confluence:
-  poll_interval_minutes: 30
+  poll_interval_seconds: 1800 # 30 minutes
   profiles:
     work:
       base_url: https://borobudur.atlassian.net/wiki
@@ -134,6 +134,8 @@ All documents are stored as `.md` files using **Confluence-Flavored Markdown**�
 5. **No Hidden Comments (All Comment Text Renders Visibly)**:
    - There is no concept of hidden/invisible "code comments" in CFM documents (e.g., HTML `<!-- ... -->` comments are not treated as invisible comments).
    - Any comment syntax written in `.md` files is kept as visible document content—HTML-escaped and rendered visibly in the Web UI preview, included in search indexing, and never silently stripped or hidden.
+6. **Script Content Detection & Warning**:
+   - Active script markup outside code blocks/inline code (e.g., `<script>` tags, inline event handlers like `onerror=`/`onclick=`, or `javascript:`/`vbscript:` links) is always neutralized/HTML-escaped (never executed) **and** surfaces a visible warning banner in both Local Live View and editor live preview so suspicious or pasted script content is immediately flagged to the user.
 
 ### 3.3 Confluence Cloud Sync, Drift & Publish Workflow
 Targets **Confluence Cloud** (`*.atlassian.net`, e.g., `https://borobudur.atlassian.net`) via **Confluence Cloud REST API v2** (`/wiki/api/v2/pages/{id}`, Basic Auth using the encrypted email and API token stored in `config.yaml`).
@@ -353,8 +355,10 @@ On document create/update (or initial project scan):
 Exposed on the local server (e.g., `POST/GET /mcp` per the MCP Streamable HTTP transport spec).
 
 **Proposed MCP Tools:**
-- **Discovery**
+- **Projects & Discovery**
   - `list_projects` — list registered root projects and their subprojects.
+  - `create_project` — create a new top-level project (`slug`, `name`, optional `default_confluence_profile`), atomically writing `<project>/config.yaml` and initializing `<project>/knowledge.db` (fails with `409 Conflict` if the directory already exists).
+  - `create_subproject` — create a subproject (including nested paths) inside an existing project with an optional display name in `<project>/config.yaml`.
   - `list_documents` — list/browse document tree within a project or subproject.
 - **Search & Read**
   - `search_knowledge` — hybrid (FTS + vector) search over **live documents only** (drafts are never indexed/returned), with optional mode (`hybrid` | `keyword` | `semantic`), project/subproject, and tag filters. Includes `confluence_drift` flag on matched docs.
@@ -382,7 +386,7 @@ Exposed on the local server (e.g., `POST/GET /mcp` per the MCP Streamable HTTP t
   - **Primary Mode**: **Local Mode** (default) <-> **Confluence Mode** (available on Confluence-linked pages).
   - **Local Mode**:
     - **Live (Default View)**: Clean read-only rendered Confluence-Flavored Markdown view (with Confluence macro/panel rendering), metadata/tags, backlinks, Confluence sync badge, an **"Edit"** button, and a banner if an unpublished local draft exists (*"Draft available — Resume Editing"*).
-    - **Draft / Editor (Distinct Editor View)**: Dedicated Markdown editor + server-rendered HTMX live preview (`POST /api/preview`, sharing the exact same Rust CFM renderer as View Mode) + frontmatter/tag editor + drag-and-drop / paste image upload & Attachments drawer. Auto-saves work-in-progress to `document_drafts` (invisible to MCP and Local Live view); includes **"Save to Live"** (writes `.md` to disk, creates Merkle commit, re-indexes, returns to Local Live; warns with diff if live changed since `base_blob_hash`) and **"Discard Draft"**.
+    - **Draft / Editor (Distinct Editor View)**: Dedicated Markdown editor with 3 switchable view modes (**Code Only**, **Side by Side**, **Preview**) + server-rendered HTMX live preview (`POST /api/preview`, sharing the exact same Rust CFM renderer as View Mode) + frontmatter/tag editor + drag-and-drop / paste image upload & Attachments drawer. Auto-saves work-in-progress to `document_drafts` (invisible to MCP and Local Live view); includes **"Save to Live"** (writes `.md` to disk, creates Merkle commit, re-indexes, returns to Local Live; warns with diff if live changed since `base_blob_hash`) and **"Discard Draft"**.
   - **Confluence Mode** *(on Confluence-linked pages; always diffs against **Local Live**)*:
     - **Live**: Read-only Confluence-styled preview of the latest cached live Confluence page (`status=current`), with remote version/last-checked timestamp and optional diff vs. **Local Live**.
     - **Draft**: Read-only Confluence-styled preview of the latest cached unpublished Confluence draft (`status=draft`, if one exists), with version/timestamp and optional diff vs. **Local Live**.
@@ -449,7 +453,7 @@ All tables live inside `<project>/knowledge.db` (WAL mode). No explicit SQLite `
 | `id` | `TEXT` | `PRIMARY KEY` | Stable UUID |
 | `subproject_id` | `TEXT` | `NULL` | Ref: `subprojects.id` — `NULL` for root project docs, set for subproject docs |
 | `rel_path` | `TEXT` | `NOT NULL UNIQUE` | Path relative to project root (e.g., `billing-service/invoicing.md`) |
-| `title` | `TEXT` | `NOT NULL` | Parsed from frontmatter / H1 / filename |
+| `title` | `TEXT` | `NOT NULL` | Parsed from frontmatter `title` / filename stem |
 | `blob_hash` | `TEXT` | `NOT NULL` | Ref: `blobs.blob_hash` — BLAKE3 of current live `.md` content (used as `expected_hash`) |
 | `tags_json` | `TEXT` | `NOT NULL` | JSON array of tags |
 | `created_at` | `TEXT` | `NOT NULL` | ISO-8601 UTC timestamp |
@@ -656,10 +660,11 @@ All tables live inside `<project>/knowledge.db` (WAL mode). No explicit SQLite `
 ## 9. Candidate Rust Tech Stack
 
 - **HTTP Server**: `axum` + `tokio` (single LAN HTTP listener serving Web UI + `/mcp`)
-- **Config Store (YAML)**: `serde` + `serde_yaml_ng` (or `serde_yml`)
+- **Config Store (YAML)**: `serde` + `serde-saphyr` (pure Rust, rich YAML error diagnostics)
+- **Timestamps**: `jiff` (ISO-8601 / RFC 3339 UTC timestamps)
 - **Auth, Signing & Encryption**:
   - Server (Rust): `argon2` (KDF), `chacha20poly1305` or `aes-gcm` (AEAD envelope encryption), `ed25519-dalek` (browser request signature verification), `hmac` + `sha2` (token MAC), `zeroize`, `rand`
-  - Browser (JS): `@noble/curves` (Ed25519), `@noble/ciphers` (XChaCha20-Poly1305), `@noble/hashes` (works over plain HTTP on LAN IPs)
+  - Browser (TypeScript): `@noble/curves` (Ed25519), `@noble/ciphers` (XChaCha20-Poly1305), `@noble/hashes` (bundled via `esbuild`; works over plain HTTP on LAN IPs)
 - **Outbound HTTP**: `reqwest` (standard Confluence Cloud HTTPS API & local Ollama `/api/embed`)
 - **MCP**: `rmcp` (official Rust MCP SDK with Streamable HTTP transport)
 - **Database & Hybrid Search**: `rusqlite` (bundled SQLite + FTS5) + `sqlite-vec`
@@ -667,9 +672,10 @@ All tables live inside `<project>/knowledge.db` (WAL mode). No explicit SQLite `
 - **File Watching**: `notify` + `notify-debouncer-mini`
 - **Markdown / Confluence Conversion**: `pulldown-cmark` + `quick-xml` / `scraper` / `html5ever` for lossless XHTML <-> Markdown conversion
 - **Hashing, Diffing & Compression**: `blake3` (Merkle DAG content addressing), `diffy` / `similar` (deterministic unified diffs & patching), `zstd` (blob compression)
-- **Web UI (Server-Rendered + HTMX)**:
-  - `askama` (compile-time checked Rust HTML templates) + **HTMX** (vendored, embedded via `rust-embed`—zero Node build step).
-  - Tiny client script hooks `htmx:configRequest` to automatically sign every `/api/*` HTMX request with the in-memory Ed25519 key (`@noble/curves` + `@noble/ciphers` + `@noble/hashes`, vendored bundle).
+- **Web UI (Server-Rendered + HTMX + TS/SCSS)**:
+  - `maud` (compile-time checked HTML-in-Rust macros with `axum` `IntoResponse` support) + **HTMX v2** (`htmx.org` `^2`).
+  - Frontend assets authored in **TypeScript** and **SCSS** under `frontend/`, managed exclusively with **`pnpm`** (not `npm`), compiled/minified/watched with **`esbuild` CLI** + **Dart `sass` CLI** (type-checked via `tsc --noEmit`) into `static/dist/{app.js,app.css}`, and embedded into the single Rust binary via `rust-embed` (zero runtime Node or CDN dependency).
+  - TypeScript client bundle hooks `htmx:configRequest` to automatically sign every `/api/*` HTMX request with the in-memory Ed25519 key (`@noble/curves` + `@noble/ciphers` + `@noble/hashes`).
   - `axum::extract::Multipart` for image/attachment uploads.
 
 ---
@@ -680,13 +686,13 @@ Implementation is broken into **10 incremental phases**, designed so **Phase 1 s
 
 | Phase | Focus | Primary Milestone |
 | --- | --- | --- |
-| **Phase 1** | Core Storage, Discovery & Base Web UI | Working Askama + HTMX Web UI with `<data_dir>` discovery, manual-fix file/error diagnostics, SQLite indexing, standard GFM rendering, and direct live `.md` CRUD. |
+| **Phase 1** | Core Storage, Discovery & Base Web UI | Working Maud + HTMX Web UI with `<data_dir>` discovery, manual-fix file/error diagnostics, SQLite indexing, standard GFM rendering, and direct live `.md` CRUD. |
 | **Phase 2** | Automated Project Health Recovery | One-click Web UI recovery actions to initialize missing `config.yaml`, rebuild corrupted `knowledge.db`, and reconcile missing subproject folders. |
 | **Phase 3** | Confluence-Flavored Markdown (CFM) Renderer | Web UI Live View and live editor preview render all CFM extensions (panels, expands, status/Jira/TOC macros, complex HTML tables, `confluence-xml` blocks) with Confluence-like styling. |
 | **Phase 4** | Merkle DAG History, Concurrency, Drafts & Attachments | Full Local Live vs. Draft editing, `_assets/` uploads, `expected_hash` + `try_lock` concurrency, and Web UI activity/diff/revert powered by the BLAKE3 Merkle DAG. |
 | **Phase 5** | Auth, Request Signing & Vault Encryption | Single-user browser login, Argon2id vault encryption, encrypted Confluence credential settings, and per-request Ed25519 signing protecting all `/api/*` routes. |
 | **Phase 6** | File Watcher | Debounced `notify` watcher captures external IDE edits, folder changes, and content-identical renames as `external_fs` commits visible live in the Web UI. |
-| **Phase 7** | MCP Server (Streamable HTTP) | Concurrent AI agents connect to `/mcp` for discovery, Live/Draft read/write with `expected_hash`, attachments, and history—all reviewable in the Web UI. |
+| **Phase 7** | MCP Server (Streamable HTTP) | Concurrent AI agents connect to `/mcp` for project/subproject creation & discovery, Live/Draft read/write with `expected_hash`, attachments, and history—all reviewable in the Web UI. |
 | **Phase 8** | Confluence Cloud Sync, Drift & Publishing | Lossless CFM <-> Storage XHTML sync, encrypted Live/Draft drift polling, Confluence Mode previews, 3-way diff, single-agent merge tokens, and Draft/Live publishing in the Web UI. |
 | **Phase 9** | Hybrid Search | Web UI Hybrid Search Bar and MCP `search_knowledge` powered by FTS5 + Ollama `sqlite-vec` (RRF) with incremental re-indexing and offline backfill. |
 | **Phase 10** | Embedding Model Switching *(Last / Low Priority)* | Zero-downtime global or per-project embedding model changes from Web UI/config with live `chunks_vec` migration and background re-embedding status. |
@@ -698,11 +704,11 @@ Implementation is broken into **10 incremental phases**, designed so **Phase 1 s
 - **Single data directory & YAML config**: Parse, validate, and atomically write (temp-file + rename) root `<data_dir>/config.yaml` and per-project `<project>/config.yaml` (preserving optional future `auth`, `embeddings`, and `confluence` blocks).
 - **Project/subproject discovery & manual-recovery diagnostics**: Scan `<data_dir>/` for projects and recursively sync all non-`_assets/` subdirectories into `subprojects`; detect broken states (missing/invalid `config.yaml`, unknown Confluence profile ref, missing subproject folder, corrupted `knowledge.db`) and report **which file/directory has the issue and the exact error** so the user can fix it manually on disk (automated recovery is added in Phase 2).
 - **Per-project SQLite initialization**: Open `<project>/knowledge.db` in WAL mode with incremental schema migrations creating Phase 1 tables (`project_parameters`, `subprojects`, `documents`).
-- **Live `.md` document CRUD & frontmatter**: Create, read, update, move/rename (preserving `documents.id`), and delete live `.md` files on disk; parse YAML frontmatter (`title`, `tags`, preserving unknown keys) with H1/filename title fallbacks and no hidden comments.
-- **Foundational Web UI (Askama + HTMX)**: Single Axum HTTP server serving compile-time `askama` templates + vendored HTMX embedded via `rust-embed` (zero Node build step):
+- **Live `.md` document CRUD & frontmatter**: Create, read, update, move/rename (preserving `documents.id`), and delete live `.md` files on disk; parse YAML frontmatter (`title`, `tags`, preserving unknown keys) with filename title fallback and no hidden comments.
+- **Foundational Web UI (Maud + HTMX + TS/SCSS)**: Single Axum HTTP server rendering compile-time HTML in Rust via `maud` alongside TypeScript/SCSS/HTMX bundles built via `pnpm` (`esbuild` + `sass`) and embedded via `rust-embed`:
   - Project & nested subproject tree sidebar, plus UI-driven project/subproject creation and config editing.
   - **Project Health & Error Banner** listing affected file/folder paths and exact validation/DB error messages for manual resolution (plus a refresh/rescan trigger).
-  - **Standard GFM renderer** (`pulldown-cmark`, with visible HTML-escaped comment text—full CFM macro/panel rendering is added in Phase 3) powering **Local Live View** and a basic direct live Markdown editor with HTMX live preview (`POST /api/preview`).
+  - **Standard GFM renderer** (`pulldown-cmark`, with visible HTML-escaped comment text—full CFM macro/panel rendering is added in Phase 3) powering **Local Live View** and a basic direct live Markdown editor with 3 view modes (**Code Only**, **Side by Side**, **Preview**) and HTMX live preview (`POST /api/preview`).
 
 **Milestone:**
 - Opening the Web UI in a browser displays all discovered projects, nested subprojects, and clear file-level diagnostics for any broken config/folder/DB so the user can fix them manually, and lets the user create/configure projects and subprojects, browse GFM-rendered docs, and create/edit/move/delete live `.md` files directly from the UI—establishing the visual shell for reviewing all later phases.
@@ -772,13 +778,13 @@ Implementation is broken into **10 incremental phases**, designed so **Phase 1 s
 ### Phase 7: MCP Server (Streamable HTTP)
 **What it does:**
 - **Streamable HTTP `/mcp` server (`rmcp`)**: Hosted on the same Axum LAN server (`http://<LAN>:8787/mcp`) for concurrent multi-agent connections, with strict route isolation (never exposing login, vault unlock, `/api/auth/session-key`, merge-token minting, or Confluence publish endpoints).
-- **Discovery & read tools**: `list_projects`, `list_documents`, and `read_document(target: "live" | "draft")` returning unified `hash` (`blob_hash` or `draft_hash`) and `commit_hash` *(Confluence drift metadata & tools are added in Phase 8; `search_knowledge` is added in Phase 9)*.
+- **Project, discovery & read tools**: `list_projects`, `create_project`, `create_subproject`, `list_documents`, and `read_document(target: "live" | "draft")` returning unified `hash` (`blob_hash` or `draft_hash`) and `commit_hash` *(Confluence drift metadata & tools are added in Phase 8; `search_knowledge` is added in Phase 9)*.
 - **Write & maintenance tools**: `create_document` and `update_document` supporting `target: "live" | "draft"` with mandatory `expected_hash` (`409 Conflict` on stale/concurrent writes), `batch_update_documents`, `move_document`, and `delete_document` — all recording `author_name` and `change_summary`.
 - **Attachment & history tools**: `list_attachments`, `read_attachment` (returning MCP image content for vision-capable agents), `add_attachment`, `get_document_history`, and `get_project_history`.
-- **Vault-locked compatibility**: Local `.md` discovery, read, and write MCP tools continue functioning cleanly even when the vault is locked.
+- **Vault-locked compatibility**: Local project/subproject creation, discovery, read, and write MCP tools continue functioning cleanly even when the vault is locked.
 
 **Milestone:**
-- Multiple AI agents connect concurrently over Streamable HTTP (`/mcp`) to discover documents, inspect images, read and write Live documents or Drafts with strict `expected_hash` concurrency safety, and query history—while the user can review every agent edit (with `agent` attribution, side-by-side diffs, **"Mark Reviewed"**, and one-click revert) and every agent-created draft directly in the Web UI.
+- Multiple AI agents connect concurrently over Streamable HTTP (`/mcp`) to create or discover projects/subprojects and documents, inspect images, read and write Live documents or Drafts with strict `expected_hash` concurrency safety, and query history—while the user can review every agent edit (with `agent` attribution, side-by-side diffs, **"Mark Reviewed"**, and one-click revert) and every agent-created draft directly in the Web UI.
 
 ---
 

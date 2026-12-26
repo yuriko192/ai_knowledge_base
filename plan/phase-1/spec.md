@@ -1,0 +1,590 @@
+# Phase 1 Specification — Core Storage, Discovery & Base Web UI
+
+> **Source design**: [`notes.md`](../../notes.md) (Section 10 — *Phase 1: Core Storage, Discovery & Base Web UI*)
+> **Status**: Specification (Ready for Implementation)
+
+---
+
+## 1. Objective & Scope
+
+Phase 1 delivers the foundational Rust codebase and **working base Web UI** for `ai_knowledge`: a single Axum HTTP binary with `<data_dir>` configuration and discovery, clear file-level diagnostics for manual troubleshooting, per-project SQLite initialization (`project_parameters`, `subprojects`, `documents`), live Markdown (`.md`) CRUD with frontmatter parsing, standard GFM rendering (with visible comment text), and a Maud + HTMX Web UI for managing projects, subprojects, and live documents directly in the browser.
+
+Shipping the base Web UI in Phase 1 establishes the visual shell used to review and test every subsequent phase (Phases 2–10) directly through the browser.
+
+### 1.1 In Scope (Phase 1)
+- **Rust project scaffold**: Single Cargo package (`ai_knowledge`) exposing a reusable core library crate (`src/lib.rs`) and CLI/server binary (`src/main.rs`).
+- **Global & per-project YAML configuration**: Parsing, validation, defaults, and atomic write-and-rename persistence for `<data_dir>/config.yaml` and `<data_dir>/<project>/config.yaml` (preserving optional future `auth`, `embeddings`, and `confluence` blocks).
+- **Project & subproject discovery + manual-recovery diagnostics**: Scanning `<data_dir>/`, recursively syncing all non-hidden, non-`_assets/` subdirectories into `subprojects`, and detecting broken states (missing/invalid `config.yaml`, unknown Confluence profile ref, missing configured subproject folder, corrupted `knowledge.db`) with exact **affected file/directory paths** and **error messages** so the user can fix them manually on disk (plus a manual rescan trigger).
+- **Per-project SQLite (`<project>/knowledge.db`)**: WAL-mode connection setup and an incremental versioned migration runner creating **Phase 1 tables only** (`schema_version = 1`: `project_parameters`, `subprojects`, `documents`).
+- **Startup & rescan disk reconciliation**: Aligning `subprojects` and `documents` in `knowledge.db` with `.md` files on disk (including rename detection by matching BLAKE3 `blob_hash` to preserve `documents.id`).
+- **Live `.md` document CRUD & frontmatter**: Creating, reading, updating, moving/renaming (preserving `documents.id`), and deleting live `.md` files on disk; parsing YAML frontmatter (`title`, `tags`, preserving unknown keys verbatim) with filename title fallback and no hidden comments.
+- **Standard GFM renderer (`pulldown-cmark`)**: Shared Rust Markdown-to-HTML renderer supporting standard GitHub Flavored Markdown with **all comment syntax HTML-escaped and rendered visibly** (no hidden comments) and XSS-safe link/HTML handling.
+- **Foundational Web UI (Maud + HTMX + TS/SCSS)**: Single Axum HTTP server rendering compile-time type-checked HTML in Rust via `maud` (`axum` feature) alongside `esbuild` + `sass`-compiled frontend bundles (`pnpm` toolchain, embedded into the Rust binary via `rust-embed` for zero runtime Node/CDN dependencies):
+  - Project & nested subproject tree sidebar, plus UI-driven project/subproject creation and `<project>/config.yaml` editing.
+  - **Project Health & Error Banner** displaying affected file/folder paths, exact validation/DB errors, manual fix hints, and a **Rescan** button.
+  - **Local Live View** (standard GFM rendered HTML, breadcrumbs, metadata/tags, move/rename, delete).
+  - **Basic Direct Live Markdown Editor** with 3 switchable view modes (**Code Only**, **Side by Side**, **Preview**) powered by server-rendered HTMX live preview (`POST /api/preview`), saving directly to the live `.md` file on disk.
+- **CLI bootstrap**: Subcommands `serve` (default), `init`, and `status`.
+
+### 1.2 Out of Scope (Deferred to Later Phases)
+| Deferred Capability | Target Phase | Phase 1 Forward-Compatibility Hook |
+| --- | --- | --- |
+| Automated one-click recovery (`init_project_config`, `rebuild_project_db`, missing subproject recreate/remove) | Phase 2 | Discovery already reports structured `HealthIssueCode`s, affected paths, and exact diagnostics in the Project Health banner; Phase 2 attaches one-click recovery actions to those exact issue codes. |
+| Confluence-Flavored Markdown (CFM) extensions (`:::info`, `:::expand`, `:status`, `:jira`, `::toc`, raw HTML complex tables, `confluence-xml` blocks) | Phase 3 | Local Live View and `POST /api/preview` share a single `markdown::render_html` pipeline; Phase 3 upgrades this renderer in place. |
+| BLAKE3 Merkle DAG (`blobs`, `trees`, `commits`, `refs`, `commit_changes`), `expected_hash` + `try_lock` concurrency, `batch_update_documents`, Draft Mode (`document_drafts`), Attachments (`attachments` + `_assets/` uploads), History/Diff/Revert UI | Phase 4 | `documents` already stores `blob_hash = BLAKE3(content)` with `idx_documents_blob_hash` and preserves `documents.id` across renames; discovery reserves and skips `_assets/`; migration runner (`schema_version = 1`) reserves later versions for DAG/draft/attachment tables. |
+| Password login, Argon2id KDF, AEAD vault encryption, encrypted Confluence credentials, split-key browser Ed25519 request signing on `/api/*` | Phase 5 | Root `config.yaml` accepts and round-trips optional `auth` and encrypted `confluence` fields; Axum router separates `/health` and `/static/*` from `/api/*`; `frontend/` TypeScript + `esbuild` pipeline (`pnpm`) is ready to bundle `@noble/*` and hook `htmx:configRequest` cleanly. |
+| Live debounced `notify` file watcher & `external_fs` commits | Phase 6 | Startup/rescan reconciliation establishes disk-vs-DB sync and rename-by-`blob_hash` matching that the live watcher reuses. |
+| Streamable HTTP MCP server (`/mcp` via `rmcp`, including `create_project` / `create_subproject` tools) | Phase 7 | `server.mcp_path` is parsed and validated in root `config.yaml`; core `KnowledgeEngine` APIs (`create_project`, `create_subproject`, document CRUD) are decoupled from HTML views so MCP tools invoke the engine directly. |
+| Confluence Cloud sync, drift polling, encrypted remote cache, Confluence Mode (Live/Draft), 3-way diff, merge tokens, Draft/Live publishing | Phase 8 | `confluence.profiles` and per-project `default_confluence_profile` are parsed and cross-validated in Phase 1; frontmatter parser preserves unknown `confluence_*` keys verbatim; document page header leaves room for the Local <-> Confluence mode switcher. |
+| Hybrid search (`chunks`, `chunks_fts`, `chunks_vec`), Ollama embeddings, RRF ranking, Web UI Hybrid Search Bar | Phase 9 | Root and per-project `config.yaml` parse and preserve `embeddings` config; top navigation layout leaves space for the Hybrid Search Bar. |
+| Embedding model switching & zero-downtime background re-embedding *(Last / Low Priority)* | Phase 10 | `project_parameters` table exists in Phase 1 to store `embedding_model` and `embedding_dim` later. |
+
+---
+
+## 2. Crate Structure, Dependencies & CLI Entrypoint
+
+### 2.1 Recommended Module Layout
+```text
+ai_knowledge/
+├── Cargo.toml
+├── frontend/
+│   ├── package.json            # pnpm scripts: build, dev (parallel watch), typecheck
+│   ├── pnpm-lock.yaml
+│   ├── tsconfig.json           # Strict TypeScript config (checked via tsc --noEmit)
+│   ├── src/
+│   │   └── app.ts              # Imports htmx.org v2 + minimal UI helpers (save shortcut, modals)
+│   └── styles/
+│       ├── app.scss            # Entry stylesheet importing modular partials
+│       ├── _tokens.scss        # Colors, spacing, typography custom properties
+│       ├── _layout.scss        # Shell, sidebar tree, health banner
+│       ├── _gfm.scss           # Standard GFM typography & visible comment styling
+│       └── _editor.scss        # Split editor + live preview layout
+├── static/
+│   └── dist/                   # Build output embedded by rust-embed (app.js, app.css)
+└── src/
+    ├── main.rs                 # CLI entrypoint (clap), tracing init, Tokio runtime
+    ├── lib.rs                  # Public core engine exports
+    ├── error.rs                # Unified EngineError enum & HTTP/exit-code mapping
+    ├── path.rs                 # Normalized relative paths, traversal guards, reserved-name rules
+    ├── config/
+    │   ├── mod.rs              # Module header: declarations & pub use re-exports only
+    │   ├── config.rs           # Root <data_dir>/config.yaml schema & defaults (main package file)
+    │   ├── project.rs          # Per-project <project>/config.yaml schema & validation
+    │   └── io.rs               # Atomic temp-file + fsync + rename YAML writer
+    ├── db/
+    │   ├── mod.rs              # Module header: declarations & pub use re-exports only
+    │   ├── database.rs         # SQLite connection open, PRAGMAs, quick_check (main package file)
+    │   └── migrations.rs       # Incremental versioned migration runner (v1 in Phase 1)
+    ├── discovery/
+    │   ├── mod.rs              # Module header: declarations & pub use re-exports only
+    │   ├── discovery.rs        # Project/subproject directory scanner & diagnostics builder (main package file)
+    │   ├── health.rs           # ProjectHealth, IssueSeverity, HealthIssueCode, HealthIssue types
+    │   └── reconcile.rs        # Startup/rescan working-tree sync & rename-by-blob_hash detection
+    ├── document/
+    │   ├── mod.rs              # Module header: declarations & pub use re-exports only
+    │   ├── document.rs         # Live .md document CRUD: create, read, update, move, delete (main package file)
+    │   └── frontmatter.rs      # YAML frontmatter & title/tags extraction (preserves unknown keys)
+    ├── markdown/
+    │   ├── mod.rs              # Module header: declarations & pub use re-exports only
+    │   └── markdown.rs         # Standard GFM renderer: pulldown-cmark, visible comments, XSS safety (main package file)
+    ├── engine.rs               # KnowledgeEngine facade & live ProjectRegistry
+    └── server/
+        ├── mod.rs              # Module header: declarations & pub use re-exports only
+        ├── server.rs           # AppState, Axum router/server bootstrap, graceful shutdown (main package file)
+        ├── assets.rs           # Embedded static file handler (/static/*)
+        ├── pages.rs            # Maud HTML page handlers (/, /projects/*, /doc/*)
+        ├── api.rs              # REST & HTMX endpoints (/health, /api/preview, /api/system/*, /api/projects/*)
+        └── views/              # Composable Maud HTML-in-Rust components & pages
+            ├── mod.rs          # Module header: declarations & pub use re-exports only
+            ├── layout.rs       # App shell (header, health banner slot, sidebar, main content)
+            ├── components.rs   # Reusable partials (health banner, recursive sidebar tree, preview)
+            ├── dashboard.rs    # Home / projects overview
+            ├── project.rs      # Project overview & config.yaml settings form
+            ├── document.rs     # Local Live View, direct live editor, new document page
+            └── error.rs        # Styled HTTP 404/400/500 error views
+```
+
+> **Module convention (`mod.rs` as header + package main file)**: Every `mod.rs` acts strictly like a C/C++ header file—containing only `mod` declarations and `pub use` re-exports that define the package's public surface. Never place struct/enum definitions or implementation logic in `mod.rs`; place each package's primary entrypoint logic in its matching package file (e.g., `config/config.rs`, `db/database.rs`, `discovery/discovery.rs`, `document/document.rs`, `markdown/markdown.rs`, `server/server.rs`) and split supporting types/helpers into sibling files.
+
+### 2.2 Phase 1 Dependencies
+
+**Rust crates (`Cargo.toml`):**
+| Concern | Crate | Notes |
+| --- | --- | --- |
+| Async runtime & HTTP | `tokio` (`rt-multi-thread`, `macros`, `signal`, `sync`), `axum` | Single LAN HTTP listener |
+| Web UI HTML & assets | `maud` (`axum`), `rust-embed` | Compile-time HTML-in-Rust macros (`IntoResponse`) + embedded `static/dist/` bundles |
+| Markdown rendering | `pulldown-cmark` | Standard GFM rendering (extended to CFM in Phase 3) |
+| CLI & logging | `clap` (`derive`, `env`), `tracing`, `tracing-subscriber` | Structured logs + CLI flags |
+| Serialization & YAML | `serde` (`derive`), `serde_json`, `serde-saphyr` | Pure-Rust YAML with rich error diagnostics + JSON API payloads |
+| SQLite | `rusqlite` (`bundled`) | WAL mode, zero system SQLite dependency |
+| Content hashing | `blake3` | `documents.blob_hash` & rename detection |
+| IDs & timestamps | `uuid` (`v4`), `jiff` (`serde`) | Stable UUIDs & ISO-8601 / RFC 3339 UTC timestamps |
+| Errors & atomic I/O | `thiserror`, `tempfile` | Typed errors & same-dir atomic writes |
+
+**Frontend build dependencies (`frontend/package.json`, managed with `pnpm` only):**
+| Concern | Package | Notes |
+| --- | --- | --- |
+| Partial HTML swaps | `htmx.org` (`^2`) | HTMX v2 bundled into `static/dist/app.js` (no external CDN) |
+| TypeScript bundler | `esbuild` | Fast TS bundling, minification (`--minify`), and `--watch` mode |
+| SCSS compiler | `sass` | Dart Sass CLI (`--style=compressed`, `--watch`) compiling `frontend/styles/app.scss` directly into `static/dist/app.css` |
+| Type checking | `typescript` | Static type checking via `pnpm typecheck` (`tsc --noEmit`) |
+
+### 2.3 CLI Interface & Configuration Precedence
+Data directory resolution precedence:
+1. `--data-dir <PATH>` CLI flag
+2. `AI_KNOWLEDGE_DIR` environment variable
+3. Default: `./data` (resolved to an absolute path at startup)
+
+Server bind address precedence:
+1. `--host <HOST>` / `--port <PORT>` CLI flags (if passed)
+2. `server.host` / `server.port` from `<data_dir>/config.yaml`
+3. Defaults: `0.0.0.0` and `8787`
+
+Subcommands:
+- `ai_knowledge serve [--data-dir <PATH>] [--host <HOST>] [--port <PORT>]` *(default if no subcommand is given)*:
+  - Ensures `<data_dir>` and root `config.yaml` exist (creating defaults on first run).
+  - Runs project discovery and startup reconciliation for all healthy projects.
+  - Starts the Axum HTTP server serving the Web UI and `/api/*`, logging the bound URL, and handles graceful shutdown on `SIGINT`/`SIGTERM`.
+- `ai_knowledge init [--data-dir <PATH>]`:
+  - Creates `<data_dir>` and writes a default root `config.yaml` if absent (idempotent; fails cleanly if `config.yaml` already exists and is invalid, succeeds without overwriting if valid).
+- `ai_knowledge status [--data-dir <PATH>] [--json]`:
+  - Runs discovery and prints discovered projects, subprojects, document counts, and any health issues with exact affected file/directory paths and error messages.
+
+---
+
+## 3. Data Directory Layout, Path Rules & Configuration
+
+### 3.1 Directory Layout Contract
+```text
+<data_dir>/
+├── config.yaml                 # Global app settings only (no project registry)
+├── <project-slug>/
+│   ├── config.yaml             # Project marker + durable project/subproject config
+│   ├── knowledge.db            # Local-only SQLite DB (WAL mode; rebuildable from disk)
+│   ├── _assets/                # Reserved directory (ignored by Phase 1 subproject discovery)
+│   ├── <doc>.md                # Root-level live Markdown document
+│   └── <subproject>/           # Any non-hidden, non-_assets subdirectory is a subproject
+│       ├── <doc>.md
+│       └── <nested-sub>/       # Nested subprojects are supported
+│           └── <doc>.md
+```
+
+### 3.2 Path Normalization & Validation Rules
+All stored relative paths (`subprojects.relative_path`, `documents.rel_path`) MUST pass `RelPath` validation:
+1. Forward slashes (`/`) only; no leading `/` and no trailing `/`.
+2. Non-empty; no empty segments (`//`), no `.` or `..` segments, and no null bytes.
+3. No path segment may start with `.` (blocks `.git`, `.jj`, `.DS_Store`, hidden files/dirs).
+4. First path segment MUST NOT be `_assets` (reserved for Phase 4 attachments).
+5. **Project slugs**: Immediate directory names under `<data_dir>/`. Must be a single non-hidden directory segment containing no path separators (`/` or `\`) and not equal to `.` or `..`.
+6. **Document paths**: Must end with `.md` (lowercase `.md` enforced for app-created documents; discovery recognizes `.md` files). Cannot equal `config.yaml` or `knowledge.db*`.
+7. **Symlink & traversal safety**: Before disk reads/writes, resolved parent paths are checked to remain strictly within `<project_root>`. Symlinks escaping `<project_root>` are rejected.
+
+### 3.3 Root `<data_dir>/config.yaml` Schema
+```yaml
+server:
+  host: 0.0.0.0
+  port: 8787
+  mcp_path: /mcp
+
+# Optional in Phase 1 (populated during Phase 5 first-run password setup; preserved if present)
+auth: null
+
+embeddings:
+  provider: ollama
+  base_url: http://127.0.0.1:11434
+  model: embeddinggemma:300m
+
+confluence:
+  poll_interval_seconds: 1800 # 30 minutes
+  profiles: {}
+```
+
+Validation rules:
+- `server.port`: `1..=65535` (default `8787`).
+- `server.mcp_path`: must start with `/` (default `"/mcp"`).
+- `auth`: optional `Option<AuthConfig>` matching `notes.md` §2.3 (`kdf`, `kdf_salt_b64`, `kdf_params`, `vault_key_enc`) so Phase 1 preserves Phase 5 credentials without failing validation.
+- `embeddings`: defaults to `provider: "ollama"`, `base_url: "http://127.0.0.1:11434"`, `model: "embeddinggemma:300m"`.
+- `confluence`: defaults to `poll_interval_seconds: 1800` (30 minutes; must be `>= 1`), `profiles: {}`. Each profile stores `base_url` plus optional `email_enc` and `api_token_enc` strings (never decrypted in Phase 1).
+- **First-run auto-creation**: If `<data_dir>/config.yaml` does not exist when running `serve` or `init`, create `<data_dir>` and atomically write the default config (omitting `auth` when `None`).
+- **Parse failure**: If `<data_dir>/config.yaml` exists but fails YAML parsing or validation, startup fails immediately with a clear error indicating the exact file path and validation/parse message.
+
+### 3.4 Per-Project `<data_dir>/<project>/config.yaml` Schema
+```yaml
+name: Big Project
+default_confluence_profile: work # optional
+
+# Optional per-project embedding override (omitted -> inherits root config.yaml)
+# embeddings:
+#   provider: ollama
+#   base_url: http://127.0.0.1:11434
+#   model: embeddinggemma:300m
+
+subprojects:
+  billing-service:
+    name: Billing Service
+  auth-service:
+    name: Auth Service
+```
+
+Validation rules:
+- `name`: required, non-empty after trimming.
+- `default_confluence_profile`: optional string. If `Some(profile)`, cross-checked against root `config.yaml`'s `confluence.profiles` map (mismatch produces an `UnknownConfluenceProfile` warning).
+- `embeddings`: optional override with the same schema as root `embeddings` (preserved verbatim when editing other fields via the Web UI).
+- `subprojects`: optional `BTreeMap<String, SubprojectConfig>` (defaults to empty map). Every key MUST pass `RelPath` validation (non-hidden, not `_assets`, no traversal). `SubprojectConfig.name` must be non-empty after trimming.
+
+### 3.5 Atomic File Persistence
+All config writes and live `.md` document writes MUST use atomic write-and-rename:
+1. Create a temporary file in the **same directory** as the target file (`tempfile::NamedTempFile::new_in(parent_dir)` so rename stays on the same filesystem).
+2. Write full content and call `file.as_file().sync_all()`.
+3. Atomically `persist(target_path)` (`rename(2)`).
+4. On any failure prior to persist, the temporary file is automatically unlinked on drop.
+
+---
+
+## 4. Project & Subproject Discovery, Manual-Recovery Diagnostics & Reconciliation
+
+### 4.1 Discovery & Diagnostic State Model
+Each immediate non-hidden subdirectory `<slug>` of `<data_dir>/` is represented in the runtime `ProjectRegistry` as a `DiscoveredProject`:
+
+```rust
+pub enum ProjectHealth {
+    Healthy,
+    Warning, // Loaded and usable; non-fatal config/subproject warnings exist
+    Error,   // Isolated to this project only: locked from loading until fixed on disk
+}
+
+pub enum IssueSeverity {
+    Warning,
+    Error,
+}
+
+pub enum HealthIssueCode {
+    MissingProjectConfig,      // Error: <project>/config.yaml absent
+    InvalidProjectConfig,      // Error: YAML parse or schema validation failed
+    CorruptedDatabase,         // Error: knowledge.db unreadable, corrupt, or unsupported schema version
+    UnknownConfluenceProfile,  // Warning: default_confluence_profile not in root config.yaml
+    MissingSubprojectPath,     // Warning: subproject configured in config.yaml missing on disk
+}
+
+pub struct HealthIssue {
+    pub code: HealthIssueCode,
+    pub severity: IssueSeverity,
+    pub target_path: String,   // Exact path relative to <data_dir>, e.g. "big-project/config.yaml"
+    pub message: String,       // Exact parser, validation, or SQLite error message
+    pub manual_hint: String,   // Concise instructions for manual resolution on disk
+}
+```
+
+> **Per-project failure isolation**: A database error (`CorruptedDatabase`) or fatal config error (`MissingProjectConfig`, `InvalidProjectConfig`) **only locks that individual project from being loaded** (`ProjectHealth::Error` -> `503 PROJECT_UNHEALTHY` on project-scoped API routes and a diagnostic view on `GET /projects/{slug}`). It MUST NEVER abort server startup, halt discovery, or affect any other project in `<data_dir>`.
+>
+> **Manual resolution only in Phase 1**: Phase 1 does **not** expose automated one-click recovery buttons (`init_project_config`, `rebuild_project_db`, or missing-subproject reconcile actions). Instead, every broken state reports the exact `target_path` and `message` in the Web UI Project Health banner and `ai_knowledge status`, and the user clicks **Rescan** after fixing the file/folder/DB manually on disk. Automated one-click recovery is added in **Phase 2**.
+
+### 4.2 Discovery Algorithm (`Registry::discover_all` / `discover_project`)
+For each immediate child entry of `<data_dir>/`:
+1. Skip regular files (e.g., root `config.yaml`) and hidden entries starting with `.`.
+2. **Project config check**:
+   - If `<slug>/config.yaml` does not exist -> record `MissingProjectConfig` (`Error`, `target_path = "<slug>/config.yaml"`), lock only this project from loading, and continue scanning remaining projects.
+   - Parse and validate `<slug>/config.yaml` -> on failure, record `InvalidProjectConfig` (`Error`, `target_path = "<slug>/config.yaml"`, `message = <exact YAML/validation error>`), lock only this project from loading, and continue scanning remaining projects.
+3. **Confluence profile reference check**:
+   - If `project_config.default_confluence_profile` is `Some(p)` and `!root_config.confluence.profiles.contains_key(&p)` -> record `UnknownConfluenceProfile` (`Warning`, `target_path = "<slug>/config.yaml"`, non-fatal so local Markdown docs remain accessible).
+4. **Database open & integrity check**:
+   - Open `<slug>/knowledge.db` (creating it if absent), configure WAL/PRAGMAs, run `PRAGMA quick_check(1)`, and run incremental migrations.
+   - If SQLite returns corruption/IO error, `quick_check` != `"ok"`, or `schema_version > CURRENT_SCHEMA_VERSION` -> record `CorruptedDatabase` (`Error`, `target_path = "<slug>/knowledge.db"`, `message = <exact SQLite/version error>`), lock **only this project** from loading (never blocking server startup or other projects), and continue scanning remaining projects.
+5. **Recursive subproject discovery**:
+   - Recursively walk `<slug>/`:
+     - Skip hidden entries (leading `.`) and the top-level `_assets` directory.
+     - Every other directory at normalized relative path `rel` is a subproject:
+       - `id = rel` (e.g., `"billing-service"` or `"billing-service/payments"`)
+       - `parent_id = parent_dir(rel)` (`None` for top-level subprojects)
+       - `name = project_config.subprojects.get(&rel).map(|s| s.name.clone()).unwrap_or_else(|| folder_basename(&rel))`
+   - Synchronize discovered subprojects into the `subprojects` table inside a transaction (insert new, update `name`/`parent_id`/`updated_at` if changed, delete rows whose directories no longer exist on disk).
+   - For each key `cfg_path` in `project_config.subprojects` not found on disk -> record `MissingSubprojectPath` (`Warning`, `target_path = "<slug>/<cfg_path>"`).
+6. **Disk-to-DB document reconciliation** (Section 4.4).
+7. Register the live `ProjectHandle` (SQLite connection mutex, per-project write mutex, parsed config) in `ProjectRegistry`.
+
+### 4.3 Project & Subproject Management Operations (Web UI & Engine)
+- `create_project(slug, name, default_confluence_profile)`:
+  - Validates `slug` and `name`; fails with `AlreadyExists` if `<data_dir>/<slug>` already exists on disk (cannot be used to silently overwrite an existing uninitialized directory—Phase 2 handles recovery of existing broken directories).
+  - Creates directory, atomically writes `<slug>/config.yaml`, opens/migrates `knowledge.db`, and registers the project.
+- `create_subproject(project_slug, relative_path, display_name: Option<String>)`:
+  - Validates `relative_path` via `RelPath`; fails with `AlreadyExists` if that directory already exists.
+  - Creates directory (and any missing intermediate parent directories) on disk.
+  - Registers all newly created subproject levels in `subprojects`.
+  - If `display_name` is provided (and differs from folder name or explicitly set), updates `<project>/config.yaml`'s `subprojects` map atomically.
+- `update_project_config(project_slug, updated_config)`:
+  - Validates `updated_config`, preserves optional `embeddings` block if unchanged, writes `<project>/config.yaml` atomically, re-syncs subproject display names in `subprojects`, and refreshes health warnings.
+
+### 4.4 Startup & Manual-Rescan Working-Tree Reconciliation
+Runs for every healthy project during startup discovery and whenever the user triggers a manual **Rescan** (`POST /api/system/projects/refresh`), keeping `knowledge.db` aligned with `.md` files on disk:
+1. Recursively collect all valid `.md` files under `<project>/` (skipping hidden entries and `_assets/`), reading `content`, computing `blob_hash = hex(blake3(content))`, and extracting frontmatter (`title`, `tags`).
+2. Compare disk `.md` files against current `documents` rows inside a `BEGIN IMMEDIATE` transaction:
+   - **Unchanged** (`rel_path` in both and `disk_blob_hash == db.blob_hash`): keep existing row (refreshing `subproject_id` if needed).
+   - **Modified** (`rel_path` in both and `disk_blob_hash != db.blob_hash`): update `blob_hash`, `title`, `tags_json`, `updated_at`.
+   - **Added** (`rel_path` on disk, absent in DB) and **Deleted** (`rel_path` in DB, absent on disk):
+     - **Rename detection**: Pair deleted rows with added files sharing an identical `blob_hash` (1-to-1 greedy match sorted by path). For each matched pair, update `documents.rel_path`, `subproject_id`, `title`, `tags_json`, `updated_at` in place—**preserving `documents.id`**.
+     - Insert remaining added files as new `documents` rows with fresh UUIDv4 `id`s.
+     - Remove remaining deleted rows from `documents`.
+3. Commit transaction. *(Phase 4 extends this step to also record an `external_fs` commit in the Merkle DAG; Phase 6 triggers it automatically from the `notify` file watcher.)*
+
+---
+
+## 5. Per-Project SQLite Schema & Incremental Migrations
+
+### 5.1 Connection Configuration
+Every opened `<project>/knowledge.db` MUST execute these pragmas on open:
+```sql
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+PRAGMA busy_timeout = 5000;
+PRAGMA foreign_keys = OFF;
+PRAGMA temp_store = MEMORY;
+```
+> Consistent with `notes.md` §8, SQLite `FOREIGN KEY` constraints are intentionally disabled; logical references are maintained transactionally in application code. Every regular table includes ISO-8601 UTC `created_at` and `updated_at` timestamps (RFC 3339 with millisecond precision, e.g., `2026-12-26T06:13:25.123Z`).
+
+### 5.2 Incremental Migration Runner
+- Bootstrap table creation: `CREATE TABLE IF NOT EXISTS project_parameters (...)`.
+- Read `SELECT value FROM project_parameters WHERE key = 'schema_version'`.
+  - Missing row -> version `0` (fresh DB).
+  - Parsed integer `v > CURRENT_SCHEMA_VERSION` -> return `EngineError::UnsupportedSchemaVersion { found: v, supported: CURRENT_SCHEMA_VERSION }` (mapped to `CorruptedDatabase` health issue so newer DBs are never silently downgraded).
+- For each migration step `m` in `(v + 1)..=CURRENT_SCHEMA_VERSION`:
+  - Open an `IMMEDIATE` transaction.
+  - Apply DDL for version `m`.
+  - Upsert `project_parameters(key='schema_version', value=m.to_string())`.
+  - Commit transaction.
+- **Phase 1 sets `CURRENT_SCHEMA_VERSION = 1`** (creating only `project_parameters`, `subprojects`, and `documents`). Later phases append migrations for Merkle DAG, drafts, and attachments (Phase 4), Confluence sync (Phase 8), and hybrid search (Phase 9).
+
+### 5.3 Migration v1 DDL (Phase 1 Tables & Indexes Only)
+```sql
+-- 1. Project-level runtime metadata
+CREATE TABLE IF NOT EXISTS project_parameters (
+    key        TEXT PRIMARY KEY,
+    value      TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- 2. Subprojects (every non-hidden, non-_assets subfolder under <project>/)
+CREATE TABLE IF NOT EXISTS subprojects (
+    id            TEXT PRIMARY KEY,
+    parent_id     TEXT NULL,
+    name          TEXT NOT NULL,
+    relative_path TEXT NOT NULL UNIQUE,
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_subprojects_parent_id
+    ON subprojects (parent_id);
+
+-- 3. Live documents currently on disk
+CREATE TABLE IF NOT EXISTS documents (
+    id            TEXT PRIMARY KEY,
+    subproject_id TEXT NULL,
+    rel_path      TEXT NOT NULL UNIQUE,
+    title         TEXT NOT NULL,
+    blob_hash     TEXT NOT NULL,
+    tags_json     TEXT NOT NULL,
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_documents_subproject_path
+    ON documents (subproject_id, rel_path);
+CREATE INDEX IF NOT EXISTS idx_documents_blob_hash
+    ON documents (blob_hash);
+CREATE INDEX IF NOT EXISTS idx_documents_updated_at
+    ON documents (updated_at DESC);
+```
+
+---
+
+## 6. Live Document CRUD & Frontmatter Parsing
+
+### 6.1 Frontmatter & Metadata Extraction
+When creating, updating, moving, or reconciling a live `.md` file:
+- If the file begins with `---\n` (or `---\r\n`) followed by a closing `\n---` (or `\r\n---`) fence:
+  - Parse the YAML block via `serde-saphyr` into a lenient map/frontmatter model (ignoring unknown keys).
+  - Extract `title` if it is a non-empty string.
+  - Extract `tags` if present (YAML sequence of strings, trimmed and deduplicated preserving order; ignores non-string entries gracefully without failing document save).
+  - **Unknown fields** (such as `confluence_url`, `confluence_page_id`, `confluence_profile`, `space_key`) are preserved verbatim; Phase 1 never strips or rewrites user frontmatter on read/save.
+  - Malformed YAML frontmatter does **not** block saving a document: fall back gracefully to the filename title and empty tags (`[]`).
+- **Title resolution**:
+  1. Frontmatter `title` (if non-empty)
+  2. Filename stem (e.g., `billing-service/invoicing.md` -> `"invoicing"`)
+- **No hidden comments in Markdown**: There is no concept of hidden/invisible "code comments" in `.md` files (e.g., HTML `<!-- ... -->` comments). Comment syntax in Markdown body text is treated as ordinary visible document content—never stripped or skipped during scanning or rendering.
+
+### 6.2 Core Document Engine API
+Each `ProjectHandle` serializes mutations via a per-project async write mutex paired with SQLite `BEGIN IMMEDIATE` transactions and atomic disk temp-file renames, ensuring disk and `knowledge.db` remain consistent under concurrent HTTP requests. *(Full optimistic locking with `expected_hash` and per-file non-blocking `try_lock` are added in Phase 4 alongside the Merkle DAG.)*
+
+| Operation | Preconditions | Behavior & Output |
+| --- | --- | --- |
+| `list_documents(project, subproject_id, recursive)` | Project healthy | Lists live `documents` rows ordered by `rel_path` (supports root-only `subproject_id = None`, exact subproject, or recursive prefix). |
+| `read_document(project, doc_ref)` | `doc_ref` by `document_id` or `rel_path` | Reads live `.md` from disk alongside `documents` metadata, returning `{ id, subproject_id, rel_path, title, tags, content, hash (blob_hash), created_at, updated_at }`. |
+| `create_document(project, rel_path, content)` | Valid `RelPath` ending in `.md`; path does not already exist | Auto-creates missing parent subproject dirs (and registers them in `subprojects`), writes `.md` atomically, parses frontmatter, computes `blob_hash = hex(blake3(content))`, inserts `documents` with new UUIDv4, returns `{ id, subproject_id, rel_path, title, tags, hash }`. |
+| `update_document(project, doc_ref, content)` | Document exists | Computes `new_hash = hex(blake3(content))`. If unchanged (`new_hash == current.blob_hash`), returns `{ ..., changed: false }`. Otherwise writes `.md` atomically, updates `documents` (`blob_hash`, `title`, `tags_json`, `updated_at`), returns `{ id, rel_path, title, tags, hash, changed: true }`. |
+| `move_document(project, doc_ref, new_rel_path)` | Source exists; destination valid `.md` `RelPath` and does not already exist (case-only renames handled via intermediate temp path) | Auto-creates destination subproject dirs (registering in `subprojects`), moves `.md` on disk, re-resolves title (in case title came from filename stem), updates `documents.rel_path`, `subproject_id`, `title`, `updated_at` **preserving `documents.id`**, returns updated metadata. |
+| `delete_document(project, doc_ref)` | Document exists | Removes `.md` file from disk and deletes row from `documents`. |
+
+### 6.3 Disk + SQLite Write Ordering
+For single-document mutations:
+1. Acquire per-project write mutex.
+2. Stage new file contents to a same-directory temp file (`write_all` + `sync_all`).
+3. Start SQLite `BEGIN IMMEDIATE`, validate preconditions, apply `subprojects`/`documents` SQL changes.
+4. Atomically persist staged temp file onto target `.md` path (or move/unlink for move/delete).
+5. Execute SQLite `COMMIT` and release mutex.
+
+> If step 3 fails, SQLite rolls back and the staged temp file is unlinked with zero disk changes. If the process crashes between steps 4 and 5, the next startup or manual rescan reconciliation (Section 4.4) automatically aligns `knowledge.db` with disk.
+
+---
+
+## 7. Standard GFM Renderer (Phase 1)
+
+Phase 1 provides a clean, shared `markdown::render_html(raw_markdown: &str) -> RenderedMarkdown` module built on `pulldown-cmark`, returning `{ html: String, warnings: Vec<RenderWarning> }`:
+
+1. **Frontmatter stripping**: Strip any valid leading YAML frontmatter block (`---\n...\n---`) before feeding the Markdown body to `pulldown-cmark` (parsed `title` and `tags` are displayed separately in the Web UI document header).
+2. **Standard GFM options**: Enable `ENABLE_TABLES`, `ENABLE_STRIKETHROUGH`, `ENABLE_TASKLISTS`, and `ENABLE_FOOTNOTES`.
+3. **No hidden comments, XSS-safe HTML handling & script warnings**:
+   - Intercept all `Event::Html(raw)` and `Event::InlineHtml(raw)` events emitted by `pulldown-cmark`.
+   - **Never strip or hide HTML comments (`<!-- ... -->`)** and never emit raw unescaped HTML into the page.
+   - Convert `Event::InlineHtml(raw)` to `Event::Text(raw)` (so `pulldown_cmark::html::push_html` HTML-escapes it visibly inline).
+   - Wrap block-level `Event::Html(raw)` in a visible HTML-escaped block (e.g., `<p class="visible-raw-html">...</p>` with `&`, `<`, `>`, `"`, `'` escaped) so standalone comments like `<!-- note -->` render visibly rather than disappearing into the DOM.
+   - Sanitize link and image destinations (`Tag::Link`, `Tag::Image`): permit only safe schemes (`http://`, `https://`, `mailto:`, relative paths, `#anchors`) and neutralize unsafe schemes (`javascript:`, `vbscript:`, `data:`).
+   - **Script content warning**: Whenever raw HTML/inline HTML outside code blocks/inline code contains `<script` tags or inline event handler attributes (e.g., `onerror=`, `onload=`, `onclick=`), or any link/image uses `javascript:` / `vbscript:`, neutralize/escape it as above **and** emit a `RenderWarning` (e.g., `ScriptContentDetected` with a concise message) in `RenderedMarkdown.warnings`. Code examples inside fenced/indented code blocks or inline `` `code` `` spans do **not** trigger false-positive script warnings.
+4. **Shared rendering path**: Both **Local Live View** (`GET /projects/{slug}/doc/{id}`) and **HTMX live preview** (`POST /api/preview`) call `markdown::render_html`, guaranteeing identical HTML output and warning banners. *(Phase 3 upgrades this exact function to render Confluence-Flavored Markdown macros, panels, complex HTML tables, and `confluence-xml` blocks.)*
+
+---
+
+## 8. Foundational Web UI (Maud + HTMX) & HTTP Surface
+
+### 8.1 Frontend Build Pipeline (`pnpm` + `esbuild` + Dart `sass`) & Embedded Assets
+- **Server-rendered HTML (`maud`)**: Pages and HTMX partial fragments are authored directly in Rust (`src/server/views/`) via `maud::html!` (`axum` feature, returning `Markup` directly as `IntoResponse`). Dynamic values are HTML-escaped automatically; sanitized GFM HTML from `markdown::render_html` is inserted explicitly via `maud::PreEscaped`. All HTML rendering stays server-side (not an SPA).
+- **Package manager**: Use **`pnpm`** exclusively inside `frontend/` (do not use `npm` or commit `package-lock.json`).
+- **Build scripts (`frontend/package.json`)**:
+  - `pnpm build`: Runs `esbuild` (`--bundle --minify`) on `frontend/src/app.ts` (bundling `htmx.org` v2) and Dart `sass` CLI (`--style=compressed --no-source-map`) on `frontend/styles/app.scss`, emitting deterministic `static/dist/app.js` and `static/dist/app.css`.
+  - `pnpm dev`: Runs `esbuild --watch --sourcemap` and `sass --watch` in parallel (via `pnpm run --parallel "/^dev:/"`) for instant incremental rebuilds into `static/dist/`. Because `rust-embed` reads from disk automatically in debug builds, running `pnpm dev` alongside `cargo run` reflects TS/SCSS edits on browser refresh without recompiling Rust.
+  - `pnpm typecheck`: Runs `tsc --noEmit` to validate TypeScript types (since `esbuild` strips types without type-checking).
+- **Single-binary runtime**: Release builds bake `static/dist/*` directly into the Rust binary via `rust-embed` and serve them from `/static/*` with appropriate `Content-Type` and cache headers — **zero Node/pnpm runtime dependency and zero external CDN requests** on LAN.
+
+### 8.2 Application State
+```rust
+#[derive(Clone)]
+pub struct AppState {
+    pub engine: Arc<KnowledgeEngine>,
+}
+```
+
+### 8.3 Web UI Views & User Flows
+1. **Shared App Shell (`views/layout.rs`)**:
+   - **Top Bar**: App branding (`AI Knowledge`), breadcrumb trail, health badge (showing total error/warning counts when non-zero), and a **"Rescan"** button (`POST /api/system/projects/refresh`).
+   - **Project Health & Error Banner**: Automatically rendered whenever any project has `Error` or `Warning` diagnostics. Lists every issue with:
+     - Project slug & severity badge (`Error` / `Warning`)
+     - Exact **file/directory path** (`target_path`)
+     - Exact **error message** (`message`)
+     - Brief manual fix hint (`manual_hint`)
+     - **"Rescan"** trigger (no one-click recovery buttons in Phase 1).
+   - **Left Sidebar**:
+     - List of all discovered projects (broken projects shown with error badges; healthy projects expandable).
+     - **"+ New Project"** toggleable form/modal (`slug`, `name`, optional `default_confluence_profile`).
+     - For the active project: **"Settings"** link, **"+ New Subproject"** form/modal, **"+ New Document"** link, root-level documents, and recursively nested subproject folders with their documents ordered by path.
+2. **Dashboard (`GET /`)**:
+   - Grid/list of discovered projects showing name, slug, health status, subproject count, and document count, plus an onboarding prompt to create a project when `<data_dir>` is empty.
+3. **Project Overview (`GET /projects/{slug}`)**:
+   - Project header, any project-specific warnings, quick links (+ New Document, + New Subproject, Project Settings), and structured listing of root documents and subprojects.
+4. **Project Settings (`GET /projects/{slug}/settings`)**:
+   - Form editing `<project>/config.yaml`: project `name`, optional `default_confluence_profile` (selecting from profiles defined in root `config.yaml` or clearing it), and display-name overrides for discovered/configured subprojects.
+   - Submits via HTMX (`PUT /api/projects/{slug}/config`) and writes `<project>/config.yaml` atomically.
+5. **Document Local Live View (`GET /projects/{slug}/doc/{id}`)**:
+   - Breadcrumb (`Project / Subproject / ... / file.md`), title, tag badges, relative path, last-updated timestamp.
+   - Action controls: **"Edit"** (links to `/projects/{slug}/doc/{id}/edit`), **"Move / Rename"** inline form/modal (destination path input), and **"Delete"** (with confirmation).
+   - **Script Warning Banner** (when `RenderedMarkdown.warnings` is non-empty): Prominent warning above the document body alerting the user that the Markdown contains script/unsafe markup (`<script>`, inline event handlers, or `javascript:` links) that has been escaped/neutralized and not executed.
+   - Main body: standard GFM rendered HTML (`markdown::render_html`).
+6. **Basic Direct Live Markdown Editor (`GET /projects/{slug}/doc/{id}/edit`)**:
+   - **3-mode editor view switcher** (toolbar segmented control, handled client-side in `frontend/src/app.ts` + `_editor.scss` and optionally persisted in `localStorage`):
+     - **Code Only**: Full-width Markdown `<textarea name="content">` (hides `#preview-pane` and pauses live preview requests while hidden).
+     - **Side by Side** *(default on desktop)*: Split-pane layout with Markdown `<textarea name="content">` on the left and live `#preview-pane` on the right (`hx-post="/api/preview"`, `hx-trigger="input changed delay:300ms, load"`).
+     - **Preview**: Full-width `#preview-pane` (triggers an immediate `POST /api/preview` refresh when switching into **Preview** or **Side by Side** so the rendered output—including any Script Warning Banner—is always current).
+   - **"Save"** (`PUT /api/projects/{slug}/documents/{id}`): writes directly to live `.md` on disk, updates `knowledge.db`, and redirects (`HX-Redirect`) back to Local Live View.
+   - **"Cancel"**: returns to Local Live View without modifying disk.
+   - *(No draft auto-save or image upload in Phase 1; upgraded to Draft / Editor Mode in Phase 4.)*
+7. **New Document Page (`GET /projects/{slug}/new`)**:
+   - Optional `?subproject=<id>` pre-selection, target subproject dropdown (root or any subproject), filename input (`.md` suffix appended automatically if omitted), the same 3-mode Markdown editor (**Code Only** / **Side by Side** / **Preview**) with HTMX live preview (`POST /api/preview`), and **"Create Document"** (`POST /api/projects/{slug}/documents`).
+
+### 8.4 HTTP Route Table
+
+#### Public & Static Routes
+| Method & Path | Purpose | Response |
+| --- | --- | --- |
+| `GET /health` | Liveness & server metadata | `200 OK` JSON `{ "status": "ok", "version": "<crate_version>", "data_dir": "<abs_path>" }` |
+| `GET /static/{*path}` | Embedded compiled assets from `static/dist/` (`app.js`, `app.css`) | `200 OK` asset bytes (`404` if missing) |
+
+#### Server-Rendered HTML Pages (`maud`)
+| Method & Path | Purpose |
+| --- | --- |
+| `GET /` | Dashboard & discovered projects overview |
+| `GET /projects/{slug}` | Project overview (or diagnostic detail view if project is in `Error` state) |
+| `GET /projects/{slug}/settings` | Project `config.yaml` editor |
+| `GET /projects/{slug}/new` | Create new live `.md` document (supports `?subproject=<id>`) |
+| `GET /projects/{slug}/doc/{id}` | Document Local Live View (GFM rendered) |
+| `GET /projects/{slug}/doc/{id}/edit` | Direct Live Markdown Editor + HTMX live preview |
+
+#### API & HTMX Endpoints (`/api/*`)
+*(Note: Phase 5 will wrap `/api/*` with Cookie + browser Ed25519 request-signing middleware. Endpoints check the `HX-Request: true` header to return HTMX-friendly fragments/`HX-Redirect`/`HX-Refresh` responses for the Web UI while returning clean JSON for direct API callers.)*
+
+| Method & Path | Purpose | Response |
+| --- | --- | --- |
+| `GET /api/system/projects` | List all discovered projects, subprojects, doc counts, and health issues | `200 OK` JSON `{ "projects": [ { "slug", "name", "health", "document_count", "subprojects": [...], "issues": [...] } ] }` |
+| `POST /api/system/projects/refresh` | Re-scan `<data_dir>` and reconcile healthy projects | JSON discovery payload (or `HX-Refresh: true` when triggered by HTMX) |
+| `POST /api/preview` | Render raw Markdown (`content`) using the shared standard GFM renderer | `200 OK` HTML fragment (`text/html`) |
+| `POST /api/projects` | Create new project (`slug`, `name`, optional `default_confluence_profile`) | `201 Created` JSON or `HX-Redirect: /projects/{slug}` |
+| `PUT /api/projects/{slug}/config` | Validate & atomically write `<project>/config.yaml` | `200 OK` JSON or `HX-Redirect: /projects/{slug}/settings` |
+| `POST /api/projects/{slug}/subprojects` | Create subproject folder + optional display name in `config.yaml` | `201 Created` JSON or `HX-Redirect: /projects/{slug}` |
+| `GET /api/projects/{slug}/documents` | List live documents (optional `?subproject=...&recursive=true\|false`) | `200 OK` JSON `{ "documents": [...] }` |
+| `POST /api/projects/{slug}/documents` | Create new live `.md` document (`rel_path`, `content`) | `201 Created` JSON or `HX-Redirect: /projects/{slug}/doc/{id}` |
+| `GET /api/projects/{slug}/documents/{id}` | Read live `.md` document content & metadata | `200 OK` JSON `{ "id", "subproject_id", "rel_path", "title", "tags", "content", "hash", "created_at", "updated_at" }` |
+| `PUT /api/projects/{slug}/documents/{id}` | Update live `.md` document directly (`content`) | `200 OK` JSON or `HX-Redirect: /projects/{slug}/doc/{id}` |
+| `POST /api/projects/{slug}/documents/{id}/move` | Move/rename live `.md` document (`new_rel_path`), preserving `id` | `200 OK` JSON or `HX-Redirect: /projects/{slug}/doc/{id}` |
+| `DELETE /api/projects/{slug}/documents/{id}` | Delete live `.md` document from disk & DB | `200 OK` JSON or `HX-Redirect: /projects/{slug}` |
+
+---
+
+## 9. Error Taxonomy
+
+`EngineError` defines machine-readable error codes shared across the core library, CLI, JSON API, and Web UI error alerts:
+
+| Variant | Code | HTTP Status | When Returned |
+| --- | --- | --- | --- |
+| `InvalidPath` / `InvalidConfig` | `INVALID_INPUT` | `400` | Path traversal, reserved `_assets`/hidden path, non-`.md` doc path, invalid YAML/name |
+| `ProjectNotFound` / `SubprojectNotFound` / `DocumentNotFound` | `NOT_FOUND` | `404` | Unknown project slug, subproject ID, or document ID/path |
+| `ProjectUnhealthy` | `PROJECT_UNHEALTHY` | `503` | Operation attempted on a project in `Error` health state |
+| `AlreadyExists` | `ALREADY_EXISTS` | `409` | Creating a project, subproject, or document at an existing path |
+| `UnsupportedSchemaVersion` / `DatabaseCorruption` | `STORAGE_CORRUPTION` | `500` | Corrupted `knowledge.db` or unsupported DB schema version |
+| `Io` / `Database` | `INTERNAL_ERROR` | `500` | Unexpected filesystem or SQLite failure |
+
+*(Phase 4 adds `CommitNotFound`, `StaleVersion`, `WriteInProgress`, and `BlobIntegrityError` when introducing the Merkle DAG and two-layer concurrency control.)*
+
+---
+
+## 10. Verification & Acceptance Criteria
+
+Phase 1 is complete when all criteria below are verified end-to-end:
+
+1. **Bootstrap & Config**:
+   - Running `ai_knowledge init` or `ai_knowledge serve` on an empty `<data_dir>` creates a valid default root `config.yaml` via atomic write-and-rename.
+   - Invalid root `config.yaml` aborts startup with a clear error naming the file path and validation/parse failure.
+   - Optional `auth`, `embeddings`, and `confluence` blocks in root `config.yaml` (and optional `embeddings` in per-project `config.yaml`) round-trip cleanly without data loss.
+2. **Project/Subproject Discovery & Manual-Recovery Diagnostics**:
+   - Valid projects load with nested subprojects synced into `subprojects`; `_assets/` and hidden folders (`.git`, `.jj`) are never treated as subprojects.
+   - Missing `<project>/config.yaml`, invalid `<project>/config.yaml`, unknown `default_confluence_profile`, missing configured subproject folder, and corrupted `knowledge.db` each surface their exact `HealthIssueCode`, **affected file/directory path**, and **exact error message** in `ai_knowledge status`, `GET /api/system/projects`, and the Web UI Project Health banner.
+   - A corrupted/unreadable `knowledge.db` (or fatal project config error) locks **only that affected project** from loading (`503 PROJECT_UNHEALTHY`); the server starts normally and all other healthy projects remain fully accessible and editable.
+   - Fixing a broken file/folder/DB manually on disk and clicking **Rescan** (or calling `POST /api/system/projects/refresh`) clears the diagnostic and loads the project cleanly.
+3. **SQLite Initialization & Reconciliation**:
+   - `<project>/knowledge.db` opens in WAL mode with `schema_version = 1` containing only `project_parameters`, `subprojects`, and `documents`.
+   - Offline `.md` additions, edits, deletions, and content-identical renames on disk are reconciled into `documents` on startup and manual rescan, preserving `documents.id` across renames.
+4. **Live Document CRUD & Frontmatter**:
+   - Creating, reading, updating, moving/renaming, and deleting live `.md` files via both the Web UI and `/api/*` keeps disk and `knowledge.db` strictly consistent.
+   - Frontmatter `title` and `tags` parse correctly with filename stem fallback; unknown frontmatter keys (e.g., `confluence_*`) are preserved verbatim; moving/renaming preserves `documents.id`.
+5. **Foundational Web UI, TS/SCSS Build & Standard GFM Rendering**:
+   - Running `pnpm typecheck` and `pnpm build` in `frontend/` cleanly produces minified `static/dist/app.js` (bundling `htmx.org` v2 + TS via `esbuild`) and `static/dist/app.css` (compiled from SCSS via Dart `sass` CLI), and `pnpm dev` watches and rebuilds incrementally.
+   - Opening `http://<host>:<port>/` in a browser renders the Maud + HTMX Web UI with embedded `/static/app.js` and `/static/app.css`, zero runtime Node dependency, and zero external CDN requests.
+   - Users can create projects and nested subprojects, edit `<project>/config.yaml`, browse the sidebar tree, view standard GFM-rendered documents in Local Live View, and edit/create live `.md` files switching cleanly between **Code Only**, **Side by Side**, and **Preview** modes with HTMX live preview (`POST /api/preview`).
+   - Comment syntax (e.g., `<!-- comment -->`) is HTML-escaped and rendered visibly in both Local Live View and editor preview (never hidden); active script content outside code blocks (`<script>`, inline event handlers like `onerror=`, or `javascript:` links) is neutralized/escaped **and** displays a visible Script Warning Banner in both Local Live View and `POST /api/preview` (without false positives inside fenced/inline code blocks).
+6. **Server Lifecycle**:
+   - `ai_knowledge serve` binds `host:port`, responds to `GET /health` and Web UI / `/api/*` routes, and shuts down cleanly on `SIGINT`/`SIGTERM`.

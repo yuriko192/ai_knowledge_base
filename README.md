@@ -6,10 +6,10 @@ A local-first knowledge and document management server built in **Rust** for bot
 
 ## Key Features
 
-- **Single Local-Network Server**: Runs as one Rust binary (`http://<LAN>:8787`) serving both a zero-build **Web UI** (`/`, `/api/*`, powered by Askama + vendored HTMX) and a **Streamable HTTP MCP Server** (`/mcp`) for concurrent AI agent connections.
-- **Files First, Rebuildable Index**: Documents live as plain `.md` files on disk inside a single configurable data directory (`AI_KNOWLEDGE_DIR`), backed by a local-only per-project SQLite database (`knowledge.db`) that can always be rebuilt from disk.
-- **Confluence-Flavored Markdown (CFM)**: Standard GFM + YAML frontmatter + Confluence directives (`:::info`, `:::expand`, `:status`, `:jira`, `::toc`) + lossless HTML/XML escape hatches, with all comment text rendered visibly.
-- **Direct Agent Edits with Full Auditability**: Supports both **Live** and **Draft** editing, `_assets/` attachment management, two-layer concurrency control (`expected_hash` optimistic locking + non-blocking per-file locks), and a **BLAKE3 content-addressed Merkle DAG** with activity feeds, side-by-side diffs, and one-click commit or file revert.
+- **Single Local-Network Server**: Runs as one Rust binary (`http://<LAN>:8787`) serving both a **Web UI** (`/`, `/api/*`, powered by `maud` + HTMX v2 + embedded TS/SCSS bundles with zero runtime Node/CDN dependencies) and a **Streamable HTTP MCP Server** (`/mcp`) for concurrent AI agent connections.
+- **Files First, Rebuildable Index**: Documents live as plain `.md` files on disk inside a single configurable data directory (`AI_KNOWLEDGE_DIR`), backed by an isolated local-only per-project SQLite database (`knowledge.db`) that can always be rebuilt from disk without affecting other projects.
+- **Confluence-Flavored Markdown (CFM)**: Standard GFM + YAML frontmatter + Confluence directives (`:::info`, `:::expand`, `:status`, `:jira`, `::toc`) + lossless HTML/XML escape hatches, with all comment text rendered visibly and script-content warnings for unsafe markup.
+- **Direct Agent Edits with Full Auditability**: Supports both **Live** and **Draft** editing (with **Code Only**, **Side by Side**, and **Preview** editor modes), `_assets/` attachment management, two-layer concurrency control (`expected_hash` optimistic locking + non-blocking per-file locks), and a **BLAKE3 content-addressed Merkle DAG** with activity feeds, side-by-side diffs, and one-click commit or file revert.
 - **Hybrid Search**: Combines SQLite **FTS5** (BM25) full-text search and semantic vector search (**`sqlite-vec`** + local **Ollama** `embeddinggemma:300m`) ranked with Reciprocal Rank Fusion (RRF), with automatic offline backfill.
 - **Confluence Cloud Bi-Directional Sync**: Manual single-page URL import, periodic encrypted non-destructive drift polling (Live & Draft), 3-way diffs, scoped single-agent revocable merge tokens for assisted merges, and human-triggered Draft/Live publishing.
 - **Security-First LAN Design**: Single-user password login with Argon2id + AEAD envelope encryption for Confluence credentials, cached remote snapshots, and merge tokens, plus split-key browser **Ed25519 request signing** protecting every `/api/*` call.
@@ -76,7 +76,8 @@ All global settings and project knowledge live under a single root directory (`-
 | Layer | Technology |
 | --- | --- |
 | HTTP Server & Runtime | `axum`, `tokio` |
-| Web UI | `askama` (compile-time HTML templates), vendored **HTMX** embedded via `rust-embed` (zero Node build) |
+| Web UI | `maud` (compile-time HTML-in-Rust), **HTMX v2** (`htmx.org`), TypeScript + SCSS (`pnpm`, `esbuild`, Dart `sass`) embedded via `rust-embed` |
+| Config & Core Utilities | `serde`, `serde-saphyr` (pure-Rust YAML), `jiff` (UTC timestamps) |
 | Database & Search | `rusqlite` (bundled SQLite + FTS5), `sqlite-vec`, local Ollama (`embeddinggemma:300m`) |
 | MCP Server | `rmcp` (Streamable HTTP transport at `/mcp`) |
 | Markdown & Confluence | `pulldown-cmark`, `quick-xml` / `scraper` / `html5ever` |
