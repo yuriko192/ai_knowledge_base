@@ -33,25 +33,7 @@ impl RelPath {
 
     pub fn parse_doc(raw: &str) -> Result<Self> {
         let rel = Self::parse(raw)?;
-        let file_name = rel.file_name();
-        if !rel.0.ends_with(".md") {
-            return Err(EngineError::InvalidPath(format!(
-                "document path '{raw}' must end with '.md'"
-            )));
-        }
-        if file_name == ".md" {
-            return Err(EngineError::InvalidPath(format!(
-                "document path '{raw}' must have a filename before '.md'"
-            )));
-        }
-        if rel.0 == PROJECT_CONFIG_FILE
-            || rel.0.starts_with(PROJECT_DB_FILE)
-            || rel.0.eq_ignore_ascii_case(PROJECT_INDEX_FILE)
-        {
-            return Err(EngineError::InvalidPath(format!(
-                "document path '{raw}' uses a reserved filename"
-            )));
-        }
+        validate_doc_path(raw, &rel)?;
         Ok(rel)
     }
 
@@ -156,6 +138,29 @@ fn validate_segment(raw: &str, idx: usize, seg: &str) -> Result<()> {
     if idx == 0 && seg == RESERVED_ASSETS_DIR {
         return Err(EngineError::InvalidPath(format!(
             "'{RESERVED_ASSETS_DIR}' is reserved for attachments"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_doc_path(raw: &str, rel: &RelPath) -> Result<()> {
+    let file_name = rel.file_name();
+    if !rel.0.ends_with(".md") {
+        return Err(EngineError::InvalidPath(format!(
+            "document path '{raw}' must end with '.md'"
+        )));
+    }
+    if file_name == ".md" {
+        return Err(EngineError::InvalidPath(format!(
+            "document path '{raw}' must have a filename before '.md'"
+        )));
+    }
+    if rel.0 == PROJECT_CONFIG_FILE
+        || rel.0.starts_with(PROJECT_DB_FILE)
+        || rel.0.eq_ignore_ascii_case(PROJECT_INDEX_FILE)
+    {
+        return Err(EngineError::InvalidPath(format!(
+            "document path '{raw}' uses a reserved filename"
         )));
     }
     Ok(())
