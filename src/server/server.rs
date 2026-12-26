@@ -50,40 +50,27 @@ fn api_router() -> Router<AppState> {
         .route("/api/system/projects/refresh", post(api::refresh_projects))
         .route("/api/preview", post(api::preview_markdown))
         .route("/api/projects", post(api::create_project))
+        .nest("/api/projects/{project_id}", project_router())
+}
+
+fn project_router() -> Router<AppState> {
+    Router::new()
+        .route("/config", put(api::update_project_config))
+        .route("/rename", post(api::rename_project))
+        .route("/subprojects", post(api::create_subproject))
+        .route("/subprojects/rename", post(api::rename_subproject))
+        .route("/order", put(api::reorder_entries))
         .route(
-            "/api/projects/{project_id}/config",
-            put(api::update_project_config),
-        )
-        .route(
-            "/api/projects/{project_id}/rename",
-            post(api::rename_project),
-        )
-        .route(
-            "/api/projects/{project_id}/subprojects",
-            post(api::create_subproject),
-        )
-        .route(
-            "/api/projects/{project_id}/subprojects/rename",
-            post(api::rename_subproject),
-        )
-        .route(
-            "/api/projects/{project_id}/order",
-            put(api::reorder_entries),
-        )
-        .route(
-            "/api/projects/{project_id}/documents",
+            "/documents",
             get(api::list_documents).post(api::create_document),
         )
         .route(
-            "/api/projects/{project_id}/documents/{id}",
+            "/documents/{id}",
             get(api::read_document)
                 .put(api::update_document)
                 .delete(api::delete_document),
         )
-        .route(
-            "/api/projects/{project_id}/documents/{id}/move",
-            post(api::move_document),
-        )
+        .route("/documents/{id}/move", post(api::move_document))
 }
 
 pub async fn run_server(engine: Arc<KnowledgeEngine>, host: &str, port: u16) -> Result<()> {
