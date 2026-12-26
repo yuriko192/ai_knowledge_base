@@ -40,22 +40,34 @@ fn hx_refresh() -> Response {
     resp
 }
 
-fn media_type(headers: &HeaderMap) -> &str {
-    headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|ct| ct.split(';').next())
-        .map(str::trim)
-        .unwrap_or_default()
+#[derive(PartialEq, Eq)]
+enum ContentType {
+    Json,
+    FormUrlEncoded,
+}
+
+impl ContentType {
+    fn from_headers(headers: &HeaderMap) -> Self {
+        let media_type = headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|ct| ct.split(';').next())
+            .map(str::trim)
+            .unwrap_or_default();
+        match media_type {
+            "application/json" => Self::Json,
+            "application/x-www-form-urlencoded" => Self::FormUrlEncoded,
+            // Clients that omit or mislabel the header have always been read as forms.
+            _ => Self::FormUrlEncoded,
+        }
+    }
 }
 
 /// Parses either `application/json` or `application/x-www-form-urlencoded` payloads cleanly.
 fn parse_payload<T: DeserializeOwned>(headers: &HeaderMap, body: &Bytes) -> Result<T> {
-    match media_type(headers) {
-        "application/json" => parse_json(body),
-        "application/x-www-form-urlencoded" => parse_form(body),
-        // Clients that omit or mislabel the header have always been read as forms.
-        _ => parse_form(body),
+    match ContentType::from_headers(headers) {
+        ContentType::Json => parse_json(body),
+        ContentType::FormUrlEncoded => parse_form(body),
     }
 }
 
@@ -220,7 +232,7 @@ pub async fn update_project_config(
     body: Bytes,
 ) -> Result<Response> {
     let slug = state.engine.resolve_project_slug(&project_id).await?;
-    let updated: ProjectConfig = if media_type(&headers) == "application/json" {
+    let updated: ProjectConfig = if ContentType::from_headers(&headers) == ContentType::Json {
         parse_json(&body)?
     } else {
         let existing = state.engine.get_project_config(&slug).await?;
