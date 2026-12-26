@@ -1,4 +1,4 @@
-use maud::{DOCTYPE, Markup, html};
+use maud::{DOCTYPE, Markup, PreEscaped, html};
 
 use crate::{
     discovery::{DiscoveredProjectSummary, IssueSeverity, ProjectHealth},
@@ -64,6 +64,9 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { (ctx.page_title) " — AI Knowledge" }
+                script {
+                    (PreEscaped(r#"try{if(localStorage.getItem("ai_knowledge_sidebar_collapsed")==="true"){document.documentElement.classList.add("sidebar-collapsed","sidebar-initializing")}}catch(e){}"#))
+                }
                 link rel="stylesheet" href="/static/app.css";
                 script src="/static/app.js" defer {}
             }
@@ -71,6 +74,30 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                 div class="app-shell" {
                     header class="topbar" {
                         div class="topbar-left" {
+                            button
+                                type="button"
+                                class="sidebar-toggle"
+                                data-sidebar-toggle
+                                aria-label="Collapse sidebar"
+                                aria-expanded="true"
+                                aria-controls="workspace-sidebar"
+                                title="Collapse sidebar"
+                            {
+                                svg
+                                    class="sidebar-toggle-icon"
+                                    width="16"
+                                    height="16"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    stroke-width="2"
+                                    stroke-linecap="round"
+                                    stroke-linejoin="round"
+                                    aria-hidden="true"
+                                {
+                                    polyline points="15 18 9 12 15 6" {}
+                                }
+                            }
                             a href="/" class="brand" {
                                 span class="brand-mark" { "ak" }
                                 span { "AI Knowledge" }
@@ -109,8 +136,9 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                     }
 
                     div class="workspace-body" {
-                        aside class="sidebar" {
-                            section {
+                        aside id="workspace-sidebar" class="sidebar" {
+                            div class="sidebar-inner" {
+                                section {
                                 div class="sidebar-section-header" {
                                     span { "Projects" }
                                     button
@@ -222,6 +250,7 @@ pub fn render_shell(ctx: &ShellContext, content: Markup) -> Markup {
                                         ))
                                     }
                                 }
+                            }
                             }
                         }
 

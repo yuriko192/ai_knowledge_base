@@ -49,8 +49,7 @@ async fn build_shell(
 }
 
 pub async fn dashboard(State(state): State<AppState>) -> Response {
-    let shell = build_shell(&state, None, None, vec![Breadcrumb::current("Projects")], "Projects")
-        .await;
+    let shell = build_shell(&state, None, None, vec![], "Projects").await;
     render_dashboard(&shell).into_response()
 }
 

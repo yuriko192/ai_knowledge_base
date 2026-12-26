@@ -11,6 +11,75 @@ window.htmx = htmx;
 type EditorMode = "code" | "split" | "preview";
 
 const EDITOR_MODE_KEY = "ai_knowledge_editor_mode";
+const SIDEBAR_COLLAPSED_KEY = "ai_knowledge_sidebar_collapsed";
+
+let sidebarIconAngle = 0;
+
+function saveSidebarCollapsed(collapsed: boolean): void {
+  try {
+    window.localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? "true" : "false");
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+function updateSidebarToggleUI(collapsed: boolean, rotateIcon: boolean): void {
+  const toggleBtn = document.querySelector<HTMLButtonElement>("[data-sidebar-toggle]");
+  const sidebar = document.getElementById("workspace-sidebar");
+
+  if (sidebar) {
+    sidebar.inert = collapsed;
+    sidebar.setAttribute("aria-hidden", collapsed ? "true" : "false");
+  }
+
+  if (!toggleBtn) {
+    return;
+  }
+
+  const label = collapsed ? "Expand sidebar" : "Collapse sidebar";
+  toggleBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  toggleBtn.setAttribute("aria-label", label);
+  toggleBtn.setAttribute("title", label);
+
+  const icon = toggleBtn.querySelector<SVGElement>(".sidebar-toggle-icon");
+  if (icon) {
+    if (rotateIcon) {
+      sidebarIconAngle += 180;
+    }
+    icon.style.transform = `rotate(${sidebarIconAngle}deg)`;
+  }
+}
+
+function setSidebarCollapsed(collapsed: boolean): void {
+  const isCurrentlyCollapsed = document.documentElement.classList.contains("sidebar-collapsed");
+  if (isCurrentlyCollapsed === collapsed) {
+    return;
+  }
+
+  document.documentElement.classList.toggle("sidebar-collapsed", collapsed);
+  saveSidebarCollapsed(collapsed);
+  updateSidebarToggleUI(collapsed, true);
+}
+
+function initSidebarToggle(): void {
+  const toggleBtn = document.querySelector<HTMLButtonElement>("[data-sidebar-toggle]");
+  const initialCollapsed = document.documentElement.classList.contains("sidebar-collapsed");
+  sidebarIconAngle = initialCollapsed ? 180 : 0;
+  updateSidebarToggleUI(initialCollapsed, false);
+
+  if (document.documentElement.classList.contains("sidebar-initializing")) {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        document.documentElement.classList.remove("sidebar-initializing");
+      });
+    });
+  }
+
+  toggleBtn?.addEventListener("click", () => {
+    const isCollapsed = document.documentElement.classList.contains("sidebar-collapsed");
+    setSidebarCollapsed(!isCollapsed);
+  });
+}
 
 function isEditorMode(value: string | null): value is EditorMode {
   return value === "code" || value === "split" || value === "preview";
@@ -127,11 +196,21 @@ function initToggleControls(): void {
       if (targetId) {
         const el = document.getElementById(targetId);
         if (el) {
+          const isInCollapsedSidebar =
+            document.documentElement.classList.contains("sidebar-collapsed") &&
+            Boolean(el.closest("#workspace-sidebar"));
           const isHidden = el.hasAttribute("hidden");
-          if (isHidden) {
+          if (isHidden || isInCollapsedSidebar) {
+            if (isInCollapsedSidebar) {
+              setSidebarCollapsed(false);
+            }
             el.removeAttribute("hidden");
             const firstInput = el.querySelector<HTMLElement>("input:not([type='hidden']), textarea, select");
-            firstInput?.focus();
+            if (isInCollapsedSidebar) {
+              window.setTimeout(() => firstInput?.focus(), 80);
+            } else {
+              firstInput?.focus();
+            }
           } else {
             el.setAttribute("hidden", "");
           }
@@ -239,6 +318,7 @@ function initHtmxErrorFeedback(): void {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
+  initSidebarToggle();
   initToggleControls();
   initShortcuts();
   initHtmxErrorFeedback();

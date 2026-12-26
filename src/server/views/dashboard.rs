@@ -18,7 +18,7 @@ pub fn render_dashboard(shell: &ShellContext) -> Markup {
         }
 
         @if shell.projects.is_empty() {
-            div class="card empty-state" {
+            div class="card empty-state empty-state-fill" {
                 h2 { "No projects discovered yet" }
                 p { "Create your first project to initialize its config.yaml and SQLite index database." }
                 button type="button" class="btn btn-primary" data-toggle-target="new-project-panel" { "Create First Project" }
