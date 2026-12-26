@@ -237,6 +237,42 @@ pub async fn create_project(
     Ok((StatusCode::CREATED, Json(summary)).into_response())
 }
 
+fn config_from_form(existing: ProjectConfig, body: &Bytes) -> ProjectConfig {
+    let mut name = existing.name;
+    let mut default_confluence_profile: Option<String> = None;
+    let mut subprojects: BTreeMap<String, SubprojectConfig> = BTreeMap::new();
+
+    for (k, v) in parse_form_pairs(body) {
+        if k == "name" {
+            name = v;
+        } else if k == "default_confluence_profile" {
+            let trimmed = v.trim().to_string();
+            default_confluence_profile = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            };
+        } else if let Some(sp_key) = k.strip_prefix("subproject_name:") {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                subprojects.insert(
+                    sp_key.to_string(),
+                    SubprojectConfig {
+                        name: trimmed.to_string(),
+                    },
+                );
+            }
+        }
+    }
+
+    ProjectConfig {
+        name,
+        default_confluence_profile,
+        embeddings: existing.embeddings,
+        subprojects,
+    }
+}
+
 pub async fn update_project_config(
     State(state): State<AppState>,
     Path(project_id): Path<String>,
@@ -248,40 +284,7 @@ pub async fn update_project_config(
         ContentType::Json => parse_json(&body)?,
         ContentType::FormUrlEncoded => {
             let existing = state.engine.get_project_config(&slug).await?;
-            let pairs = parse_form_pairs(&body);
-            let mut name = existing.name.clone();
-            let mut default_confluence_profile: Option<String> = None;
-            let mut subprojects: BTreeMap<String, SubprojectConfig> = BTreeMap::new();
-
-            for (k, v) in pairs {
-                if k == "name" {
-                    name = v;
-                } else if k == "default_confluence_profile" {
-                    let trimmed = v.trim().to_string();
-                    default_confluence_profile = if trimmed.is_empty() {
-                        None
-                    } else {
-                        Some(trimmed)
-                    };
-                } else if let Some(sp_key) = k.strip_prefix("subproject_name:") {
-                    let trimmed = v.trim();
-                    if !trimmed.is_empty() {
-                        subprojects.insert(
-                            sp_key.to_string(),
-                            SubprojectConfig {
-                                name: trimmed.to_string(),
-                            },
-                        );
-                    }
-                }
-            }
-
-            ProjectConfig {
-                name,
-                default_confluence_profile,
-                embeddings: existing.embeddings,
-                subprojects,
-            }
+            config_from_form(existing, &body)
         }
         _ => return Err(EngineError::UnsupportedContentType),
     };
