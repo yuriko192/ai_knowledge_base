@@ -274,22 +274,14 @@ impl KnowledgeEngine {
         let slug = slug.trim();
         let name = name.trim();
         validate_project_slug(slug)?;
-        if name.is_empty() {
-            return Err(EngineError::InvalidConfig(
-                "project name cannot be empty".to_string(),
-            ));
-        }
+        validate_name("project", name)?;
 
         let profile = default_confluence_profile
             .map(|p| p.trim().to_string())
             .filter(|p| !p.is_empty());
 
         let project_dir = self.data_dir.join(slug);
-        if project_dir.exists() {
-            return Err(EngineError::AlreadyExists(format!(
-                "project directory '{slug}' already exists"
-            )));
-        }
+        validate_new_project_dir(&project_dir, slug)?;
 
         std::fs::create_dir(&project_dir)
             .map_err(|e| EngineError::io_path(project_dir.display().to_string(), e))?;
@@ -340,12 +332,7 @@ impl KnowledgeEngine {
         ensure_within_root(&handle.root_dir, &target_dir)?;
 
         let _write_guard = handle.write_lock.lock().await;
-        if target_dir.exists() {
-            return Err(EngineError::AlreadyExists(format!(
-                "subproject '{}' already exists in project '{project_slug}'",
-                rel.as_str()
-            )));
-        }
+        validate_new_subproject_dir(&target_dir, &rel, project_slug)?;
 
         std::fs::create_dir_all(&target_dir)
             .map_err(|e| EngineError::io_path(target_dir.display().to_string(), e))?;
@@ -408,11 +395,7 @@ impl KnowledgeEngine {
         new_name: &str,
     ) -> Result<ProjectConfig> {
         let trimmed = new_name.trim();
-        if trimmed.is_empty() {
-            return Err(EngineError::InvalidConfig(
-                "project name cannot be empty".to_string(),
-            ));
-        }
+        validate_name("project", trimmed)?;
         let mut cfg = self.get_project_config(project_slug).await?;
         cfg.name = trimmed.to_string();
         self.update_project_config(project_slug, cfg).await
@@ -425,11 +408,7 @@ impl KnowledgeEngine {
         new_name: &str,
     ) -> Result<SubprojectInfo> {
         let trimmed = new_name.trim();
-        if trimmed.is_empty() {
-            return Err(EngineError::InvalidConfig(
-                "subproject name cannot be empty".to_string(),
-            ));
-        }
+        validate_name("subproject", trimmed)?;
 
         let handle = self.get_project_handle(project_slug).await?;
         let rel = RelPath::parse(subproject_id.trim())?;
@@ -687,6 +666,34 @@ fn sync_order_after_move(project_root: &Path, old: &str, new: Option<&str>) {
     if let Err(err) = result {
         tracing::warn!(error = %err, path = old, "failed to update index file");
     }
+}
+
+fn validate_name(kind: &str, name: &str) -> Result<()> {
+    if name.is_empty() {
+        return Err(EngineError::InvalidConfig(format!(
+            "{kind} name cannot be empty"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_new_project_dir(project_dir: &Path, slug: &str) -> Result<()> {
+    if project_dir.exists() {
+        return Err(EngineError::AlreadyExists(format!(
+            "project directory '{slug}' already exists"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_new_subproject_dir(target_dir: &Path, rel: &RelPath, project_slug: &str) -> Result<()> {
+    if target_dir.exists() {
+        return Err(EngineError::AlreadyExists(format!(
+            "subproject '{}' already exists in project '{project_slug}'",
+            rel.as_str()
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -209,6 +209,46 @@ fn ensure_subproject_rows(
     Ok(())
 }
 
+fn validate_free_on_disk(label: &str, path: &Path, rel: &RelPath) -> Result<()> {
+    if path.exists() {
+        return Err(EngineError::AlreadyExists(format!(
+            "{label} '{}' already exists on disk",
+            rel.as_str()
+        )));
+    }
+    Ok(())
+}
+
+fn validate_free_in_db(
+    tx: &rusqlite::Transaction<'_>,
+    label: &str,
+    rel: &RelPath,
+    exclude_id: Option<&str>,
+) -> Result<()> {
+    // `IS NOT` matches every row when there is no id to exclude.
+    let conflict: Option<String> = tx
+        .query_row(
+            "SELECT id FROM documents WHERE rel_path = ?1 AND id IS NOT ?2",
+            params![rel.as_str(), exclude_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if conflict.is_some() {
+        return Err(EngineError::AlreadyExists(format!(
+            "{label} '{}' already exists in database",
+            rel.as_str()
+        )));
+    }
+    Ok(())
+}
+
+fn validate_move_source(old_path: &Path, old_rel: &RelPath) -> Result<()> {
+    if !old_path.exists() {
+        return Err(EngineError::DocumentNotFound(old_rel.as_str().to_string()));
+    }
+    Ok(())
+}
+
 pub fn create_document(
     project_root: &Path,
     conn: &mut Connection,
@@ -219,12 +259,7 @@ pub fn create_document(
     let target = rel.join_fs(project_root);
     ensure_within_root(project_root, &target)?;
 
-    if target.exists() {
-        return Err(EngineError::AlreadyExists(format!(
-            "document '{}' already exists on disk",
-            rel.as_str()
-        )));
-    }
+    validate_free_on_disk("document", &target, &rel)?;
 
     let parent_rel = rel.parent();
     if let Some(p) = &parent_rel {
@@ -254,19 +289,7 @@ pub fn create_document(
     let hash = compute_blob_hash(&final_content);
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let existing: Option<String> = tx
-        .query_row(
-            "SELECT id FROM documents WHERE rel_path = ?1",
-            params![rel.as_str()],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if existing.is_some() {
-        return Err(EngineError::AlreadyExists(format!(
-            "document '{}' already exists in database",
-            rel.as_str()
-        )));
-    }
+    validate_free_in_db(&tx, "document", &rel, None)?;
 
     if let Some(p) = &parent_rel {
         ensure_subproject_rows(&tx, p, &now)?;
@@ -380,16 +403,11 @@ pub fn move_document(
     ensure_within_root(project_root, &old_path)?;
     ensure_within_root(project_root, &new_path)?;
 
-    if !old_path.exists() {
-        return Err(EngineError::DocumentNotFound(old_rel.into_string()));
-    }
+    validate_move_source(&old_path, &old_rel)?;
 
     let case_only = old_rel.as_str().eq_ignore_ascii_case(new_rel.as_str());
-    if !case_only && new_path.exists() {
-        return Err(EngineError::AlreadyExists(format!(
-            "destination '{}' already exists on disk",
-            new_rel.as_str()
-        )));
+    if !case_only {
+        validate_free_on_disk("destination", &new_path, &new_rel)?;
     }
 
     let content = std::fs::read_to_string(&old_path)
@@ -415,19 +433,7 @@ pub fn move_document(
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if !case_only {
-        let conflict: Option<String> = tx
-            .query_row(
-                "SELECT id FROM documents WHERE rel_path = ?1 AND id != ?2",
-                params![new_rel.as_str(), record.id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if conflict.is_some() {
-            return Err(EngineError::AlreadyExists(format!(
-                "destination '{}' already exists in database",
-                new_rel.as_str()
-            )));
-        }
+        validate_free_in_db(&tx, "destination", &new_rel, Some(&record.id))?;
     }
 
     if let Some(p) = &new_parent {
