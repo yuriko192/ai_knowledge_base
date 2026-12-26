@@ -9,7 +9,8 @@ use crate::{
     config::write_bytes_atomic,
     db::utc_now_rfc3339,
     document::frontmatter::{
-        compute_blob_hash, has_frontmatter_field, parse_frontmatter, set_frontmatter_field,
+        compute_blob_hash, has_frontmatter_field, normalize_newlines, parse_frontmatter,
+        set_frontmatter_field,
     },
     error::{EngineError, Result},
     path::{RelPath, ensure_within_root},
@@ -339,6 +340,7 @@ pub fn create_document(
         ensure_within_root(project_root, &dir)?;
     }
 
+    let content = &normalize_newlines(content);
     let fm = parse_frontmatter(content, &rel);
     let title = fm.title.unwrap_or_else(|| rel.file_stem().to_string());
     let tags = fm.tags;
@@ -407,6 +409,7 @@ pub fn update_document(
     let target = rel.join_fs(project_root);
     ensure_within_root(project_root, &target)?;
 
+    let content = &normalize_newlines(content);
     let new_hash = compute_blob_hash(content);
     if new_hash == record.hash {
         return Ok(DocumentWriteResult {
@@ -541,7 +544,8 @@ fn relocate_document(
     let original = std::fs::read_to_string(&old_path)
         .map_err(|e| EngineError::io_path(old_path.display().to_string(), e))?;
     let now = utc_now_rfc3339();
-    let mut content = original.clone();
+    let normalized = normalize_newlines(&original);
+    let mut content = normalized.clone();
     if let Some(title) = new_title
         && (has_frontmatter_field(&original, "title") || new_rel.file_stem() != title)
     {
@@ -553,7 +557,7 @@ fn relocate_document(
             });
         }
     }
-    if same_path && content == original {
+    if same_path && content == normalized {
         return Ok(record);
     }
     if has_frontmatter_field(&original, "updated_at") {

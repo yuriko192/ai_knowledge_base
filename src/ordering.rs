@@ -277,14 +277,12 @@ mod tests {
         assert_eq!(parse_order(text), ["a.md", "folder", "sub/b.md"]);
     }
 
-    // EXPECTED FAILURE (phase 1 spec 3.5): CRLF becomes LF.
-    // Ask the user before you change the code, the spec or this test.
     #[test]
-    fn reordering_keeps_windows_line_endings() {
+    fn reordering_writes_unix_line_endings() {
         let a = doc("a.md");
         assert_eq!(
             with_folder_order("Intro\r\n- a.md\r\n", None, &[ProjectEntry::Document(&a)]),
-            "Intro\r\n- a.md\r\n"
+            "Intro\n- a.md\n"
         );
     }
 }

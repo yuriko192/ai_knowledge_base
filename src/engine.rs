@@ -869,6 +869,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn saved_documents_use_unix_line_endings() {
+        let f = Fixture::new().await;
+        let doc = f.create("a.md", "---\r\nk: 1\r\n---\r\none\r\n").await;
+        assert!(!f.read("proj/a.md").contains('\r'));
+        f.engine
+            .update_document("proj", &doc.id, "---\nk: 1\n---\r\ntwo\r\n")
+            .await
+            .unwrap();
+        assert!(!f.read("proj/a.md").contains('\r'));
+
+        fs::write(f.path("proj/a.md"), "outside\r\n").unwrap();
+        f.engine.refresh_all().await.unwrap();
+        assert_eq!(f.read("proj/a.md"), "outside\r\n");
+        f.engine
+            .move_document("proj", &doc.id, "b.md")
+            .await
+            .unwrap();
+        assert_eq!(f.read("proj/b.md"), "outside\n");
+        f.assert_consistent("proj").await;
+    }
+
+    #[tokio::test]
     async fn malformed_frontmatter_does_not_block_a_save() {
         let f = Fixture::new().await;
         let broken = "---\ntitle: [broken\n---\nbody";
