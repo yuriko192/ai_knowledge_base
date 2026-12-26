@@ -24,7 +24,8 @@ pub struct ProjectHandle {
     pub root_dir: PathBuf,
     pub config: ProjectConfig,
     pub conn: Mutex<Connection>,
-    pub write_lock: Mutex<()>,
+    /// Shared with the handle that replaces this one after a scan, so both block each other.
+    pub write_lock: Arc<Mutex<()>>,
 }
 
 pub struct DiscoveredProject {
@@ -340,7 +341,7 @@ pub fn discover_project(
         root_dir: project_dir.to_path_buf(),
         config: project_config,
         conn: Mutex::new(conn),
-        write_lock: Mutex::new(()),
+        write_lock: Arc::new(Mutex::new(())),
     });
 
     DiscoveredProject {
