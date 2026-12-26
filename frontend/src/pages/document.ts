@@ -275,7 +275,8 @@ function initMoveModal(root: ParentNode): void {
     }
 
     // 3. Update destination preview, cross-project note, and submit button state
-    const relPath = activeDir ? `${activeDir}/${currentFilename}` : currentFilename;
+    const dirPath = findById(activeDir)?.relative_path;
+    const relPath = dirPath ? `${dirPath}/${currentFilename}` : currentFilename;
     if (previewEl) {
       previewEl.textContent = slug ? `${slug}/${relPath}` : relPath;
     }

@@ -6,6 +6,7 @@ use std::{
 
 use rusqlite::{Connection, TransactionBehavior, params};
 use tokio::sync::Mutex;
+use uuid::Uuid;
 
 use crate::{
     config::{ProjectConfig, RootConfig, load_project_config},
@@ -91,35 +92,38 @@ pub fn sync_subprojects_table(
     let now = utc_now_rfc3339();
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
-    let mut existing: BTreeMap<String, (Option<String>, String)> = BTreeMap::new();
+    let mut existing: BTreeMap<String, (String, Option<String>, String)> = BTreeMap::new();
     {
-        let mut stmt = tx.prepare("SELECT id, parent_id, name FROM subprojects")?;
+        let mut stmt = tx.prepare("SELECT relative_path, id, parent_id, name FROM subprojects")?;
         let rows = stmt.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
-                row.get(1)?,
-                row.get::<_, String>(2)?,
+                row.get::<_, String>(1)?,
+                row.get(2)?,
+                row.get::<_, String>(3)?,
             ))
         })?;
         for r in rows {
-            let (id, parent_id, name) = r?;
-            existing.insert(id, (parent_id, name));
+            let (rel_path, id, parent_id, name) = r?;
+            existing.insert(rel_path, (id, parent_id, name));
         }
     }
 
     let discovered_set: BTreeSet<&str> = discovered.iter().map(RelPath::as_str).collect();
 
+    // `discovered` is sorted, so a parent always gets its id before its children need it.
+    let mut ids: BTreeMap<&str, String> = BTreeMap::new();
     for rel in discovered {
-        let id = rel.as_str();
-        let parent_id = rel.parent().map(RelPath::into_string);
+        let rel_path = rel.as_str();
+        let parent_id = rel.parent().and_then(|p| ids.get(p.as_str()).cloned());
         let name = config
             .subprojects
-            .get(id)
+            .get(rel_path)
             .map(|s| s.name.clone())
             .unwrap_or_else(|| rel.file_name().to_string());
 
-        match existing.get(id) {
-            Some((old_parent, old_name)) => {
+        let id = match existing.get(rel_path) {
+            Some((id, old_parent, old_name)) => {
                 if old_parent != &parent_id || old_name != &name {
                     tx.execute(
                         "UPDATE subprojects
@@ -128,19 +132,23 @@ pub fn sync_subprojects_table(
                         params![parent_id, name, now, id],
                     )?;
                 }
+                id.clone()
             }
             None => {
+                let id = Uuid::new_v4().to_string();
                 tx.execute(
                     "INSERT INTO subprojects (id, parent_id, name, relative_path, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?1, ?4, ?4)",
-                    params![id, parent_id, name, now],
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+                    params![id, parent_id, name, rel_path, now],
                 )?;
+                id
             }
-        }
+        };
+        ids.insert(rel_path, id);
     }
 
-    for id in existing.keys() {
-        if !discovered_set.contains(id.as_str()) {
+    for (rel_path, (id, _, _)) in &existing {
+        if !discovered_set.contains(rel_path.as_str()) {
             tx.execute("DELETE FROM subprojects WHERE id = ?1", params![id])?;
         }
     }

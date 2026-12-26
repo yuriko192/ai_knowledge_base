@@ -440,7 +440,7 @@ All tables live inside `<project>/knowledge.db` (WAL mode). No explicit SQLite `
 #### `subprojects`
 | Column | Type | Keys / Constraints | Notes |
 | --- | --- | --- | --- |
-| `id` | `TEXT` | `PRIMARY KEY` | Subproject slug/path ID (e.g., `billing-service`) |
+| `id` | `TEXT` | `PRIMARY KEY` | Stable UUID, used in URLs and the API. A rebuilt `knowledge.db` gets new ones, because the ID is stored only there |
 | `parent_id` | `TEXT` | `NULL` | Ref: `subprojects.id` — `NULL` for top-level subprojects, set for nested subprojects |
 | `name` | `TEXT` | `NOT NULL` | Display name (from `config.yaml` override or folder name) |
 | `relative_path` | `TEXT` | `NOT NULL UNIQUE` | Relative folder path inside `<project>/` (every non-`_assets` subfolder is a subproject) |

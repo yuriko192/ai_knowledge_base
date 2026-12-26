@@ -9,7 +9,7 @@ use crate::{
     path::PROJECT_DB_FILE,
 };
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 1;
+pub const CURRENT_SCHEMA_VERSION: i64 = 2;
 
 /// Current UTC timestamp formatted as RFC 3339 with millisecond precision
 /// (e.g., `2026-12-26T06:13:25.123Z`).

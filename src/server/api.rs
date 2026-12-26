@@ -429,14 +429,16 @@ struct CreateDocumentRequest {
     content: String,
 }
 
-fn build_doc_rel_path(
+async fn build_doc_rel_path(
+    state: &AppState,
+    slug: &str,
     rel_path: &str,
     subproject_id: Option<&str>,
     filename: Option<&str>,
-) -> String {
+) -> Result<String> {
     let trimmed = rel_path.trim();
     if !trimmed.is_empty() {
-        return trimmed.to_string();
+        return Ok(trimmed.to_string());
     }
     let mut fname = filename
         .unwrap_or_default()
@@ -446,15 +448,13 @@ fn build_doc_rel_path(
     if !fname.is_empty() && !fname.to_ascii_lowercase().ends_with(".md") {
         fname.push_str(".md");
     }
-    let sp = subproject_id
-        .unwrap_or_default()
-        .trim()
-        .trim_matches('/')
-        .to_string();
-    if !sp.is_empty() && !fname.is_empty() {
-        format!("{sp}/{fname}")
-    } else {
-        fname
+    let subproject_id = subproject_id.map(str::trim).filter(|id| !id.is_empty());
+    match subproject_id {
+        Some(id) if !fname.is_empty() => {
+            let parent = state.engine.get_subproject(slug, id).await?.relative_path;
+            Ok(format!("{parent}/{fname}"))
+        }
+        _ => Ok(fname),
     }
 }
 
@@ -467,10 +467,13 @@ pub async fn create_document(
     let slug = state.engine.resolve_project_slug(&project_id).await?;
     let req: CreateDocumentRequest = parse_payload(&headers, &body)?;
     let rel_path = build_doc_rel_path(
+        &state,
+        &slug,
         &req.rel_path,
         req.subproject_id.as_deref(),
         req.filename.as_deref(),
-    );
+    )
+    .await?;
 
     let created = state
         .engine
@@ -538,12 +541,6 @@ pub async fn move_document(
 ) -> Result<Response> {
     let slug = state.engine.resolve_project_slug(&project_id).await?;
     let req: MoveDocumentRequest = parse_payload(&headers, &body)?;
-    let new_rel_path = build_doc_rel_path(
-        &req.new_rel_path,
-        req.subproject_id.as_deref(),
-        req.filename.as_deref(),
-    );
-
     let target_ref = req
         .target_project_id
         .as_deref()
@@ -551,6 +548,15 @@ pub async fn move_document(
         .filter(|s| !s.is_empty());
     let target_project_id = target_ref.unwrap_or(&project_id);
     let target_slug = state.engine.resolve_project_slug(target_project_id).await?;
+
+    let new_rel_path = build_doc_rel_path(
+        &state,
+        &target_slug,
+        &req.new_rel_path,
+        req.subproject_id.as_deref(),
+        req.filename.as_deref(),
+    )
+    .await?;
 
     let moved = if target_slug == slug {
         state

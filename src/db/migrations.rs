@@ -1,4 +1,5 @@
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use uuid::Uuid;
 
 use crate::{
     db::database::{CURRENT_SCHEMA_VERSION, utc_now_rfc3339},
@@ -51,6 +52,25 @@ CREATE INDEX IF NOT EXISTS idx_documents_updated_at
     ON documents (updated_at DESC);
 ";
 
+/// Version 1 used the folder path as the subproject `id`.
+fn assign_subproject_uuids(tx: &Transaction<'_>) -> Result<()> {
+    let old_ids = tx
+        .prepare("SELECT id FROM subprojects")?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for old_id in old_ids {
+        let new_id = Uuid::new_v4().to_string();
+        for sql in [
+            "UPDATE subprojects SET id = ?1 WHERE id = ?2",
+            "UPDATE subprojects SET parent_id = ?1 WHERE parent_id = ?2",
+            "UPDATE documents SET subproject_id = ?1 WHERE subproject_id = ?2",
+        ] {
+            tx.execute(sql, params![new_id, old_id])?;
+        }
+    }
+    Ok(())
+}
+
 pub fn run_migrations(conn: &mut Connection) -> Result<()> {
     conn.execute_batch(SCHEMA_BOOTSTRAP_SQL)?;
 
@@ -90,6 +110,7 @@ pub fn run_migrations(conn: &mut Connection) -> Result<()> {
             1 => {
                 tx.execute_batch(MIGRATION_V1_SQL)?;
             }
+            2 => assign_subproject_uuids(&tx)?,
             _ => unreachable!("unhandled migration version {version}"),
         }
         let now = utc_now_rfc3339();

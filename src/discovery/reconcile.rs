@@ -149,6 +149,15 @@ pub fn reconcile_documents(project_root: &Path, conn: &mut Connection) -> Result
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
+    let subproject_ids = tx
+        .prepare("SELECT relative_path, id FROM subprojects")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<BTreeMap<String, String>>>()?;
+    let subproject_id_of = |rel: &RelPath| {
+        rel.parent()
+            .and_then(|parent| subproject_ids.get(parent.as_str()).cloned())
+    };
+
     let mut db_map: BTreeMap<String, DbDoc> = BTreeMap::new();
     {
         let mut stmt = tx.prepare(
@@ -230,7 +239,7 @@ pub fn reconcile_documents(project_root: &Path, conn: &mut Connection) -> Result
         .chain(renamed.iter().map(|pair| (pair, true)));
     for ((disk, db), is_renamed) in kept {
         let id = resolve_id(disk.file_id.as_ref(), Some(&db.id), &mut used_ids);
-        let subproject_id = disk.rel_path.parent().map(RelPath::into_string);
+        let subproject_id = subproject_id_of(&disk.rel_path);
         let created_at = disk.created_at.as_ref().unwrap_or(&db.created_at);
         let is_modified = db.blob_hash != disk.blob_hash;
         let updated_at = if is_modified {
@@ -280,7 +289,7 @@ pub fn reconcile_documents(project_root: &Path, conn: &mut Connection) -> Result
 
     for disk in added {
         let id = resolve_id(disk.file_id.as_ref(), None, &mut used_ids);
-        let subproject_id = disk.rel_path.parent().map(RelPath::into_string);
+        let subproject_id = subproject_id_of(&disk.rel_path);
         tx.execute(
             "INSERT INTO documents (id, subproject_id, rel_path, title, blob_hash, tags_json, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",

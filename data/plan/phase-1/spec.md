@@ -15,7 +15,7 @@ Shipping the base Web UI in Phase 1 establishes the visual shell used to review 
 - **Rust project scaffold**: Single Cargo package (`ai_knowledge`) exposing a reusable core library crate (`src/lib.rs`) and CLI/server binary (`src/main.rs`).
 - **Global & per-project YAML configuration**: Parsing, validation, defaults, and atomic write-and-rename persistence for `<data_dir>/config.yaml` and `<data_dir>/<project>/config.yaml` (preserving optional future `auth`, `embeddings`, and `confluence` blocks).
 - **Project & subproject discovery + manual-recovery diagnostics**: Scanning `<data_dir>/`, recursively syncing all non-hidden, non-`_assets/` subdirectories into `subprojects`, and detecting broken states (missing/invalid `config.yaml`, unknown Confluence profile ref, missing configured subproject folder, corrupted `knowledge.db`) with exact **affected file/directory paths** and **error messages** so the user can fix them manually on disk (plus a manual rescan trigger).
-- **Per-project SQLite (`<project>/knowledge.db`)**: WAL-mode connection setup and an incremental versioned migration runner creating **Phase 1 tables only** (`schema_version = 1`: `project_parameters`, `subprojects`, `documents`).
+- **Per-project SQLite (`<project>/knowledge.db`)**: WAL-mode connection setup and an incremental versioned migration runner creating **Phase 1 tables only** (`schema_version = 2`: `project_parameters`, `subprojects`, `documents`).
 - **Startup & rescan disk reconciliation**: Aligning `subprojects` and `documents` in `knowledge.db` with `.md` files on disk (including rename detection by matching BLAKE3 `blob_hash` to preserve `documents.id`).
 - **Live `.md` document CRUD & frontmatter**: Creating, reading, updating, moving/renaming within a project (preserving `documents.id`), moving documents across projects (via add-then-delete), and deleting live `.md` files on disk; parsing YAML frontmatter (`title`, `tags`, preserving unknown keys verbatim) with filename title fallback and no hidden comments.
 - **Standard GFM renderer (`pulldown-cmark`)**: Shared Rust Markdown-to-HTML renderer supporting standard GitHub Flavored Markdown with **all comment syntax HTML-escaped and rendered visibly** (no hidden comments) and XSS-safe link/HTML handling.
@@ -31,7 +31,7 @@ Shipping the base Web UI in Phase 1 establishes the visual shell used to review 
 | --- | --- | --- |
 | Automated one-click recovery (`init_project_config`, `rebuild_project_db`, missing subproject recreate/remove) | Phase 2 | Discovery already reports structured `HealthIssueCode`s, affected paths, and exact diagnostics in the Project Health banner; Phase 2 attaches one-click recovery actions to those exact issue codes. |
 | Confluence-Flavored Markdown (CFM) extensions (`:::info`, `:::expand`, `:status`, `:jira`, `::toc`, raw HTML complex tables, `confluence-xml` blocks) | Phase 3 | Local Live View and `POST /api/preview` share a single `markdown::render_html` pipeline; Phase 3 upgrades this renderer in place. |
-| BLAKE3 Merkle DAG (`blobs`, `trees`, `commits`, `refs`, `commit_changes`), `expected_hash` + `try_lock` concurrency, `batch_update_documents`, Draft Mode (`document_drafts`), Attachments (`attachments` + `_assets/` uploads), History/Diff/Revert UI | Phase 4 | `documents` already stores `blob_hash = BLAKE3(content)` with `idx_documents_blob_hash` and preserves `documents.id` across renames; discovery reserves and skips `_assets/`; migration runner (`schema_version = 1`) reserves later versions for DAG/draft/attachment tables. |
+| BLAKE3 Merkle DAG (`blobs`, `trees`, `commits`, `refs`, `commit_changes`), `expected_hash` + `try_lock` concurrency, `batch_update_documents`, Draft Mode (`document_drafts`), Attachments (`attachments` + `_assets/` uploads), History/Diff/Revert UI | Phase 4 | `documents` already stores `blob_hash = BLAKE3(content)` with `idx_documents_blob_hash` and preserves `documents.id` across renames; discovery reserves and skips `_assets/`; migration runner (`schema_version = 2`) reserves later versions for DAG/draft/attachment tables. |
 | Password login, Argon2id KDF, AEAD vault encryption, encrypted Confluence credentials, split-key browser Ed25519 request signing on `/api/*` | Phase 5 | Root `config.yaml` accepts and round-trips optional `auth` and encrypted `confluence` fields; Axum router separates `/health` and `/static/*` from `/api/*`; `frontend/` TypeScript + `esbuild` pipeline (`pnpm`) is ready to bundle `@noble/*` and hook `htmx:configRequest` cleanly. |
 | Live debounced `notify` file watcher & `external_fs` commits | Phase 6 | Startup/rescan reconciliation establishes disk-vs-DB sync and rename-by-`blob_hash` matching that the live watcher reuses. |
 | Streamable HTTP MCP server (`/mcp` via `rmcp`, including `create_project` / `create_subproject` tools) | Phase 7 | `server.mcp_path` is parsed and validated in root `config.yaml`; core `KnowledgeEngine` APIs (`create_project`, `create_subproject`, document CRUD) are decoupled from HTML views so MCP tools invoke the engine directly. |
@@ -312,8 +312,9 @@ For each immediate child entry of `<data_dir>/`:
    - Recursively walk `<slug>/`:
      - Skip hidden entries (leading `.`) and the top-level `_assets` directory.
      - Every other directory at normalized relative path `rel` is a subproject:
-       - `id = rel` (e.g., `"billing-service"` or `"billing-service/payments"`)
-       - `parent_id = parent_dir(rel)` (`None` for top-level subprojects)
+       - `relative_path = rel` (e.g., `"billing-service"` or `"billing-service/payments"`)
+       - `id` = UUIDv4, assigned when the row is first added and kept while the path exists
+       - `parent_id` = `id` of `parent_dir(rel)` (`None` for top-level subprojects)
        - `name = project_config.subprojects.get(&rel).map(|s| s.name.clone()).unwrap_or_else(|| folder_basename(&rel))`
    - Synchronize discovered subprojects into the `subprojects` table inside a transaction (insert new, update `name`/`parent_id`/`updated_at` if changed, delete rows whose directories no longer exist on disk).
    - For each key `cfg_path` in `project_config.subprojects` not found on disk -> record `MissingSubprojectPath` (`Warning`, `target_path = "<slug>/<cfg_path>"`).
@@ -370,7 +371,7 @@ PRAGMA temp_store = MEMORY;
   - Apply DDL for version `m`.
   - Upsert `project_parameters(key='schema_version', value=m.to_string())`.
   - Commit transaction.
-- **Phase 1 sets `CURRENT_SCHEMA_VERSION = 1`** (creating only `project_parameters`, `subprojects`, and `documents`). Later phases append migrations for Merkle DAG, drafts, and attachments (Phase 4), Confluence sync (Phase 8), and hybrid search (Phase 9).
+- **Phase 1 sets `CURRENT_SCHEMA_VERSION = 2`**. Version 1 creates only `project_parameters`, `subprojects`, and `documents`. Version 2 replaces the path-based `subprojects.id` values with UUIDs and updates `parent_id` and `documents.subproject_id` to match. Later phases append migrations for Merkle DAG, drafts, and attachments (Phase 4), Confluence sync (Phase 8), and hybrid search (Phase 9).
 
 ### 5.3 Migration v1 DDL (Phase 1 Tables & Indexes Only)
 ```sql
@@ -546,6 +547,7 @@ pub struct AppState {
 | --- | --- |
 | `GET /` | Dashboard & discovered projects overview |
 | `GET /projects/{slug}` | Project overview (or diagnostic detail view if project is in `Error` state) |
+| `GET /projects/{slug}/subprojects/{subproject_id}` | Subproject overview |
 | `GET /projects/{slug}/settings` | Project `config.yaml` editor |
 | `GET /projects/{slug}/new` | Create new live `.md` document (supports `?subproject=<id>`) |
 | `GET /projects/{slug}/doc/{id}` | Document Local Live View (GFM rendered) |
@@ -563,7 +565,7 @@ pub struct AppState {
 | `PUT /api/projects/{slug}/config` | Validate & atomically write `<project>/config.yaml` | `200 OK` JSON or `HX-Redirect: /projects/{slug}/settings` |
 | `POST /api/projects/{slug}/subprojects` | Create subproject folder + optional display name in `config.yaml` | `201 Created` JSON or `HX-Redirect: /projects/{slug}` |
 | `PUT /api/projects/{slug}/order` | Save the order of one folder in `_index.md` (`parent` subproject ID or empty for the root, `paths`) | `200 OK` JSON `{ "paths": [...] }` |
-| `GET /api/projects/{slug}/documents` | List live documents (optional `?subproject=...&recursive=true\|false`) | `200 OK` JSON `{ "documents": [...] }` |
+| `GET /api/projects/{slug}/documents` | List live documents (optional `?subproject=<id>&recursive=true\|false`) | `200 OK` JSON `{ "documents": [...] }` |
 | `POST /api/projects/{slug}/documents` | Create new live `.md` document (`rel_path`, `content`) | `201 Created` JSON or `HX-Redirect: /projects/{slug}/doc/{id}` |
 | `GET /api/projects/{slug}/documents/{id}` | Read live `.md` document content & metadata | `200 OK` JSON `{ "id", "subproject_id", "rel_path", "title", "tags", "content", "hash", "created_at", "updated_at" }` |
 | `PUT /api/projects/{slug}/documents/{id}` | Update live `.md` document directly (`content`) | `200 OK` JSON or `HX-Redirect: /projects/{slug}/doc/{id}` |
@@ -604,7 +606,7 @@ Phase 1 is complete when all criteria below are verified end-to-end:
    - A corrupted/unreadable `knowledge.db` (or fatal project config error) locks **only that affected project** from loading (`503 PROJECT_UNHEALTHY`); the server starts normally and all other healthy projects remain fully accessible and editable.
    - Fixing a broken file/folder/DB manually on disk and clicking **Rescan** (or calling `POST /api/system/projects/refresh`) clears the diagnostic and loads the project cleanly.
 3. **SQLite Initialization & Reconciliation**:
-   - `<project>/knowledge.db` opens in WAL mode with `schema_version = 1` containing only `project_parameters`, `subprojects`, and `documents`.
+   - `<project>/knowledge.db` opens in WAL mode with `schema_version = 2` containing only `project_parameters`, `subprojects`, and `documents`.
    - Offline `.md` additions, edits, deletions, and content-identical renames on disk are reconciled into `documents` on startup and manual rescan, preserving `documents.id` across renames.
 4. **Live Document CRUD & Frontmatter**:
    - Creating, reading, updating, moving/renaming (within a project or across projects), and deleting live `.md` files via both the Web UI and `/api/*` keeps disk and `knowledge.db` strictly consistent.

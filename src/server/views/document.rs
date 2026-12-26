@@ -248,12 +248,7 @@ pub fn render_document_edit(
     let project_id = &project.id;
     let doc_id = &doc.id;
     let view_url = format!("/projects/{project_id}/doc/{doc_id}");
-    let display_path = doc
-        .subproject_id
-        .as_deref()
-        .and_then(|sp| doc.rel_path.strip_prefix(sp))
-        .and_then(|rest| rest.strip_prefix('/'))
-        .unwrap_or(&doc.rel_path);
+    let display_path = doc.rel_path.rsplit('/').next().unwrap_or(&doc.rel_path);
     let content = html! {
         div class="page-header" {
             div {
@@ -325,13 +320,10 @@ pub fn render_new_document(
             data-editor-workspace
             data-editor-mode="split"
             data-editor-form
-            data-doc-create-form
             hx-post=(format!("/api/projects/{project_id}/documents"))
             hx-swap="none"
         {
             div class="form-error" data-form-error hidden {}
-            input type="hidden" name="rel_path" value="";
-
             div class="card form-row" {
                 div class="form-field" {
                     label for="new-doc-subproject" { "Location" }

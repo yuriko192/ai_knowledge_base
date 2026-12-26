@@ -7,7 +7,7 @@ use axum::{
 use serde::Deserialize;
 
 use crate::{
-    discovery::ProjectHealth,
+    discovery::{DiscoveredProjectSummary, ProjectHealth},
     server::{
         links::render_document_html,
         server::AppState,
@@ -112,6 +112,29 @@ fn project_display_path(state: &AppState, slug: &str) -> String {
         .unwrap_or_else(|| slug.to_string())
 }
 
+/// Links to the subproject and its ancestors, outermost first.
+fn subproject_breadcrumbs(
+    project: &DiscoveredProjectSummary,
+    subproject_id: &str,
+) -> Vec<Breadcrumb> {
+    let project_id = &project.id;
+    let find = |id: &str| project.subprojects.iter().find(|s| s.id == id);
+    let mut chain: Vec<Breadcrumb> = std::iter::successors(find(subproject_id), |s| {
+        s.parent_id.as_deref().and_then(find)
+    })
+    .map(|s| {
+        let id = &s.id;
+        let path = &s.relative_path;
+        Breadcrumb::link(
+            path.rsplit('/').next().unwrap_or(path),
+            format!("/projects/{project_id}/subprojects/{id}"),
+        )
+    })
+    .collect();
+    chain.reverse();
+    chain
+}
+
 pub async fn project_overview(
     State(state): State<AppState>,
     Path(project_id): Path<String>,
@@ -173,9 +196,8 @@ pub async fn project_overview(
 
 pub async fn subproject_overview(
     State(state): State<AppState>,
-    Path((project_id, subproject_path)): Path<(String, String)>,
+    Path((project_id, subproject_id)): Path<(String, String)>,
 ) -> Response {
-    let subproject_path = subproject_path.trim_matches('/').to_string();
     let slug = match state.engine.resolve_project_slug(&project_id).await {
         Ok(slug) => slug,
         Err(err) => {
@@ -218,8 +240,8 @@ pub async fn subproject_overview(
         return render_project_error(&webpage, &summary).into_response();
     }
 
-    let Some(subproject) = summary.subprojects.iter().find(|s| s.id == subproject_path) else {
-        let err = crate::error::EngineError::SubprojectNotFound(subproject_path);
+    let Some(subproject) = summary.subprojects.iter().find(|s| s.id == subproject_id) else {
+        let err = crate::error::EngineError::SubprojectNotFound(subproject_id);
         let webpage = build_webpage(
             &state,
             Some(&slug),
@@ -240,18 +262,10 @@ pub async fn subproject_overview(
         &summary.name,
         format!("/projects/{project_id}"),
     )];
-    let parts: Vec<&str> = subproject.id.split('/').collect();
-    for (idx, part) in parts.iter().enumerate() {
-        if idx + 1 < parts.len() {
-            let anc_id = parts[..=idx].join("/");
-            breadcrumbs.push(Breadcrumb::link(
-                *part,
-                format!("/projects/{project_id}/subprojects/{anc_id}"),
-            ));
-        } else {
-            breadcrumbs.push(Breadcrumb::current(&subproject.name));
-        }
+    if let Some(parent_id) = &subproject.parent_id {
+        breadcrumbs.extend(subproject_breadcrumbs(&summary, parent_id));
     }
+    breadcrumbs.push(Breadcrumb::current(&subproject.name));
 
     let mut webpage = build_webpage_with_assets(
         &state,
@@ -393,7 +407,7 @@ pub async fn new_document_page(
         breadcrumbs,
         &format!("New Document — {project_name}"),
         vec!["/static/pages/editor.css"],
-        vec!["/static/pages/editor.js", "/static/pages/new-document.js"],
+        vec!["/static/pages/editor.js"],
     )
     .await;
 
@@ -475,14 +489,7 @@ pub async fn document_view(
         format!("/projects/{project_id}"),
     )];
     if let Some(sp) = &doc.subproject_id {
-        let parts: Vec<&str> = sp.split('/').collect();
-        for (idx, part) in parts.iter().enumerate() {
-            let sp_id = parts[..=idx].join("/");
-            breadcrumbs.push(Breadcrumb::link(
-                *part,
-                format!("/projects/{project_id}/subprojects/{sp_id}"),
-            ));
-        }
+        breadcrumbs.extend(subproject_breadcrumbs(&summary, sp));
     }
     let file_name = doc.rel_path.rsplit('/').next().unwrap_or(&doc.rel_path);
     breadcrumbs.push(Breadcrumb::current(file_name));

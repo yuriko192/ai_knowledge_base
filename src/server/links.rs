@@ -26,7 +26,10 @@ pub async fn render_document_html(
         project
             .subprojects
             .iter()
-            .any(|sub| sub.relative_path == target)
-            .then(|| format!("/projects/{project_id}/subprojects/{target}{suffix}"))
+            .find(|sub| sub.relative_path == target)
+            .map(|sub| {
+                let sub_id = &sub.id;
+                format!("/projects/{project_id}/subprojects/{sub_id}{suffix}")
+            })
     })
 }

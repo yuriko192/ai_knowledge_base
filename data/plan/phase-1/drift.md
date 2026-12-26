@@ -1,6 +1,6 @@
 # Phase 1 Drift Notes
 
-Compares the code at `120ec4f` (branch `enhancement/phase-1-rework`) with [`notes.md`](../notes.md) and [`spec.md`](spec.md), checked on 2026-12-26. Sections 1.1 to 1.3 were resolved afterwards, and 1.4 is expected behavior; the rest is still open.
+Compares the code at `120ec4f` (branch `enhancement/phase-1-rework`) with [`notes.md`](../notes.md) and [`spec.md`](spec.md), checked on 2026-12-26. Sections 1.1 to 1.3 and 1.5 were resolved afterwards, and 1.4 is expected behavior; the rest is still open.
 
 Items marked **reproduced** were confirmed against a running server with a throwaway data directory. The others come from reading the code.
 
@@ -24,13 +24,13 @@ Reconciliation now uses the `id` in the file, and also syncs `created_at` and `u
 
 This is intended: `global.db` is shared by all projects, so the application must stop. Only a corrupt project `knowledge.db` is isolated, which already works. The rule is now in spec section 4.1.
 
-### 1.5 Renaming a subproject with a non-ASCII path does not reload the page (reproduced)
+### 1.5 Renaming a subproject with a non-ASCII path did not reload the page (resolved)
 
-- `hx_redirect` (`src/server/api.rs:28`) drops the `HX-Redirect` header when the URL is not ASCII. The rename of `café` is saved, but the response has no redirect. Introduced by `af32d9a`.
+The subproject ID was its folder path, so the redirect URL for `café` was not ASCII and `hx_redirect` dropped the header. Subprojects now have UUIDs, which are used in URLs and the API. Old path-based subproject URLs return 404.
 
 ## 2. Bugs that already exist on `main`
 
-- **Recursive listing matches the wrong folders (reproduced)**: `?subproject=a_b&recursive=true` also returns documents from `a-b`, because `_` is a wildcard in `LIKE` (`src/document/document.rs:108`).
+- **Recursive listing matched the wrong folders (resolved)**: `?subproject=a_b&recursive=true` also returned documents from `a-b`. The query now follows subproject IDs instead of matching paths.
 - **Some errors are invisible**: when Delete or Rescan fails, the message goes to the first `[data-form-error]` element on the page (`frontend/src/app.ts:297`). That element is normally inside a hidden form or modal.
 
 ## 3. Deliberate changes missing from the documents
@@ -40,7 +40,6 @@ This is intended: `global.db` is shared by all projects, so the application must
 | `<data_dir>/global.db` maps project slugs to UUIDs | `74e4e2d` | Notes 2.1 says there is "no duplicate project registry"; spec 3.1 layout |
 | Project URLs and API routes take a UUID; a slug returns 404 | `74e4e2d`, `6fc53e3` | Spec 8.3 and 8.4 use `{slug}` throughout |
 | `POST /api/projects/{id}/rename` and `POST /api/projects/{id}/subprojects/rename` | `af32d9a` | Spec 8.4 |
-| `GET /projects/{id}/subprojects/{path}` | `2d70f4a` | Spec 8.4 |
 | `POST /api/preview` accepts `project_id` and `doc_id` to resolve local links | `3fe50a0` | Spec 7 and 8.4 |
 | Breadcrumbs are above the page title, not in the top bar | `120ec4f` | Spec 8.3, item 1 |
 | The document page shows the filename, not the relative path | `b9e7b7a` | Spec 8.3, item 5 |

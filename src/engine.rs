@@ -16,6 +16,7 @@ use crate::{
     discovery::{
         DiscoveredProject, DiscoveredProjectSummary, HealthIssue, ProjectHandle, ProjectHealth,
         SubprojectInfo, discover_all, discover_project, list_subprojects_from_db,
+        sync_subprojects_table, walk_subprojects,
     },
     document::{
         DocumentRecord, DocumentWithContent, DocumentWriteResult, create_document as doc_create,
@@ -241,6 +242,12 @@ impl KnowledgeEngine {
         list_subprojects_from_db(&conn)
     }
 
+    pub async fn get_subproject(&self, slug: &str, subproject_id: &str) -> Result<SubprojectInfo> {
+        let handle = self.get_project_handle(slug).await?;
+        let conn = handle.conn.lock().await;
+        find_subproject(&conn, subproject_id)
+    }
+
     pub async fn create_project(
         &self,
         slug: &str,
@@ -314,31 +321,10 @@ impl KnowledgeEngine {
             .map(|n| n.trim().to_string())
             .filter(|n| !n.is_empty());
 
-        let now = utc_now_rfc3339();
         {
-            let conn = handle.conn.lock().await;
-            for anc in rel.self_and_ancestors() {
-                let id = anc.as_str();
-                let parent_id = anc.parent().map(RelPath::into_string);
-                let name = if anc == rel {
-                    trimmed_name
-                        .clone()
-                        .unwrap_or_else(|| anc.file_name().to_string())
-                } else {
-                    handle
-                        .config
-                        .subprojects
-                        .get(id)
-                        .map(|s| s.name.clone())
-                        .unwrap_or_else(|| anc.file_name().to_string())
-                };
-                conn.execute(
-                    "INSERT INTO subprojects (id, parent_id, name, relative_path, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?1, ?4, ?4)
-                     ON CONFLICT(id) DO UPDATE SET name = excluded.name, parent_id = excluded.parent_id, updated_at = excluded.updated_at",
-                    params![id, parent_id, name, now],
-                )?;
-            }
+            let mut conn = handle.conn.lock().await;
+            let on_disk = walk_subprojects(&handle.root_dir)?;
+            sync_subprojects_table(&mut conn, &on_disk, &handle.config)?;
         }
 
         if let Some(name) = trimmed_name {
@@ -358,7 +344,7 @@ impl KnowledgeEngine {
         let updated_subs = self.list_subprojects(project_slug).await?;
         updated_subs
             .into_iter()
-            .find(|s| s.id == rel.as_str())
+            .find(|s| s.relative_path == rel.as_str())
             .ok_or_else(|| EngineError::SubprojectNotFound(rel.into_string()))
     }
 
@@ -384,24 +370,20 @@ impl KnowledgeEngine {
         validate_name("subproject", trimmed)?;
 
         let handle = self.get_project_handle(project_slug).await?;
-        let rel = RelPath::parse(subproject_id.trim())?;
         let _write_guard = handle.write_lock.lock().await;
-
-        let now = utc_now_rfc3339();
-        let affected = {
+        let rel_path = {
             let conn = handle.conn.lock().await;
+            let rel_path = find_subproject(&conn, subproject_id)?.relative_path;
             conn.execute(
                 "UPDATE subprojects SET name = ?1, updated_at = ?2 WHERE id = ?3",
-                params![trimmed, now, rel.as_str()],
-            )?
+                params![trimmed, utc_now_rfc3339(), subproject_id],
+            )?;
+            rel_path
         };
-        if affected == 0 {
-            return Err(EngineError::SubprojectNotFound(rel.into_string()));
-        }
 
         let mut updated_cfg = handle.config.clone();
         updated_cfg.subprojects.insert(
-            rel.as_str().to_string(),
+            rel_path,
             SubprojectConfig {
                 name: trimmed.to_string(),
             },
@@ -415,11 +397,7 @@ impl KnowledgeEngine {
             .await
             .insert(project_slug.to_string(), refreshed);
 
-        let updated_subs = self.list_subprojects(project_slug).await?;
-        updated_subs
-            .into_iter()
-            .find(|s| s.id == rel.as_str())
-            .ok_or_else(|| EngineError::SubprojectNotFound(rel.into_string()))
+        self.get_subproject(project_slug, subproject_id).await
     }
 
     pub async fn update_project_config(
@@ -611,18 +589,17 @@ impl KnowledgeEngine {
         let _write_guard = handle.write_lock.lock().await;
         let conn = handle.conn.lock().await;
         let subprojects = list_subprojects_from_db(&conn)?;
-        if let Some(id) = parent
-            && !subprojects.iter().any(|s| s.id == id)
-        {
-            return Err(EngineError::SubprojectNotFound(id.to_string()));
-        }
+        let parent_path = match parent {
+            Some(id) => Some(find_subproject(&conn, id)?.relative_path),
+            None => None,
+        };
         let docs = doc_list(&conn, parent, false)?;
 
         let entries = ordered_children(parent, &subprojects, &docs, paths);
         let current = read_index_file(&handle.root_dir)?;
         write_index_file(
             &handle.root_dir,
-            &with_folder_order(&current, parent, &entries),
+            &with_folder_order(&current, parent_path.as_deref(), &entries),
         )?;
         Ok(entries.iter().map(|e| e.path().to_string()).collect())
     }
@@ -638,6 +615,13 @@ fn sync_order_after_move(project_root: &Path, old: &str, new: Option<&str>) {
     if let Err(err) = result {
         tracing::warn!(error = %err, path = old, "failed to update index file");
     }
+}
+
+fn find_subproject(conn: &Connection, id: &str) -> Result<SubprojectInfo> {
+    list_subprojects_from_db(conn)?
+        .into_iter()
+        .find(|s| s.id == id)
+        .ok_or_else(|| EngineError::SubprojectNotFound(id.to_string()))
 }
 
 fn validate_name(kind: &str, name: &str) -> Result<()> {

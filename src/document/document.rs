@@ -102,14 +102,18 @@ pub fn list_documents(
             }
         }
         Some(sp) if recursive => {
-            let prefix = format!("{sp}/%");
             let mut stmt = conn.prepare(
-                "SELECT id, subproject_id, rel_path, title, blob_hash, tags_json, created_at, updated_at
+                "WITH RECURSIVE tree(id) AS (
+                     SELECT ?1
+                     UNION
+                     SELECT s.id FROM subprojects s JOIN tree ON s.parent_id = tree.id
+                 )
+                 SELECT id, subproject_id, rel_path, title, blob_hash, tags_json, created_at, updated_at
                  FROM documents
-                 WHERE subproject_id = ?1 OR rel_path LIKE ?2
+                 WHERE subproject_id IN (SELECT id FROM tree)
                  ORDER BY rel_path ASC",
             )?;
-            let rows = stmt.query_map(params![sp, prefix], row_to_record)?;
+            let rows = stmt.query_map(params![sp], row_to_record)?;
             for r in rows {
                 out.push(r?);
             }
@@ -243,23 +247,36 @@ pub fn read_document(
     })
 }
 
+/// Adds any missing subproject rows down to `rel` and returns the id of `rel`.
 fn ensure_subproject_rows(
     tx: &rusqlite::Transaction<'_>,
-    parent_rel: &RelPath,
+    rel: &RelPath,
     now: &str,
-) -> Result<()> {
-    for anc in parent_rel.self_and_ancestors() {
-        let id = anc.as_str().to_string();
-        let parent_id = anc.parent().map(RelPath::into_string);
-        let name = anc.file_name().to_string();
-        tx.execute(
-            "INSERT INTO subprojects (id, parent_id, name, relative_path, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?1, ?4, ?4)
-             ON CONFLICT(id) DO NOTHING",
-            params![id, parent_id, name, now],
-        )?;
+) -> Result<Option<String>> {
+    let mut parent_id: Option<String> = None;
+    for anc in rel.self_and_ancestors() {
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT id FROM subprojects WHERE relative_path = ?1",
+                params![anc.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let id = match existing {
+            Some(id) => id,
+            None => {
+                let id = Uuid::new_v4().to_string();
+                tx.execute(
+                    "INSERT INTO subprojects (id, parent_id, name, relative_path, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+                    params![id, parent_id, anc.file_name(), anc.as_str(), now],
+                )?;
+                id
+            }
+        };
+        parent_id = Some(id);
     }
-    Ok(())
+    Ok(parent_id)
 }
 
 fn validate_free_on_disk(label: &str, path: &Path, rel: &RelPath) -> Result<()> {
@@ -327,10 +344,6 @@ pub fn create_document(
     let tags = fm.tags;
     let tags_json = serde_json::to_string(&tags).unwrap_or_else(|_| "[]".to_string());
     let id = Uuid::new_v4().to_string();
-    let subproject_id = parent_rel
-        .as_ref()
-        .map(RelPath::as_str)
-        .map(ToString::to_string);
     let now = utc_now_rfc3339();
     let created_at = fm.created_at.unwrap_or_else(|| now.clone());
     let mut final_content = content.to_string();
@@ -347,9 +360,10 @@ pub fn create_document(
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     validate_free_in_db(&tx, "document", &rel, None)?;
 
-    if let Some(p) = &parent_rel {
-        ensure_subproject_rows(&tx, p, &now)?;
-    }
+    let subproject_id = match &parent_rel {
+        Some(p) => ensure_subproject_rows(&tx, p, &now)?,
+        None => None,
+    };
 
     tx.execute(
         "INSERT INTO documents (id, subproject_id, rel_path, title, blob_hash, tags_json, created_at, updated_at)
@@ -480,10 +494,6 @@ pub fn move_document(
     let tags_json = serde_json::to_string(&tags).unwrap_or_else(|_| "[]".to_string());
     let new_hash = compute_blob_hash(&content);
     let new_parent = new_rel.parent();
-    let new_subproject_id = new_parent
-        .as_ref()
-        .map(RelPath::as_str)
-        .map(ToString::to_string);
 
     if let Some(p) = &new_parent {
         let dir = p.join_fs(project_root);
@@ -497,9 +507,10 @@ pub fn move_document(
         validate_free_in_db(&tx, "destination", &new_rel, Some(&record.id))?;
     }
 
-    if let Some(p) = &new_parent {
-        ensure_subproject_rows(&tx, p, &now)?;
-    }
+    let new_subproject_id = match &new_parent {
+        Some(p) => ensure_subproject_rows(&tx, p, &now)?,
+        None => None,
+    };
 
     tx.execute(
         "UPDATE documents

@@ -36,7 +36,7 @@ fn page_router() -> Router<AppState> {
             .route("/settings", get(pages::project_settings))
             .route("/new", get(pages::new_document_page))
             .route(
-                "/subprojects/{*subproject_path}",
+                "/subprojects/{subproject_id}",
                 get(pages::subproject_overview),
             )
             .route("/doc/{id}", get(pages::document_view))
