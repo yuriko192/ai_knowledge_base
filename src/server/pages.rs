@@ -8,8 +8,8 @@ use serde::Deserialize;
 
 use crate::{
     discovery::ProjectHealth,
-    markdown::render_html,
     server::{
+        links::render_document_html,
         server::AppState,
         views::{
             dashboard::render_dashboard,
@@ -501,7 +501,7 @@ pub async fn document_view(
     )
     .await;
 
-    let rendered = render_html(&doc.content);
+    let rendered = render_document_html(&state.engine, &summary, &doc.rel_path, &doc.content).await;
     render_document_view(&shell, &summary, &doc, &rendered).into_response()
 }
 
@@ -591,6 +591,6 @@ pub async fn document_edit(
     )
     .await;
 
-    let rendered = render_html(&doc.content);
+    let rendered = render_document_html(&state.engine, &summary, &doc.rel_path, &doc.content).await;
     render_document_edit(&shell, &summary, &doc, &rendered).into_response()
 }

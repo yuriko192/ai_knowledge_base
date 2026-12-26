@@ -126,6 +126,15 @@ fn contains_script_markup(raw: &str) -> bool {
 /// - Active script markup (`<script>`, inline `on*=`, `javascript:`/`vbscript:` URLs) outside
 ///   code blocks/inline code is neutralized and reported in `warnings`.
 pub fn render_html(raw_markdown: &str) -> RenderedMarkdown {
+    render_html_with_links(raw_markdown, |_| None)
+}
+
+/// Same as [`render_html`], but lets the caller replace link destinations, because
+/// only the server knows which URL a local file is served from.
+pub fn render_html_with_links(
+    raw_markdown: &str,
+    rewrite_link: impl Fn(&str) -> Option<String>,
+) -> RenderedMarkdown {
     let (_frontmatter, body) = split_frontmatter(raw_markdown);
 
     let mut options = Options::empty();
@@ -162,11 +171,10 @@ pub fn render_html(raw_markdown: &str) -> RenderedMarkdown {
                 events.push(Event::Text(raw));
             }
             Event::Start(Tag::Link {
-                dest_url,
-                title,
-                ..
+                dest_url, title, ..
             }) => {
                 let safe_dest = sanitize_url(&dest_url, &mut script_warning);
+                let safe_dest = rewrite_link(&safe_dest).unwrap_or(safe_dest);
                 let escaped_href = escape_html(&safe_dest);
                 let title_attr = if title.is_empty() {
                     String::new()

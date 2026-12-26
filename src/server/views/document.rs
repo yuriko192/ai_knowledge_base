@@ -290,7 +290,7 @@ pub fn render_document_edit(
                         class="editor-textarea"
                         name="content"
                         data-editor-input
-                        hx-post="/api/preview"
+                        hx-post=(format!("/api/preview?project_id={}&doc_id={}", project.id, doc.id))
                         hx-trigger="input changed delay:300ms, refresh-preview"
                         hx-target="#preview-pane"
                         hx-swap="innerHTML"

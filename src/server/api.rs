@@ -13,7 +13,7 @@ use crate::{
     config::{ProjectConfig, SubprojectConfig},
     error::{EngineError, Result},
     markdown::render_html,
-    server::{server::AppState, views::components::render_preview_fragment},
+    server::{links::render_document_html, server::AppState, views::components::render_preview_fragment},
 };
 
 fn is_htmx(headers: &HeaderMap) -> bool {
@@ -147,7 +147,18 @@ struct PreviewRequest {
     content: String,
 }
 
-pub async fn preview_markdown(headers: HeaderMap, body: Bytes) -> Result<Response> {
+#[derive(Deserialize)]
+pub struct PreviewQuery {
+    project_id: Option<String>,
+    doc_id: Option<String>,
+}
+
+pub async fn preview_markdown(
+    State(state): State<AppState>,
+    Query(query): Query<PreviewQuery>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response> {
     let req: PreviewRequest = if body.is_empty() {
         PreviewRequest {
             content: String::new(),
@@ -155,7 +166,15 @@ pub async fn preview_markdown(headers: HeaderMap, body: Bytes) -> Result<Respons
     } else {
         parse_payload(&headers, &body)?
     };
-    let rendered = render_html(&req.content);
+    let rendered = match (query.project_id, query.doc_id) {
+        (Some(project_id), Some(doc_id)) => {
+            let slug = state.engine.resolve_project_slug(&project_id).await?;
+            let project = state.engine.get_project_summary(&slug).await?;
+            let doc = state.engine.read_document(&slug, &doc_id).await?;
+            render_document_html(&state.engine, &project, &doc.rel_path, &req.content).await
+        }
+        _ => render_html(&req.content),
+    };
     Ok(render_preview_fragment(&rendered).into_response())
 }
 
