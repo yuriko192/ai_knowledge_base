@@ -132,7 +132,7 @@ Rules:
 | Subproject IDs | New, so old links return `404` |
 | `created_at`, `updated_at` | Taken from frontmatter; otherwise the rebuild time |
 
-> **Later phases**: This function is the single place to extend with the first Merkle DAG commit (Phase 4) and search indexing (Phase 9). Do not add an empty hook now. From Phase 4 on, the database also holds history and drafts that cannot be rebuilt from disk, so Phase 4 must update the confirmation text in section 4.1.
+> **Later phases**: This function is the single place to extend with the first Merkle DAG commit (Phase 4) and search indexing with embeddings (Phase 7). Do not add an empty hook now. From Phase 4 on, the database also holds history and drafts that cannot be rebuilt from disk, so Phase 4 must update the confirmation text in section 4.1.
 
 ### 3.4 `RestoreSubproject` and `RemoveSubproject`
 Both read `config.yaml` from disk inside the lock, not the copy in memory, so that edits made since the last scan are kept.
