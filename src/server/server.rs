@@ -39,7 +39,13 @@ pub fn build_router(state: AppState) -> Router {
             "/projects/{project_id}/doc/{id}/edit",
             get(pages::document_edit),
         )
-        // API & HTMX endpoints (Phase 5 wraps /api/* with Cookie + Ed25519 signing)
+        .merge(api_router())
+        .with_state(state)
+}
+
+// API & HTMX endpoints (Phase 5 wraps /api/* with Cookie + Ed25519 signing)
+fn api_router() -> Router<AppState> {
+    Router::new()
         .route("/api/system/projects", get(api::list_projects))
         .route("/api/system/projects/refresh", post(api::refresh_projects))
         .route("/api/preview", post(api::preview_markdown))
@@ -78,7 +84,6 @@ pub fn build_router(state: AppState) -> Router {
             "/api/projects/{project_id}/documents/{id}/move",
             post(api::move_document),
         )
-        .with_state(state)
 }
 
 pub async fn run_server(engine: Arc<KnowledgeEngine>, host: &str, port: u16) -> Result<()> {
