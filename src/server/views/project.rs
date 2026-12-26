@@ -202,6 +202,7 @@ pub fn render_project_settings(
     shell: &ShellContext,
     summary: &DiscoveredProjectSummary,
     config: &ProjectConfig,
+    config_path: &str,
 ) -> Markup {
     // Merge discovered subprojects with configured keys so user can edit all display names.
     let mut subproject_keys = std::collections::BTreeMap::<String, String>::new();
@@ -221,8 +222,9 @@ pub fn render_project_settings(
         div class="page-header" {
             div {
                 h1 { "Project Settings" }
-                p class="page-subtitle" {
-                    "Edits " code class="mono" { (summary.slug) "/config.yaml" } " atomically."
+                p class="page-subtitle settings-config-note" {
+                    span { "Changes will be saved to" }
+                    code class="mono" { (config_path) }
                 }
             }
             div class="page-actions" {
@@ -290,7 +292,7 @@ pub fn render_project_settings(
             }
 
             div class="form-actions" {
-                button type="submit" class="btn btn-primary" { "Save config.yaml" }
+                button type="submit" class="btn btn-primary" { "Save Config" }
                 a href=(format!("/projects/{}", summary.slug)) class="btn" { "Cancel" }
             }
         }

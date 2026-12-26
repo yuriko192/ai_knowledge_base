@@ -76,6 +76,16 @@ pub async fn dashboard(State(state): State<AppState>) -> Response {
     render_dashboard(&shell).into_response()
 }
 
+fn project_display_path(state: &AppState, slug: &str) -> String {
+    let project_dir = state.engine.data_dir().join(slug);
+    std::env::current_dir()
+        .ok()
+        .and_then(|cwd| project_dir.strip_prefix(&cwd).ok().map(std::path::PathBuf::from))
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| slug.to_string())
+}
+
 pub async fn project_overview(
     State(state): State<AppState>,
     Path(slug): Path<String>,
@@ -111,13 +121,7 @@ pub async fn project_overview(
         return render_project_error(&shell, &summary).into_response();
     }
 
-    let project_dir = state.engine.data_dir().join(&slug);
-    let project_path = std::env::current_dir()
-        .ok()
-        .and_then(|cwd| project_dir.strip_prefix(&cwd).ok().map(std::path::PathBuf::from))
-        .map(|p| p.to_string_lossy().replace('\\', "/"))
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| summary.slug.clone());
+    let project_path = project_display_path(&state, &slug);
 
     let docs = state
         .engine
@@ -150,12 +154,14 @@ pub async fn project_settings(
         Breadcrumb::link(&summary.name, format!("/projects/{slug}")),
         Breadcrumb::current("Settings"),
     ];
-    let shell = build_shell(
+    let shell = build_shell_with_assets(
         &state,
         Some(&slug),
         None,
         breadcrumbs,
         &format!("Settings — {}", summary.name),
+        vec!["/static/pages/settings.css"],
+        vec![],
     )
     .await;
 
@@ -168,7 +174,8 @@ pub async fn project_settings(
         Err(err) => return (err.status_code(), render_error_page(&shell, &err)).into_response(),
     };
 
-    render_project_settings(&shell, &summary, &config).into_response()
+    let config_path = format!("{}/config.yaml", project_display_path(&state, &slug));
+    render_project_settings(&shell, &summary, &config, &config_path).into_response()
 }
 
 #[derive(Deserialize)]
