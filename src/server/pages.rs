@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use axum::{
     extract::{Path, Query, State},
-    response::{IntoResponse, Redirect, Response},
+    response::{IntoResponse, Response},
 };
 use serde::Deserialize;
 
@@ -116,8 +116,8 @@ pub async fn project_overview(
     State(state): State<AppState>,
     Path(project_id): Path<String>,
 ) -> Response {
-    let (resolved_id, slug) = match state.engine.resolve_project_ref(&project_id).await {
-        Ok(pair) => pair,
+    let slug = match state.engine.resolve_project_slug(&project_id).await {
+        Ok(slug) => slug,
         Err(err) => {
             let shell = build_shell(
                 &state,
@@ -130,10 +130,6 @@ pub async fn project_overview(
             return (err.status_code(), render_error_page(&shell, &err)).into_response();
         }
     };
-    if project_id != resolved_id {
-        return Redirect::temporary(&format!("/projects/{resolved_id}")).into_response();
-    }
-
     let summary = match state.engine.get_project_summary(&slug).await {
         Ok(s) => s,
         Err(err) => {
@@ -180,8 +176,8 @@ pub async fn subproject_overview(
     Path((project_id, subproject_path)): Path<(String, String)>,
 ) -> Response {
     let subproject_path = subproject_path.trim_matches('/').to_string();
-    let (resolved_id, slug) = match state.engine.resolve_project_ref(&project_id).await {
-        Ok(pair) => pair,
+    let slug = match state.engine.resolve_project_slug(&project_id).await {
+        Ok(slug) => slug,
         Err(err) => {
             let shell = build_shell(
                 &state,
@@ -194,13 +190,6 @@ pub async fn subproject_overview(
             return (err.status_code(), render_error_page(&shell, &err)).into_response();
         }
     };
-    if project_id != resolved_id {
-        return Redirect::temporary(&format!(
-            "/projects/{resolved_id}/subprojects/{subproject_path}"
-        ))
-        .into_response();
-    }
-
     let summary = match state.engine.get_project_summary(&slug).await {
         Ok(s) => s,
         Err(err) => {
@@ -291,8 +280,8 @@ pub async fn project_settings(
     State(state): State<AppState>,
     Path(project_id): Path<String>,
 ) -> Response {
-    let (resolved_id, slug) = match state.engine.resolve_project_ref(&project_id).await {
-        Ok(pair) => pair,
+    let slug = match state.engine.resolve_project_slug(&project_id).await {
+        Ok(slug) => slug,
         Err(err) => {
             let shell = build_shell(
                 &state,
@@ -305,10 +294,6 @@ pub async fn project_settings(
             return (err.status_code(), render_error_page(&shell, &err)).into_response();
         }
     };
-    if project_id != resolved_id {
-        return Redirect::temporary(&format!("/projects/{resolved_id}/settings")).into_response();
-    }
-
     let summary = match state.engine.get_project_summary(&slug).await {
         Ok(s) => s,
         Err(err) => {
@@ -362,8 +347,8 @@ pub async fn new_document_page(
     Path(project_id): Path<String>,
     Query(query): Query<NewDocQuery>,
 ) -> Response {
-    let (resolved_id, slug) = match state.engine.resolve_project_ref(&project_id).await {
-        Ok(pair) => pair,
+    let slug = match state.engine.resolve_project_slug(&project_id).await {
+        Ok(slug) => slug,
         Err(err) => {
             let shell = build_shell(
                 &state,
@@ -376,14 +361,6 @@ pub async fn new_document_page(
             return (err.status_code(), render_error_page(&shell, &err)).into_response();
         }
     };
-    if project_id != resolved_id {
-        let target = match &query.subproject {
-            Some(sp) => format!("/projects/{resolved_id}/new?subproject={sp}"),
-            None => format!("/projects/{resolved_id}/new"),
-        };
-        return Redirect::temporary(&target).into_response();
-    }
-
     let summary = match state.engine.get_project_summary(&slug).await {
         Ok(s) => s,
         Err(err) => {
@@ -425,8 +402,8 @@ pub async fn document_view(
     State(state): State<AppState>,
     Path((project_id, id)): Path<(String, String)>,
 ) -> Response {
-    let (resolved_id, slug) = match state.engine.resolve_project_ref(&project_id).await {
-        Ok(pair) => pair,
+    let slug = match state.engine.resolve_project_slug(&project_id).await {
+        Ok(slug) => slug,
         Err(err) => {
             let shell = build_shell(
                 &state,
@@ -439,10 +416,6 @@ pub async fn document_view(
             return (err.status_code(), render_error_page(&shell, &err)).into_response();
         }
     };
-    if project_id != resolved_id {
-        return Redirect::temporary(&format!("/projects/{resolved_id}/doc/{id}")).into_response();
-    }
-
     let summary = match state.engine.get_project_summary(&slug).await {
         Ok(s) => s,
         Err(err) => {
@@ -524,8 +497,8 @@ pub async fn document_edit(
     State(state): State<AppState>,
     Path((project_id, id)): Path<(String, String)>,
 ) -> Response {
-    let (resolved_id, slug) = match state.engine.resolve_project_ref(&project_id).await {
-        Ok(pair) => pair,
+    let slug = match state.engine.resolve_project_slug(&project_id).await {
+        Ok(slug) => slug,
         Err(err) => {
             let shell = build_shell(
                 &state,
@@ -538,11 +511,6 @@ pub async fn document_edit(
             return (err.status_code(), render_error_page(&shell, &err)).into_response();
         }
     };
-    if project_id != resolved_id {
-        return Redirect::temporary(&format!("/projects/{resolved_id}/doc/{id}/edit"))
-            .into_response();
-    }
-
     let summary = match state.engine.get_project_summary(&slug).await {
         Ok(s) => s,
         Err(err) => {

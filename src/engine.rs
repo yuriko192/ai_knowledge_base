@@ -79,34 +79,12 @@ impl KnowledgeEngine {
         ))
     }
 
-    /// Resolves a project route reference (UUID id or directory slug) to `(id, slug)`.
-    pub async fn resolve_project_ref(&self, project_ref: &str) -> Result<(String, String)> {
-        {
-            let id_to_slug = self.id_to_slug.read().await;
-            if let Some(slug) = id_to_slug.get(project_ref) {
-                return Ok((project_ref.to_string(), slug.clone()));
-            }
-        }
-        {
-            let slug_to_id = self.slug_to_id.read().await;
-            if let Some(id) = slug_to_id.get(project_ref) {
-                return Ok((id.clone(), project_ref.to_string()));
-            }
-        }
-        Err(EngineError::ProjectNotFound(project_ref.to_string()))
-    }
-
-    pub async fn resolve_project_slug(&self, project_ref: &str) -> Result<String> {
-        let (_, slug) = self.resolve_project_ref(project_ref).await?;
-        Ok(slug)
-    }
-
-    pub async fn resolve_project_id(&self, slug: &str) -> Result<String> {
-        let slug_to_id = self.slug_to_id.read().await;
-        slug_to_id
-            .get(slug)
+    pub async fn resolve_project_slug(&self, project_id: &str) -> Result<String> {
+        let id_to_slug = self.id_to_slug.read().await;
+        id_to_slug
+            .get(project_id)
             .cloned()
-            .ok_or_else(|| EngineError::ProjectNotFound(slug.to_string()))
+            .ok_or_else(|| EngineError::ProjectNotFound(project_id.to_string()))
     }
 
     pub fn data_dir(&self) -> &Path {

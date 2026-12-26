@@ -209,7 +209,7 @@ pub async fn update_project_config(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response> {
-    let (resolved_id, slug) = state.engine.resolve_project_ref(&project_id).await?;
+    let slug = state.engine.resolve_project_slug(&project_id).await?;
     let updated: ProjectConfig = if is_json_content_type(&headers) {
         serde_json::from_slice(&body)
             .map_err(|e| EngineError::InvalidConfig(format!("invalid JSON payload: {e}")))?
@@ -253,7 +253,7 @@ pub async fn update_project_config(
 
     let saved = state.engine.update_project_config(&slug, updated).await?;
     if is_htmx(&headers) {
-        return Ok(hx_redirect(&format!("/projects/{resolved_id}/settings")));
+        return Ok(hx_redirect(&format!("/projects/{project_id}/settings")));
     }
     Ok(Json(saved).into_response())
 }
@@ -269,12 +269,12 @@ pub async fn rename_project(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response> {
-    let (resolved_id, slug) = state.engine.resolve_project_ref(&project_id).await?;
+    let slug = state.engine.resolve_project_slug(&project_id).await?;
     let req: RenameProjectRequest = parse_payload(&headers, &body)?;
     let saved = state.engine.rename_project(&slug, &req.name).await?;
 
     if is_htmx(&headers) {
-        return Ok(hx_redirect(&format!("/projects/{resolved_id}")));
+        return Ok(hx_redirect(&format!("/projects/{project_id}")));
     }
     Ok(Json(saved).into_response())
 }
@@ -291,7 +291,7 @@ pub async fn rename_subproject(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response> {
-    let (resolved_id, slug) = state.engine.resolve_project_ref(&project_id).await?;
+    let slug = state.engine.resolve_project_slug(&project_id).await?;
     let req: RenameSubprojectRequest = parse_payload(&headers, &body)?;
     let info = state
         .engine
@@ -300,7 +300,7 @@ pub async fn rename_subproject(
 
     if is_htmx(&headers) {
         return Ok(hx_redirect(&format!(
-            "/projects/{resolved_id}/subprojects/{}",
+            "/projects/{project_id}/subprojects/{}",
             info.id
         )));
     }
@@ -320,7 +320,7 @@ pub async fn create_subproject(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response> {
-    let (resolved_id, slug) = state.engine.resolve_project_ref(&project_id).await?;
+    let slug = state.engine.resolve_project_slug(&project_id).await?;
     let req: CreateSubprojectRequest = parse_payload(&headers, &body)?;
     let info = state
         .engine
@@ -328,7 +328,7 @@ pub async fn create_subproject(
         .await?;
 
     if is_htmx(&headers) {
-        return Ok(hx_redirect(&format!("/projects/{resolved_id}")));
+        return Ok(hx_redirect(&format!("/projects/{project_id}")));
     }
     Ok((StatusCode::CREATED, Json(info)).into_response())
 }
@@ -423,7 +423,7 @@ pub async fn create_document(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response> {
-    let (resolved_id, slug) = state.engine.resolve_project_ref(&project_id).await?;
+    let slug = state.engine.resolve_project_slug(&project_id).await?;
     let req: CreateDocumentRequest = parse_payload(&headers, &body)?;
     let rel_path = build_doc_rel_path(
         &req.rel_path,
@@ -438,7 +438,7 @@ pub async fn create_document(
 
     if is_htmx(&headers) {
         return Ok(hx_redirect(&format!(
-            "/projects/{resolved_id}/doc/{}",
+            "/projects/{project_id}/doc/{}",
             created.id
         )));
     }
@@ -466,7 +466,7 @@ pub async fn update_document(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response> {
-    let (resolved_id, slug) = state.engine.resolve_project_ref(&project_id).await?;
+    let slug = state.engine.resolve_project_slug(&project_id).await?;
     let req: UpdateDocumentRequest = parse_payload(&headers, &body)?;
     let updated = state
         .engine
@@ -475,7 +475,7 @@ pub async fn update_document(
 
     if is_htmx(&headers) {
         return Ok(hx_redirect(&format!(
-            "/projects/{resolved_id}/doc/{}",
+            "/projects/{project_id}/doc/{}",
             updated.id
         )));
     }
@@ -500,7 +500,7 @@ pub async fn move_document(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response> {
-    let (resolved_id, slug) = state.engine.resolve_project_ref(&project_id).await?;
+    let slug = state.engine.resolve_project_slug(&project_id).await?;
     let req: MoveDocumentRequest = parse_payload(&headers, &body)?;
     let new_rel_path = build_doc_rel_path(
         &req.new_rel_path,
@@ -513,10 +513,8 @@ pub async fn move_document(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let (target_resolved_id, target_slug) = match target_ref {
-        Some(t) => state.engine.resolve_project_ref(t).await?,
-        None => (resolved_id.clone(), slug.clone()),
-    };
+    let target_project_id = target_ref.unwrap_or(&project_id);
+    let target_slug = state.engine.resolve_project_slug(target_project_id).await?;
 
     let moved = if target_slug == slug {
         state
@@ -532,7 +530,7 @@ pub async fn move_document(
 
     if is_htmx(&headers) {
         return Ok(hx_redirect(&format!(
-            "/projects/{target_resolved_id}/doc/{}",
+            "/projects/{target_project_id}/doc/{}",
             moved.id
         )));
     }
@@ -544,10 +542,10 @@ pub async fn delete_document(
     Path((project_id, id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Result<Response> {
-    let (resolved_id, slug) = state.engine.resolve_project_ref(&project_id).await?;
+    let slug = state.engine.resolve_project_slug(&project_id).await?;
     let deleted = state.engine.delete_document(&slug, &id).await?;
     if is_htmx(&headers) {
-        return Ok(hx_redirect(&format!("/projects/{resolved_id}")));
+        return Ok(hx_redirect(&format!("/projects/{project_id}")));
     }
     Ok(Json(serde_json::json!({ "deleted": deleted })).into_response())
 }
