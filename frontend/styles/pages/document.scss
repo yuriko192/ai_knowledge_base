@@ -6,6 +6,49 @@
   gap: 8px;
 }
 
+.doc-rename-form {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.doc-rename-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+
+  strong {
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+}
+
+.doc-rename-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.doc-rename-input {
+  min-width: 220px;
+  max-width: 420px;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--accent);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+
+  &:focus {
+    outline: none;
+  }
+}
+
 .doc-rename-btn {
   display: inline-flex;
   align-items: center;

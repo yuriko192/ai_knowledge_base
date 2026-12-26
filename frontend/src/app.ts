@@ -173,7 +173,7 @@ function initMenuControls(): void {
 
 function initHtmxErrorFeedback(): void {
   document.body.addEventListener("htmx:responseError", (event: Event) => {
-    const detail = (event as CustomEvent<{ xhr?: XMLHttpRequest; target?: HTMLElement }>).detail;
+    const detail = (event as CustomEvent<{ elt?: HTMLElement; xhr?: XMLHttpRequest; target?: HTMLElement }>).detail;
     const xhr = detail?.xhr;
     if (!xhr) {
       return;
@@ -189,7 +189,9 @@ function initHtmxErrorFeedback(): void {
       }
     }
 
-    const formFeedback = document.querySelector<HTMLElement>("[data-form-error]");
+    const formFeedback =
+      detail?.elt?.closest("form")?.querySelector<HTMLElement>("[data-form-error]") ??
+      document.querySelector<HTMLElement>("[data-form-error]");
     if (formFeedback) {
       formFeedback.textContent = message;
       formFeedback.removeAttribute("hidden");

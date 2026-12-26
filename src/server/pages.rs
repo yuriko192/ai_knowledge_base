@@ -369,7 +369,7 @@ pub async fn document_view(
         breadcrumbs,
         &format!("{} — {}", doc.title, summary.name),
         vec!["/static/pages/document.css"],
-        vec![],
+        vec!["/static/pages/document.js"],
     )
     .await;
 

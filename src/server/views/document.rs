@@ -16,17 +16,33 @@ pub fn render_document_view(
     doc: &DocumentWithContent,
     rendered: &RenderedMarkdown,
 ) -> Markup {
+    let (dir_prefix, file_stem) = match doc.rel_path.rsplit_once('/') {
+        Some((dir, file)) => (
+            format!("{dir}/"),
+            file.strip_suffix(".md")
+                .or_else(|| file.strip_suffix(".MD"))
+                .unwrap_or(file),
+        ),
+        None => (
+            String::new(),
+            doc.rel_path
+                .strip_suffix(".md")
+                .or_else(|| doc.rel_path.strip_suffix(".MD"))
+                .unwrap_or(&doc.rel_path),
+        ),
+    };
+
     let content = html! {
         div class="page-header" {
             div {
-                div class="doc-title-row" {
+                div class="doc-title-row" data-inline-rename-display {
                     h1 { (doc.title) }
                     button
                         type="button"
                         class="doc-rename-btn"
-                        data-toggle-target="move-doc-panel"
-                        aria-label="Rename or move document"
-                        title="Rename / Move"
+                        data-inline-rename-start
+                        aria-label="Rename document"
+                        title="Rename"
                     {
                         svg
                             width="15"
@@ -43,6 +59,33 @@ pub fn render_document_view(
                             path d="m15 5 4 4" {}
                         }
                     }
+                }
+                form
+                    class="doc-rename-form"
+                    data-inline-rename-form
+                    data-dir-prefix=(dir_prefix)
+                    data-original-rel-path=(doc.rel_path)
+                    hx-post=(format!("/api/projects/{}/documents/{}/move", project.id, doc.id))
+                    hx-swap="none"
+                    hidden
+                {
+                    input type="hidden" name="new_rel_path" data-inline-rename-rel-path value=(doc.rel_path);
+                    div class="doc-rename-hint" {
+                        "changing title from "
+                        strong { (doc.title) }
+                    }
+                    div class="doc-rename-controls" {
+                        input
+                            type="text"
+                            class="doc-rename-input"
+                            data-inline-rename-input
+                            value=(file_stem)
+                            aria-label="New document name"
+                            required;
+                        button type="submit" class="btn btn-primary btn-sm" { "Save" }
+                        button type="button" class="btn btn-sm" data-inline-rename-cancel { "Cancel" }
+                    }
+                    div class="form-error" data-form-error hidden {}
                 }
                 p class="page-subtitle" {
                     code class="mono" { (doc.rel_path) }
@@ -77,25 +120,6 @@ pub fn render_document_view(
                     {
                         (doc.updated_at)
                     }
-                }
-            }
-        }
-
-        div id="move-doc-panel" class="inline-panel" hidden {
-            form
-                class="form-stack"
-                hx-post=(format!("/api/projects/{}/documents/{}/move", project.id, doc.id))
-                hx-swap="none"
-            {
-                div class="form-error" data-form-error hidden {}
-                div class="form-field" {
-                    label for="move-rel-path" { "New Relative Path (.md)" }
-                    input id="move-rel-path" name="new_rel_path" type="text" value=(doc.rel_path) required;
-                    small { "Preserves document ID across renames and moves." }
-                }
-                div class="form-actions" {
-                    button type="submit" class="btn btn-primary btn-sm" { "Move / Rename" }
-                    button type="button" class="btn btn-sm" data-close-target="move-doc-panel" { "Cancel" }
                 }
             }
         }
