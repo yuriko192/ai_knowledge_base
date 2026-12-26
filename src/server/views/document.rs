@@ -19,7 +19,31 @@ pub fn render_document_view(
     let content = html! {
         div class="page-header" {
             div {
-                h1 { (doc.title) }
+                div class="doc-title-row" {
+                    h1 { (doc.title) }
+                    button
+                        type="button"
+                        class="doc-rename-btn"
+                        data-toggle-target="move-doc-panel"
+                        aria-label="Rename or move document"
+                        title="Rename / Move"
+                    {
+                        svg
+                            width="15"
+                            height="15"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            aria-hidden="true"
+                        {
+                            path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" {}
+                            path d="m15 5 4 4" {}
+                        }
+                    }
+                }
                 p class="page-subtitle" {
                     code class="mono" { (doc.rel_path) }
                 }
@@ -34,7 +58,6 @@ pub fn render_document_view(
             div class="doc-header-side" {
                 div class="page-actions" {
                     a href=(format!("/projects/{}/doc/{}/edit", project.id, doc.id)) class="btn btn-primary" { "Edit" }
-                    button type="button" class="btn" data-toggle-target="move-doc-panel" { "Move / Rename" }
                     button
                         type="button"
                         class="btn btn-danger"
