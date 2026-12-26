@@ -105,15 +105,12 @@ fn render_subproject_branch(
 ) -> Markup {
     html! {
         li {
-            div class="tree-folder-label" title=(node.relative_path) {
+            a
+                href=(format!("/projects/{project_id}/subprojects/{}", node.id))
+                class="tree-folder-label"
+                title=(node.relative_path)
+            {
                 span class="tree-item-label" { (node.name) }
-                a
-                    href=(format!("/projects/{project_id}/new?subproject={}", node.id))
-                    class="badge badge-neutral"
-                    title="New document in subproject"
-                {
-                    "+"
-                }
             }
             ul class="tree-list" {
                 @for doc in docs.iter().filter(|d| d.subproject_id.as_deref() == Some(node.id.as_str())) {

@@ -27,6 +27,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/projects/{project_id}", get(pages::project_overview))
         .route("/projects/{project_id}/settings", get(pages::project_settings))
         .route("/projects/{project_id}/new", get(pages::new_document_page))
+        .route(
+            "/projects/{project_id}/subprojects/{*subproject_path}",
+            get(pages::subproject_overview),
+        )
         .route("/projects/{project_id}/doc/{id}", get(pages::document_view))
         .route("/projects/{project_id}/doc/{id}/edit", get(pages::document_edit))
         // API & HTMX endpoints (Phase 5 wraps /api/* with Cookie + Ed25519 signing)

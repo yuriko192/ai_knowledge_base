@@ -2,7 +2,7 @@ use maud::{Markup, html};
 
 use crate::{
     config::ProjectConfig,
-    discovery::{DiscoveredProjectSummary, IssueSeverity},
+    discovery::{DiscoveredProjectSummary, IssueSeverity, SubprojectInfo},
     document::DocumentRecord,
     server::views::layout::{ShellContext, render_shell},
 };
@@ -55,67 +55,19 @@ pub fn render_project_error(shell: &ShellContext, summary: &DiscoveredProjectSum
     render_shell(shell, content)
 }
 
-pub fn render_project_overview(
-    shell: &ShellContext,
-    summary: &DiscoveredProjectSummary,
+fn render_documents_section(
+    project_id: &str,
     docs: &[DocumentRecord],
-    project_path: &str,
+    new_doc_href: &str,
 ) -> Markup {
-    let content = html! {
-        div class="page-header" {
-            div {
-                h1 { (summary.name) }
-                p class="page-subtitle" {
-                    code class="mono" { (project_path) }
-                }
-            }
-            div class="page-actions" {
-                a href=(format!("/projects/{}/settings", summary.id)) class="btn" { "Settings" }
-                div class="menu-anchor" {
-                    button
-                        type="button"
-                        class="btn btn-primary"
-                        data-menu-toggle="project-page-add-menu"
-                        aria-haspopup="menu"
-                        aria-expanded="false"
-                        aria-controls="project-page-add-menu"
-                    {
-                        "+ New"
-                    }
-                    div
-                        id="project-page-add-menu"
-                        class="dropdown-menu"
-                        role="menu"
-                        hidden
-                    {
-                        a
-                            href=(format!("/projects/{}/new", summary.id))
-                            class="dropdown-menu-item"
-                            role="menuitem"
-                        {
-                            "New Document"
-                        }
-                        button
-                            type="button"
-                            class="dropdown-menu-item"
-                            role="menuitem"
-                            data-toggle-target="new-subproject-panel"
-                            data-menu-close
-                        {
-                            "New Subproject"
-                        }
-                    }
-                }
-            }
-        }
-
+    html! {
         section class="card" {
             h2 style="margin: 0 0 12px; font-size: 16px;" { "Documents" }
             @if docs.is_empty() {
                 div class="empty-state" {
                     h2 { "No documents yet" }
                     p { "Create a live Markdown document to get started." }
-                    a href=(format!("/projects/{}/new", summary.id)) class="btn btn-primary" { "+ New Document" }
+                    a href=(new_doc_href) class="btn btn-primary" { "+ New Document" }
                 }
             } @else {
                 table class="data-table" {
@@ -130,11 +82,11 @@ pub fn render_project_overview(
                         @for doc in docs {
                             tr
                                 class="clickable-row"
-                                data-href=(format!("/projects/{}/doc/{}", summary.id, doc.id))
+                                data-href=(format!("/projects/{project_id}/doc/{}", doc.id))
                             {
                                 td {
                                     div class="doc-title-cell" {
-                                        a href=(format!("/projects/{}/doc/{}", summary.id, doc.id)) {
+                                        a href=(format!("/projects/{project_id}/doc/{}", doc.id)) {
                                             strong { (doc.title) }
                                         }
                                         span class="doc-path mono" { (doc.rel_path) }
@@ -165,32 +117,43 @@ pub fn render_project_overview(
                 }
             }
         }
+    }
+}
 
-        @if !summary.subprojects.is_empty() {
+fn render_subprojects_section(project_id: &str, subprojects: &[&SubprojectInfo]) -> Markup {
+    html! {
+        @if !subprojects.is_empty() {
             section class="card" {
                 h2 style="margin: 0 0 12px; font-size: 16px;" { "Subprojects" }
                 table class="data-table" {
                     thead {
                         tr {
                             th { "Name" }
-                            th { "Relative Path" }
-                            th { "Actions" }
+                            th { "Last Update" }
                         }
                     }
                     tbody {
-                        @for sub in &summary.subprojects {
+                        @for sub in subprojects {
                             tr
                                 class="clickable-row"
-                                data-href=(format!("/projects/{}/new?subproject={}", summary.id, sub.id))
+                                data-href=(format!("/projects/{project_id}/subprojects/{}", sub.id))
                             {
-                                td { strong { (sub.name) } }
-                                td class="mono" { (sub.relative_path) }
                                 td {
-                                    a
-                                        href=(format!("/projects/{}/new?subproject={}", summary.id, sub.id))
-                                        class="btn btn-sm"
+                                    div class="doc-title-cell" {
+                                        a href=(format!("/projects/{project_id}/subprojects/{}", sub.id)) {
+                                            strong { (sub.name) }
+                                        }
+                                        span class="doc-path mono" { (sub.relative_path) }
+                                    }
+                                }
+                                td {
+                                    time
+                                        class="doc-updated"
+                                        data-relative-time
+                                        datetime=(sub.updated_at)
+                                        title=(sub.updated_at)
                                     {
-                                        "+ New Doc"
+                                        (sub.updated_at)
                                     }
                                 }
                             }
@@ -199,6 +162,101 @@ pub fn render_project_overview(
                 }
             }
         }
+    }
+}
+
+pub fn render_project_overview(
+    shell: &ShellContext,
+    summary: &DiscoveredProjectSummary,
+    docs: &[DocumentRecord],
+    project_path: &str,
+) -> Markup {
+    let direct_subprojects: Vec<&SubprojectInfo> = summary
+        .subprojects
+        .iter()
+        .filter(|s| s.parent_id.is_none())
+        .collect();
+    let new_doc_href = format!("/projects/{}/new", summary.id);
+
+    let content = html! {
+        div class="page-header" {
+            div {
+                h1 { (summary.name) }
+                p class="page-subtitle" {
+                    code class="mono" { (project_path) }
+                }
+            }
+            div class="page-actions" {
+                a href=(format!("/projects/{}/settings", summary.id)) class="btn" { "Settings" }
+                div class="menu-anchor" {
+                    button
+                        type="button"
+                        class="btn btn-primary"
+                        data-menu-toggle="project-page-add-menu"
+                        aria-haspopup="menu"
+                        aria-expanded="false"
+                        aria-controls="project-page-add-menu"
+                    {
+                        "+ New"
+                    }
+                    div
+                        id="project-page-add-menu"
+                        class="dropdown-menu"
+                        role="menu"
+                        hidden
+                    {
+                        a
+                            href=(new_doc_href)
+                            class="dropdown-menu-item"
+                            role="menuitem"
+                        {
+                            "New Document"
+                        }
+                        button
+                            type="button"
+                            class="dropdown-menu-item"
+                            role="menuitem"
+                            data-toggle-target="new-subproject-panel"
+                            data-menu-close
+                        {
+                            "New Subproject"
+                        }
+                    }
+                }
+            }
+        }
+
+        (render_documents_section(&summary.id, docs, &new_doc_href))
+        (render_subprojects_section(&summary.id, &direct_subprojects))
+    };
+
+    render_shell(shell, content)
+}
+
+pub fn render_subproject_overview(
+    shell: &ShellContext,
+    summary: &DiscoveredProjectSummary,
+    subproject: &SubprojectInfo,
+    docs: &[DocumentRecord],
+    child_subprojects: &[&SubprojectInfo],
+    subproject_path: &str,
+) -> Markup {
+    let new_doc_href = format!("/projects/{}/new?subproject={}", summary.id, subproject.id);
+    let content = html! {
+        div class="page-header" {
+            div {
+                h1 { (subproject.name) }
+                p class="page-subtitle" {
+                    code class="mono" { (subproject_path) }
+                }
+            }
+            div class="page-actions" {
+                a href=(new_doc_href) class="btn btn-primary" { "+ New Document" }
+            }
+        }
+
+        (render_documents_section(&summary.id, docs, &new_doc_href))
+        (render_subprojects_section(&summary.id, child_subprojects))
     };
 
     render_shell(shell, content)

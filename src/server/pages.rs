@@ -14,7 +14,10 @@ use crate::{
             document::{render_document_edit, render_document_view, render_new_document},
             error::render_error_page,
             layout::{Breadcrumb, ShellContext},
-            project::{render_project_error, render_project_overview, render_project_settings},
+            project::{
+                render_project_error, render_project_overview, render_project_settings,
+                render_subproject_overview,
+            },
         },
     },
 };
@@ -150,6 +153,124 @@ pub async fn project_overview(
         .await
         .unwrap_or_default();
     render_project_overview(&shell, &summary, &docs, &project_path).into_response()
+}
+
+pub async fn subproject_overview(
+    State(state): State<AppState>,
+    Path((project_id, subproject_path)): Path<(String, String)>,
+) -> Response {
+    let subproject_path = subproject_path.trim_matches('/').to_string();
+    let (resolved_id, slug) = match state.engine.resolve_project_ref(&project_id).await {
+        Ok(pair) => pair,
+        Err(err) => {
+            let shell = build_shell(
+                &state,
+                None,
+                None,
+                vec![Breadcrumb::current("Not Found")],
+                "Project Not Found",
+            )
+            .await;
+            return (err.status_code(), render_error_page(&shell, &err)).into_response();
+        }
+    };
+    if project_id != resolved_id {
+        return Redirect::temporary(&format!(
+            "/projects/{resolved_id}/subprojects/{subproject_path}"
+        ))
+        .into_response();
+    }
+
+    let summary = match state.engine.get_project_summary(&slug).await {
+        Ok(s) => s,
+        Err(err) => {
+            let shell = build_shell(
+                &state,
+                None,
+                None,
+                vec![Breadcrumb::current("Not Found")],
+                "Project Not Found",
+            )
+            .await;
+            return (err.status_code(), render_error_page(&shell, &err)).into_response();
+        }
+    };
+
+    if summary.health == ProjectHealth::Error {
+        let shell = build_shell(
+            &state,
+            Some(&slug),
+            None,
+            vec![Breadcrumb::current(&summary.name)],
+            &summary.name,
+        )
+        .await;
+        return render_project_error(&shell, &summary).into_response();
+    }
+
+    let Some(subproject) = summary
+        .subprojects
+        .iter()
+        .find(|s| s.id == subproject_path)
+    else {
+        let err = crate::error::EngineError::SubprojectNotFound(subproject_path);
+        let shell = build_shell(
+            &state,
+            Some(&slug),
+            None,
+            vec![
+                Breadcrumb::link(&summary.name, format!("/projects/{}", summary.id)),
+                Breadcrumb::current("Not Found"),
+            ],
+            "Subproject Not Found",
+        )
+        .await;
+        return (err.status_code(), render_error_page(&shell, &err)).into_response();
+    };
+
+    let mut breadcrumbs = vec![Breadcrumb::link(&summary.name, format!("/projects/{}", summary.id))];
+    let parts: Vec<&str> = subproject.id.split('/').collect();
+    for (idx, part) in parts.iter().enumerate() {
+        if idx + 1 < parts.len() {
+            let anc_id = parts[..=idx].join("/");
+            breadcrumbs.push(Breadcrumb::link(
+                *part,
+                format!("/projects/{}/subprojects/{anc_id}", summary.id),
+            ));
+        } else {
+            breadcrumbs.push(Breadcrumb::current(&subproject.name));
+        }
+    }
+
+    let shell = build_shell_with_assets(
+        &state,
+        Some(&slug),
+        None,
+        breadcrumbs,
+        &format!("{} — {}", subproject.name, summary.name),
+        vec!["/static/pages/project.css"],
+        vec![],
+    )
+    .await;
+
+    let display_path = format!(
+        "{}/{}",
+        project_display_path(&state, &slug),
+        subproject.relative_path
+    );
+    let docs = state
+        .engine
+        .list_documents(&slug, Some(&subproject.id), false)
+        .await
+        .unwrap_or_default();
+    let children: Vec<_> = summary
+        .subprojects
+        .iter()
+        .filter(|s| s.parent_id.as_deref() == Some(subproject.id.as_str()))
+        .collect();
+
+    render_subproject_overview(&shell, &summary, subproject, &docs, &children, &display_path)
+        .into_response()
 }
 
 pub async fn project_settings(
@@ -355,8 +476,13 @@ pub async fn document_view(
 
     let mut breadcrumbs = vec![Breadcrumb::link(&summary.name, format!("/projects/{}", summary.id))];
     if let Some(sp) = &doc.subproject_id {
-        for part in sp.split('/') {
-            breadcrumbs.push(Breadcrumb::current(part));
+        let parts: Vec<&str> = sp.split('/').collect();
+        for (idx, part) in parts.iter().enumerate() {
+            let sp_id = parts[..=idx].join("/");
+            breadcrumbs.push(Breadcrumb::link(
+                *part,
+                format!("/projects/{}/subprojects/{sp_id}", summary.id),
+            ));
         }
     }
     let file_name = doc.rel_path.rsplit('/').next().unwrap_or(&doc.rel_path);
