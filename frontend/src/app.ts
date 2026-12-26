@@ -56,27 +56,6 @@ function applyTreeNodeState(key: string, collapsed: boolean): void {
   syncTreeInert();
 }
 
-function expandAncestorTreePanels(el: HTMLElement): void {
-  let parentPanel = el.closest<HTMLElement>("[data-tree-panel]");
-  if (!parentPanel) {
-    return;
-  }
-  const collapsedKeys = getCollapsedTreeKeys();
-  let changed = false;
-  while (parentPanel) {
-    const key = parentPanel.dataset.treePanel;
-    if (key && (parentPanel.classList.contains("is-collapsed") || collapsedKeys.has(key))) {
-      applyTreeNodeState(key, false);
-      collapsedKeys.delete(key);
-      changed = true;
-    }
-    parentPanel = parentPanel.parentElement?.closest<HTMLElement>("[data-tree-panel]") ?? null;
-  }
-  if (changed) {
-    saveCollapsedTreeKeys(collapsedKeys);
-  }
-}
-
 function initTreeToggles(): void {
   const collapsedKeys = getCollapsedTreeKeys();
   document.querySelectorAll<HTMLButtonElement>("[data-tree-toggle]").forEach((btn) => {
@@ -244,54 +223,6 @@ function initModalControls(): void {
   document.addEventListener("keydown", (event: KeyboardEvent) => {
     if (event.key === "Escape") {
       document.querySelectorAll<HTMLElement>("[data-modal]:not([hidden])").forEach(closeModal);
-    }
-  });
-}
-
-function initToggleControls(): void {
-  document.addEventListener("click", (event: MouseEvent) => {
-    const target = event.target as HTMLElement | null;
-    if (!target) {
-      return;
-    }
-
-    const toggleTrigger = target.closest<HTMLElement>("[data-toggle-target]");
-    if (toggleTrigger) {
-      const targetId = toggleTrigger.dataset.toggleTarget;
-      if (targetId) {
-        const el = document.getElementById(targetId);
-        if (el) {
-          const isInCollapsedSidebar =
-            document.documentElement.classList.contains("sidebar-collapsed") &&
-            Boolean(el.closest("#workspace-sidebar"));
-          const isHidden = el.hasAttribute("hidden");
-          if (isHidden || isInCollapsedSidebar) {
-            if (isInCollapsedSidebar) {
-              setSidebarCollapsed(false);
-            }
-            expandAncestorTreePanels(el);
-            el.removeAttribute("hidden");
-            const firstInput = el.querySelector<HTMLElement>("input:not([type='hidden']), textarea, select");
-            if (isInCollapsedSidebar) {
-              window.setTimeout(() => firstInput?.focus(), 80);
-            } else {
-              firstInput?.focus();
-            }
-          } else {
-            el.setAttribute("hidden", "");
-          }
-        }
-      }
-      return;
-    }
-
-    const closeTrigger = target.closest<HTMLElement>("[data-close-target]");
-    if (closeTrigger) {
-      const targetId = closeTrigger.dataset.closeTarget;
-      if (targetId) {
-        const el = document.getElementById(targetId);
-        el?.setAttribute("hidden", "");
-      }
     }
   });
 }
@@ -718,7 +649,6 @@ document.addEventListener("DOMContentLoaded", () => {
   initTreeToggles();
   initMenuControls();
   initModalControls();
-  initToggleControls();
   initClickableRows();
   initOrderDragging();
   initInlineRename(document);

@@ -56,42 +56,9 @@ fn render_sidebar(ctx: &WebpageContext) -> Markup {
                     button
                         type="button"
                         class="btn btn-sm"
-                        data-toggle-target="new-project-panel"
+                        data-open-modal="new-project-modal"
                     {
                         "+ New"
-                    }
-                }
-
-                div id="new-project-panel" class="inline-panel" hidden {
-                    form
-                        class="form-stack"
-                        hx-post="/api/projects"
-                        hx-swap="none"
-                    {
-                        div class="form-error" data-form-error hidden {}
-                        div class="form-field" {
-                            label for="new-proj-slug" { "Directory Slug" }
-                            input id="new-proj-slug" name="slug" type="text" placeholder="my-project" required;
-                        }
-                        div class="form-field" {
-                            label for="new-proj-name" { "Display Name" }
-                            input id="new-proj-name" name="name" type="text" placeholder="My Project" required;
-                        }
-                        @if !ctx.confluence_profiles.is_empty() {
-                            div class="form-field" {
-                                label for="new-proj-profile" { "Confluence Profile" }
-                                select id="new-proj-profile" name="default_confluence_profile" {
-                                    option value="" { "None" }
-                                    @for prof in &ctx.confluence_profiles {
-                                        option value=(prof) { (prof) }
-                                    }
-                                }
-                            }
-                        }
-                        div class="form-actions" {
-                            button type="submit" class="btn btn-primary btn-sm" { "Create" }
-                            button type="button" class="btn btn-sm" data-close-target="new-project-panel" { "Cancel" }
-                        }
                     }
                 }
 
@@ -315,6 +282,59 @@ fn render_new_subproject_modal(active: &DiscoveredProjectSummary) -> Markup {
     }
 }
 
+fn render_new_project_modal(ctx: &WebpageContext) -> Markup {
+    html! {
+        div
+            id="new-project-modal"
+            class="modal-backdrop"
+            data-modal
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="new-project-modal-title"
+            hidden
+        {
+            div class="modal-dialog" {
+                div class="modal-header" {
+                    div class="modal-header-title" {
+                        h2 id="new-project-modal-title" { "New Project" }
+                    }
+                    button type="button" class="modal-close-btn" data-close-modal aria-label="Close" {
+                        "×"
+                    }
+                }
+                form hx-post="/api/projects" hx-swap="none" {
+                    div class="modal-body" {
+                        div class="form-error" data-form-error hidden {}
+                        div class="form-field" {
+                            label for="new-proj-slug" { "Directory Slug" }
+                            input id="new-proj-slug" name="slug" type="text" placeholder="my-project" required;
+                        }
+                        div class="form-field" {
+                            label for="new-proj-name" { "Display Name" }
+                            input id="new-proj-name" name="name" type="text" placeholder="My Project" required;
+                        }
+                        @if !ctx.confluence_profiles.is_empty() {
+                            div class="form-field" {
+                                label for="new-proj-profile" { "Confluence Profile" }
+                                select id="new-proj-profile" name="default_confluence_profile" {
+                                    option value="" { "None" }
+                                    @for prof in &ctx.confluence_profiles {
+                                        option value=(prof) { (prof) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    div class="modal-footer" {
+                        button type="button" class="btn" data-close-modal { "Cancel" }
+                        button type="submit" class="btn btn-primary" { "Create Project" }
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn render_webpage(ctx: &WebpageContext, content: Markup) -> Markup {
     let mut error_count = 0usize;
     let mut warning_count = 0usize;
@@ -367,6 +387,8 @@ pub fn render_webpage(ctx: &WebpageContext, content: Markup) -> Markup {
                             (content)
                         }
                     }
+
+                    (render_new_project_modal(ctx))
 
                     @if let Some(active) = active_summary {
                         (render_new_subproject_modal(active))

@@ -13,7 +13,7 @@ pub fn render_dashboard(webpage: &WebpageContext) -> Markup {
                 p class="page-subtitle" { "Browse, organize, and edit local-first Markdown knowledge bases." }
             }
             div class="page-actions" {
-                button type="button" class="btn btn-primary" data-toggle-target="new-project-panel" { "+ New Project" }
+                button type="button" class="btn btn-primary" data-open-modal="new-project-modal" { "+ New Project" }
             }
         }
 
@@ -21,7 +21,7 @@ pub fn render_dashboard(webpage: &WebpageContext) -> Markup {
             div class="card empty-state dashboard-empty-state" {
                 h2 { "No projects discovered yet" }
                 p { "Create your first project to initialize its config.yaml and SQLite index database." }
-                button type="button" class="btn btn-primary" data-toggle-target="new-project-panel" { "Create First Project" }
+                button type="button" class="btn btn-primary" data-open-modal="new-project-modal" { "Create First Project" }
             }
         } @else {
             div class="card-grid" {
