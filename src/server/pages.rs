@@ -8,13 +8,14 @@ use serde::Deserialize;
 
 use crate::{
     discovery::{DiscoveredProjectSummary, ProjectHealth},
+    error::EngineError,
     server::{
         links::render_document_html,
         server::AppState,
         views::{
             dashboard::render_dashboard,
             document::{render_document_edit, render_document_view, render_new_document},
-            error::render_error_page,
+            error::{render_error_page, render_missing_document_page},
             layout::{Breadcrumb, WebpageContext},
             project::{
                 render_project_error, render_project_overview, render_project_settings,
@@ -241,7 +242,7 @@ pub async fn subproject_overview(
     }
 
     let Some(subproject) = summary.subprojects.iter().find(|s| s.id == subproject_id) else {
-        let err = crate::error::EngineError::SubprojectNotFound(subproject_id);
+        let err = EngineError::SubprojectNotFound(subproject_id);
         let webpage = build_webpage(
             &state,
             Some(&slug),
@@ -470,7 +471,14 @@ pub async fn document_view(
                 "Document Not Found",
             )
             .await;
-            return (err.status_code(), render_error_page(&webpage, &err)).into_response();
+            // The not-found error carries the path only when the index still has the row.
+            let page = match &err {
+                EngineError::DocumentNotFound(rel_path) if *rel_path != id => {
+                    render_missing_document_page(&webpage, &err, project_id, &id, rel_path)
+                }
+                _ => render_error_page(&webpage, &err),
+            };
+            return (err.status_code(), page).into_response();
         }
     };
     let doc_title = &doc.title;
@@ -555,7 +563,14 @@ pub async fn document_edit(
                 "Document Not Found",
             )
             .await;
-            return (err.status_code(), render_error_page(&webpage, &err)).into_response();
+            // The not-found error carries the path only when the index still has the row.
+            let page = match &err {
+                EngineError::DocumentNotFound(rel_path) if *rel_path != id => {
+                    render_missing_document_page(&webpage, &err, project_id, &id, rel_path)
+                }
+                _ => render_error_page(&webpage, &err),
+            };
+            return (err.status_code(), page).into_response();
         }
     };
     let doc_id = &doc.id;
