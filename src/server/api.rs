@@ -1,13 +1,15 @@
-use std::{collections::BTreeMap, future::Future, sync::Arc};
+use std::{collections::BTreeMap, convert::Infallible, future::Future, sync::Arc, time::Duration};
 
 use axum::{
     Json,
-    body::Bytes,
+    body::{Body, Bytes},
     extract::{Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use tokio::sync::mpsc;
+use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 
 use crate::{
     config::{ProjectConfig, SubprojectConfig},
@@ -745,4 +747,53 @@ pub async fn delete_document(
     }
     let body = serde_json::json!({ "deleted": deleted });
     Ok(Json(with_commit_hash(&state, &slug, body).await?).into_response())
+}
+/// An empty line now and then lets both sides notice a dead connection.
+const HEARTBEAT: Duration = Duration::from_secs(15);
+
+#[derive(Deserialize)]
+pub struct EventsQuery {
+    /// The revision that the page was made with.
+    #[serde(default)]
+    revision: String,
+}
+
+/// One line for each new revision, starting at once if the caller's one is old.
+pub async fn events(State(state): State<AppState>, Query(query): Query<EventsQuery>) -> Response {
+    let engine = Arc::clone(&state.engine);
+    let mut changes = engine.subscribe_changes();
+    let mut stopping = engine.subscribe_stopping();
+    let (sender, receiver) = mpsc::channel::<String>(8);
+    tokio::spawn(async move {
+        let mut sent = query.revision;
+        while !*stopping.borrow() {
+            let revision = engine.revision();
+            if revision != sent {
+                let line = format!("{}\n", serde_json::json!({ "revision": revision }));
+                sent = revision;
+                if sender.send(line).await.is_err() {
+                    break;
+                }
+            }
+            tokio::select! {
+                changed = changes.changed() => if changed.is_err() { break },
+                _ = stopping.changed() => break,
+                () = sender.closed() => break,
+                () = tokio::time::sleep(HEARTBEAT) => {
+                    if sender.send("\n".to_string()).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let lines = ReceiverStream::new(receiver).map(Ok::<_, Infallible>);
+    (
+        [
+            (header::CONTENT_TYPE, "application/x-ndjson"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        Body::from_stream(lines),
+    )
+        .into_response()
 }

@@ -4,13 +4,12 @@ import { collab, getClientID, getSyncedVersion, receiveUpdates, sendableUpdates,
 import { ChangeSet, Text, type Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 
+import { LineStream, RETRY_MS } from "../stream";
 import { ApiError, errorMessage, json, request, type DraftView, type LiveState } from "./api";
 
 const SEND_AFTER_MS = 300;
 const SEND_AT_LEAST_MS = 2000;
 const SEND_TIMEOUT_MS = 10000;
-const SILENCE_MS = 40000;
-const RETRY_MS = [1000, 2000, 5000, 10000];
 
 export type ClosedReason = "saved" | "discarded" | "deleted" | "gone";
 
@@ -55,12 +54,10 @@ export class DraftConnection {
   private confirmed: Text;
   private lastRequest: readonly Update[] | null = null;
   private view: EditorView | null = null;
-  private stream: AbortController | null = null;
+  private readonly stream: LineStream;
   private sending: Promise<void> | null = null;
   private sendTimer: number | undefined;
   private waitingSince = 0;
-  private retry = 0;
-  private reconnectTimer: number | undefined;
   private closed = false;
   // The last request had an old version, so only the stream can bring the missing changes.
   private stale = false;
@@ -78,6 +75,19 @@ export class DraftConnection {
     this.session = draft.session;
     this.offset = draft.version;
     this.confirmed = toText(draft.content);
+    this.stream = new LineStream(
+      () => this.url(`/stream?${new URLSearchParams({ version: String(this.version()), session: this.session })}`),
+      {
+        line: (line) => this.receive(JSON.parse(line) as ServerEvent),
+        // A hidden tab has no stream, so it can miss that the draft was closed.
+        response: (status) => {
+          if (status === 404) {
+            this.close("gone", this.documentId);
+          }
+        },
+        lost: () => this.events.status("Not saved. Trying again... The connection was lost."),
+      },
+    );
   }
 
   extension(): Extension {
@@ -134,7 +144,7 @@ export class DraftConnection {
 
   /** Whether sending again is useless. A hidden tab has no stream, so it waits until it is shown. */
   private blocked(): boolean {
-    return this.closed || this.refused !== "" || (this.stale && this.stream === null);
+    return this.closed || this.refused !== "" || (this.stale && !this.stream.open);
   }
 
   /** Only one request runs at a time. */
@@ -218,70 +228,19 @@ export class DraftConnection {
 
   connect(): void {
     this.disconnect();
-    if (this.closed || !this.view || document.hidden) {
-      return;
+    if (!this.closed && this.view) {
+      this.stream.connect();
     }
-    const controller = new AbortController();
-    this.stream = controller;
-    void this.read(controller);
   }
 
   disconnect(): void {
-    window.clearTimeout(this.reconnectTimer);
-    this.stream?.abort();
-    this.stream = null;
-  }
-
-  private async read(controller: AbortController): Promise<void> {
-    let silence: number | undefined;
-    const alive = (): void => {
-      window.clearTimeout(silence);
-      silence = window.setTimeout(() => controller.abort(), SILENCE_MS);
-    };
-    try {
-      alive();
-      const query = new URLSearchParams({ version: String(this.version()), session: this.session });
-      const response = await fetch(this.url(`/stream?${query}`), { signal: controller.signal });
-      // A hidden tab has no stream, so it can miss that the draft was closed.
-      if (response.status === 404 && this.stream === controller) {
-        this.close("gone", this.documentId);
-      }
-      if (!response.ok || !response.body) {
-        throw new Error(response.statusText);
-      }
-      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-      let buffer = "";
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done || this.stream !== controller) {
-          break;
-        }
-        alive();
-        buffer += value;
-        const lines = buffer.split("\n");
-        buffer = lines.pop() ?? "";
-        for (const line of lines) {
-          if (line && this.stream === controller) {
-            this.receive(JSON.parse(line) as ServerEvent);
-          }
-        }
-      }
-    } catch {
-      // Connected again below.
-    }
-    window.clearTimeout(silence);
-    if (this.stream === controller && !this.closed) {
-      this.events.status("Not saved. Trying again... The connection was lost.");
-      const wait = RETRY_MS[Math.min(this.retry, RETRY_MS.length - 1)];
-      this.retry += 1;
-      this.reconnectTimer = window.setTimeout(() => this.connect(), wait);
-    }
+    this.stream.disconnect();
   }
 
   private receive(event: ServerEvent): void {
     switch (event.type) {
       case "hello":
-        this.retry = 0;
+        this.stream.succeeded();
         if (event.version === this.version()) {
           this.hash = event.hash;
         }

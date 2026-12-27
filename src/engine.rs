@@ -55,9 +55,11 @@ use crate::{
 
 mod drafts;
 mod history_ops;
+mod live;
 
 pub use drafts::{DraftView, SaveRequest, SavedDraft};
 pub use history_ops::{CommitDetail, FileChange, RevertDraft, RevertFile, RevertPreview};
+pub use live::ScanOutcome;
 
 /// How long a rebuild or delete waits for running requests to close the old database.
 const HANDLE_WAIT: Duration = Duration::from_secs(5);
@@ -88,6 +90,7 @@ pub struct KnowledgeEngine {
     /// handle, which every scan replaces.
     file_locks: std::sync::Mutex<FileLocks>,
     pub(crate) sessions: Sessions,
+    live: live::Live,
 }
 
 fn sync_project_registry(
@@ -137,6 +140,7 @@ impl KnowledgeEngine {
                 handles: std::sync::Mutex::new(handles),
                 file_locks: std::sync::Mutex::new(HashMap::new()),
                 sessions: Sessions::default(),
+                live: live::Live::default(),
             },
             is_new,
         ))
@@ -241,20 +245,31 @@ impl KnowledgeEngine {
         {
             *self.root_config.write().await = new_root_cfg;
         }
-        {
+        let gone: Vec<String> = {
             let mut projects = self.projects.write().await;
+            let gone = projects
+                .keys()
+                .filter(|slug| !new_projects.contains_key(*slug))
+                .cloned()
+                .collect();
             projects.retain(|slug, _| new_projects.contains_key(slug));
             for refreshed in new_projects.into_values() {
                 self.register(&mut projects, refreshed);
             }
-        }
+            gone
+        };
         {
             *self.slug_to_id.write().await = new_slug_to_id;
             *self.id_to_slug.write().await = new_id_to_slug;
         }
+        self.set_config_problem(None);
+        for slug in gone {
+            self.sessions.drop_project(&slug);
+            self.publish(&slug).await;
+        }
         let summaries = self.list_project_summaries().await;
         for project in &summaries {
-            self.sync_sessions(&project.slug).await;
+            self.changed(&project.slug).await;
         }
         Ok(summaries)
     }
@@ -408,15 +423,21 @@ impl KnowledgeEngine {
                 .write()
                 .await
                 .insert(slug.clone(), id.clone());
-            self.id_to_slug.write().await.insert(id, slug);
+            self.id_to_slug.write().await.insert(id, slug.clone());
         }
+        self.publish(&slug).await;
     }
 
     async fn unregister(&self, slug: &str) {
         self.projects.write().await.remove(slug);
         if let Some(id) = self.slug_to_id.write().await.remove(slug) {
-            self.id_to_slug.write().await.remove(&id);
+            let mut id_to_slug = self.id_to_slug.write().await;
+            // A renamed folder that was scanned first has taken over the ID.
+            if id_to_slug.get(&id).is_some_and(|owner| owner == slug) {
+                id_to_slug.remove(&id);
+            }
         }
+        self.publish(slug).await;
     }
 
     async fn known_id(&self, slug: &str) -> Option<String> {
@@ -434,7 +455,7 @@ impl KnowledgeEngine {
             Ok(refreshed) => self.register_scan(refreshed, known_id).await,
             Err(err) => tracing::warn!(error = %err, "could not rescan a project"),
         }
-        self.sync_sessions(&handle.slug).await;
+        self.changed(&handle.slug).await;
     }
 
     /// The caller must not hold a handle of this project.
@@ -712,6 +733,8 @@ impl KnowledgeEngine {
         let name = name.trim();
         validate_project_slug(slug)?;
         validate_name("project", name)?;
+        // A scan must not see the new folder before its `config.yaml` exists.
+        let _recovery_guard = self.recovery_lock.lock().await;
 
         let profile = default_confluence_profile
             .map(|p| p.trim().to_string())
@@ -754,6 +777,7 @@ impl KnowledgeEngine {
                 .insert(slug.to_string(), id.clone());
             self.id_to_slug.write().await.insert(id, slug.to_string());
         }
+        self.publish(slug).await;
         self.get_project_summary(slug).await
     }
 
@@ -790,6 +814,7 @@ impl KnowledgeEngine {
             save_project_config(&handle.root_dir, &config)?;
             self.rescan_project(&handle).await;
         }
+        self.publish(project_slug).await;
 
         let updated_subs = self.list_subprojects(project_slug).await?;
         updated_subs
@@ -907,7 +932,8 @@ impl KnowledgeEngine {
     ) -> Result<DocumentWithContent> {
         let handle = self.get_project_handle(project_slug).await?;
         let doc = with_db(&handle, |conn| doc_read(&handle.root_dir, conn, doc_ref)).await?;
-        self.sync_sessions(project_slug).await;
+        // Opening a document records an outside edit.
+        self.changed(project_slug).await;
         Ok(doc)
     }
 
@@ -919,10 +945,12 @@ impl KnowledgeEngine {
     ) -> Result<DocumentWriteResult> {
         let _file_guard = self.lock_files(project_slug, &[rel_path])?;
         let (handle, _write_guard) = self.lock_project(project_slug).await?;
-        with_db(&handle, |conn| {
+        let result = with_db(&handle, |conn| {
             doc_create(&handle.root_dir, conn, &handle.config, rel_path, content)
         })
-        .await
+        .await;
+        self.publish(project_slug).await;
+        result
     }
 
     /// Resolves a document and locks it, so that a second change at the same moment fails.
@@ -967,7 +995,7 @@ impl KnowledgeEngine {
             )
         })
         .await;
-        self.sync_sessions(project_slug).await;
+        self.changed(project_slug).await;
         result
     }
 
@@ -988,7 +1016,7 @@ impl KnowledgeEngine {
             Ok(renamed)
         })
         .await;
-        self.sync_sessions(project_slug).await;
+        self.changed(project_slug).await;
         result
     }
 
@@ -1009,7 +1037,7 @@ impl KnowledgeEngine {
             Ok(moved)
         })
         .await;
-        self.sync_sessions(project_slug).await;
+        self.changed(project_slug).await;
         result
     }
 
@@ -1125,10 +1153,14 @@ impl KnowledgeEngine {
                 &dst_handle.config,
                 &created.id,
             );
+            drop(dst_conn);
+            self.publish(source_project_slug).await;
+            self.publish(target_project_slug).await;
             return Err(err);
         }
         sync_order_after_move(&src_handle.root_dir, &source_doc.rel_path, None);
-        self.sync_sessions(source_project_slug).await;
+        self.changed(source_project_slug).await;
+        self.publish(target_project_slug).await;
 
         Ok(created)
     }
@@ -1148,7 +1180,7 @@ impl KnowledgeEngine {
             Ok(deleted)
         })
         .await;
-        self.sync_sessions(project_slug).await;
+        self.changed(project_slug).await;
         result
     }
 
@@ -1178,6 +1210,7 @@ impl KnowledgeEngine {
             &handle.root_dir,
             &with_folder_order(&current, parent_path.as_deref(), &entries),
         )?;
+        self.publish(project_slug).await;
         Ok(entries.iter().map(|e| e.path().to_string()).collect())
     }
 }

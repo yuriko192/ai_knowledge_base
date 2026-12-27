@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use axum::{
-    extract::{Path, Query, State},
+    extract::{Path, Query, Request, State},
+    middleware::Next,
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
@@ -24,6 +25,22 @@ use crate::{
         },
     },
 };
+
+tokio::task_local! {
+    static PAGE_REVISION: String;
+}
+
+/// Keeps the revision from before a page reads its data, so that a change during the loading is
+/// not missed.
+pub async fn with_revision(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    PAGE_REVISION
+        .scope(state.engine.revision(), next.run(request))
+        .await
+}
 
 pub(super) async fn build_webpage(
     state: &AppState,
@@ -53,6 +70,9 @@ pub(super) async fn build_webpage_with_assets(
     page_styles: Vec<&'static str>,
     page_scripts: Vec<&'static str>,
 ) -> WebpageContext {
+    let revision = PAGE_REVISION
+        .try_with(Clone::clone)
+        .unwrap_or_else(|_| state.engine.revision());
     let projects = state.engine.list_project_summaries().await;
     let mut project_docs = BTreeMap::new();
     for p in &projects {
@@ -86,6 +106,9 @@ pub(super) async fn build_webpage_with_assets(
         project_docs,
         project_drafts: BTreeMap::new(),
         confluence_profiles,
+        revision,
+        notices: state.engine.notices(),
+        fixed_content: false,
     }
 }
 

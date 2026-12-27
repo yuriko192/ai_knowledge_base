@@ -120,6 +120,26 @@
   }
 }
 
+// A part that a live update replaces. It takes no part in the layout.
+.live-part {
+  display: contents;
+}
+
+.live-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--warn-border);
+  background: var(--warn-bg);
+  padding: 8px 16px;
+  font-size: 13px;
+  position: sticky;
+  top: 8px;
+  z-index: 5;
+}
+
 .health-banner-header {
   display: flex;
   align-items: center;

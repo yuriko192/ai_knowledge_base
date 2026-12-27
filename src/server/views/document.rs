@@ -8,7 +8,7 @@ use crate::{
     server::views::{
         components::{inline_rename_name_heading, render_preview_fragment},
         icons,
-        layout::{WebpageContext, render_webpage, render_webpage_with_aside},
+        layout::{WebpageContext, render_webpage, render_webpage_with_dialogs},
     },
 };
 
@@ -98,6 +98,22 @@ pub fn render_document_view(
             }
         }
 
+        @if let Some(draft) = draft {
+            div class="draft-banner" {
+                span {
+                    strong { "Draft available" }
+                    ", last change "
+                    time data-relative-time datetime=(draft.updated_at) { (draft.updated_at) }
+                }
+            }
+        }
+
+        article class="doc-surface" {
+            (render_preview_fragment(rendered))
+        }
+    };
+
+    let dialogs = html! {
         div
             id="move-doc-modal"
             class="modal-backdrop"
@@ -197,23 +213,9 @@ pub fn render_document_view(
                 }
             }
         }
-
-        @if let Some(draft) = draft {
-            div class="draft-banner" {
-                span {
-                    strong { "Draft available" }
-                    ", last change "
-                    time data-relative-time datetime=(draft.updated_at) { (draft.updated_at) }
-                }
-            }
-        }
-
-        article class="doc-surface" {
-            (render_preview_fragment(rendered))
-        }
     };
 
-    render_webpage_with_aside(webpage, content, Some(render_toc(&rendered.toc)))
+    render_webpage_with_dialogs(webpage, content, render_toc(&rendered.toc), dialogs)
 }
 
 fn render_toc(toc: &[TocEntry]) -> Markup {

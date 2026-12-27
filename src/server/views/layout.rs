@@ -48,136 +48,156 @@ pub struct WebpageContext {
     /// for their own project, with `load_drafts`.
     pub project_drafts: BTreeMap<String, Vec<DraftSummary>>,
     pub confluence_profiles: Vec<String>,
+    /// The revision from before the data of this page was read.
+    pub revision: String,
+    /// Messages about the server itself, shown on every page.
+    pub notices: Vec<String>,
+    /// For old versions and commits, whose content never changes.
+    pub fixed_content: bool,
+}
+
+/// A part that an open page replaces by itself once its hash differs.
+fn live_part(name: &str, content: Markup) -> Markup {
+    let hash = blake3::hash(content.0.as_bytes()).to_hex();
+    html! {
+        div class="live-part" data-live=(name) data-hash=(&hash.as_str()[..16]) { (content) }
+    }
 }
 
 fn render_sidebar(ctx: &WebpageContext) -> Markup {
     html! {
         aside id="workspace-sidebar" class="sidebar" {
             div class="sidebar-inner" {
-                section {
-                div class="sidebar-section-header" {
-                    span { "Projects" }
-                    button
-                        type="button"
-                        class="btn btn-sm"
-                        data-open-modal="new-project-modal"
-                    {
-                        "+ New"
-                    }
-                }
+                (live_part("sidebar", render_sidebar_projects(ctx)))
+            }
+        }
+    }
+}
 
-                @if ctx.projects.is_empty() {
-                    p class="page-subtitle" style="padding: 0 6px;" { "No projects yet." }
-                } @else {
-                    ul class="sidebar-list" {
-                        @for p in &ctx.projects {
-                            @let project_id = &p.id;
-                            @let project_name = &p.name;
-                            @let is_active = ctx.active_project.as_deref() == Some(p.id.as_str());
-                            @let is_project_active = is_active && ctx.active_subproject_id.is_none() && ctx.active_doc_id.is_none();
-                            @let node_key = format!("proj:{project_id}");
-                            @let p_docs = ctx.project_docs.get(&p.id).map(Vec::as_slice).unwrap_or(&[]);
-                            @let has_tree = p.health != ProjectHealth::Error && (!p.subprojects.is_empty() || !p_docs.is_empty());
-                            li class="sidebar-project-node" {
-                                div class=(if is_project_active { "sidebar-item is-active" } else { "sidebar-item" }) {
-                                    @if p.health != ProjectHealth::Error {
-                                        button
-                                            type="button"
-                                            class="tree-chevron-btn"
-                                            data-tree-toggle=(node_key)
-                                            aria-expanded="true"
-                                            aria-label=(format!("Toggle {project_name}"))
-                                        {
-                                            (icons::tree_chevron())
-                                        }
-                                    }
-                                    a
-                                        href=(format!("/projects/{project_id}"))
-                                        class="sidebar-item-link"
+fn render_sidebar_projects(ctx: &WebpageContext) -> Markup {
+    html! {
+        section {
+            div class="sidebar-section-header" {
+                span { "Projects" }
+                button
+                    type="button"
+                    class="btn btn-sm"
+                    data-open-modal="new-project-modal"
+                {
+                    "+ New"
+                }
+            }
+
+            @if ctx.projects.is_empty() {
+                p class="page-subtitle" style="padding: 0 6px;" { "No projects yet." }
+            } @else {
+                ul class="sidebar-list" {
+                    @for p in &ctx.projects {
+                        @let project_id = &p.id;
+                        @let project_name = &p.name;
+                        @let is_active = ctx.active_project.as_deref() == Some(p.id.as_str());
+                        @let is_project_active = is_active && ctx.active_subproject_id.is_none() && ctx.active_doc_id.is_none();
+                        @let node_key = format!("proj:{project_id}");
+                        @let p_docs = ctx.project_docs.get(&p.id).map(Vec::as_slice).unwrap_or(&[]);
+                        @let has_tree = p.health != ProjectHealth::Error && (!p.subprojects.is_empty() || !p_docs.is_empty());
+                        li class="sidebar-project-node" {
+                            div class=(if is_project_active { "sidebar-item is-active" } else { "sidebar-item" }) {
+                                @if p.health != ProjectHealth::Error {
+                                    button
+                                        type="button"
+                                        class="tree-chevron-btn"
+                                        data-tree-toggle=(node_key)
+                                        aria-expanded="true"
+                                        aria-label=(format!("Toggle {project_name}"))
                                     {
-                                        span class="tree-item-label" { (p.name) }
+                                        (icons::tree_chevron())
                                     }
-                                    @match p.health {
-                                        ProjectHealth::Error => span class="badge badge-error" { "Err" },
-                                        ProjectHealth::Warning => span class="badge badge-warning" { "Warn" },
-                                        ProjectHealth::Healthy => {}
-                                    }
-                                    @if is_active && p.health != ProjectHealth::Error {
-                                        div class="sidebar-item-actions" {
-                                            a
-                                                href=(format!("/projects/{project_id}/history"))
+                                }
+                                a
+                                    href=(format!("/projects/{project_id}"))
+                                    class="sidebar-item-link"
+                                {
+                                    span class="tree-item-label" { (p.name) }
+                                }
+                                @match p.health {
+                                    ProjectHealth::Error => span class="badge badge-error" { "Err" },
+                                    ProjectHealth::Warning => span class="badge badge-warning" { "Warn" },
+                                    ProjectHealth::Healthy => {}
+                                }
+                                @if is_active && p.health != ProjectHealth::Error {
+                                    div class="sidebar-item-actions" {
+                                        a
+                                            href=(format!("/projects/{project_id}/history"))
+                                            class="sidebar-icon-btn"
+                                            aria-label="Project history"
+                                            title="History"
+                                        {
+                                            (icons::history())
+                                        }
+                                        a
+                                            href=(format!("/projects/{project_id}/settings"))
+                                            class="sidebar-icon-btn"
+                                            aria-label="Project settings"
+                                            title="Settings"
+                                        {
+                                            (icons::settings())
+                                        }
+                                        div class="menu-anchor" {
+                                            button
+                                                type="button"
                                                 class="sidebar-icon-btn"
-                                                aria-label="Project history"
-                                                title="History"
+                                                data-menu-toggle="active-project-add-menu"
+                                                aria-haspopup="menu"
+                                                aria-expanded="false"
+                                                aria-controls="active-project-add-menu"
+                                                aria-label="Add to project"
+                                                title="Add..."
                                             {
-                                                (icons::history())
+                                                (icons::plus())
                                             }
-                                            a
-                                                href=(format!("/projects/{project_id}/settings"))
-                                                class="sidebar-icon-btn"
-                                                aria-label="Project settings"
-                                                title="Settings"
+                                            div
+                                                id="active-project-add-menu"
+                                                class="dropdown-menu"
+                                                role="menu"
+                                                hidden
                                             {
-                                                (icons::settings())
-                                            }
-                                            div class="menu-anchor" {
+                                                a
+                                                    href=(format!("/projects/{project_id}/new"))
+                                                    class="dropdown-menu-item"
+                                                    role="menuitem"
+                                                {
+                                                    "New Document"
+                                                }
                                                 button
                                                     type="button"
-                                                    class="sidebar-icon-btn"
-                                                    data-menu-toggle="active-project-add-menu"
-                                                    aria-haspopup="menu"
-                                                    aria-expanded="false"
-                                                    aria-controls="active-project-add-menu"
-                                                    aria-label="Add to project"
-                                                    title="Add..."
+                                                    class="dropdown-menu-item"
+                                                    role="menuitem"
+                                                    data-open-modal="new-subproject-modal"
+                                                    data-menu-close
                                                 {
-                                                    (icons::plus())
-                                                }
-                                                div
-                                                    id="active-project-add-menu"
-                                                    class="dropdown-menu"
-                                                    role="menu"
-                                                    hidden
-                                                {
-                                                    a
-                                                        href=(format!("/projects/{project_id}/new"))
-                                                        class="dropdown-menu-item"
-                                                        role="menuitem"
-                                                    {
-                                                        "New Document"
-                                                    }
-                                                    button
-                                                        type="button"
-                                                        class="dropdown-menu-item"
-                                                        role="menuitem"
-                                                        data-open-modal="new-subproject-modal"
-                                                        data-menu-close
-                                                    {
-                                                        "New Subproject"
-                                                    }
+                                                    "New Subproject"
                                                 }
                                             }
                                         }
                                     }
                                 }
-                                @if has_tree {
-                                    div class="tree-children" data-tree-panel=(node_key) {
-                                        div class="tree-children-inner" {
-                                            (sidebar_entry_tree(
-                                                p,
-                                                p_docs,
-                                                None,
-                                                if is_active { ctx.active_subproject_id.as_deref() } else { None },
-                                                if is_active { ctx.active_doc_id.as_deref() } else { None },
-                                            ))
-                                        }
+                            }
+                            @if has_tree {
+                                div class="tree-children" data-tree-panel=(node_key) {
+                                    div class="tree-children-inner" {
+                                        (sidebar_entry_tree(
+                                            p,
+                                            p_docs,
+                                            None,
+                                            if is_active { ctx.active_subproject_id.as_deref() } else { None },
+                                            if is_active { ctx.active_doc_id.as_deref() } else { None },
+                                        ))
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
             }
         }
     }
@@ -204,12 +224,14 @@ fn render_topbar(error_count: usize, warning_count: usize, has_toc: bool) -> Mar
                 }
             }
             div class="topbar-right" {
-                @if error_count > 0 {
-                    span class="badge badge-error" { (error_count) " error(s)" }
-                }
-                @if warning_count > 0 {
-                    span class="badge badge-warning" { (warning_count) " warning(s)" }
-                }
+                (live_part("counters", html! {
+                    @if error_count > 0 {
+                        span class="badge badge-error" { (error_count) " error(s)" }
+                    }
+                    @if warning_count > 0 {
+                        span class="badge badge-warning" { (warning_count) " warning(s)" }
+                    }
+                }))
                 button
                     type="button"
                     class="btn btn-sm"
@@ -364,7 +386,7 @@ fn render_breadcrumbs(breadcrumbs: &[Breadcrumb]) -> Markup {
 }
 
 pub fn render_webpage(ctx: &WebpageContext, content: Markup) -> Markup {
-    render_webpage_with_aside(ctx, content, None)
+    render_document(ctx, content, None, None, None)
 }
 
 pub fn render_webpage_with_aside(
@@ -372,7 +394,17 @@ pub fn render_webpage_with_aside(
     content: Markup,
     aside: Option<Markup>,
 ) -> Markup {
-    render_document(ctx, content, aside, None)
+    render_document(ctx, content, aside, None, None)
+}
+
+/// `dialogs` are kept apart from the content, because they list other projects too.
+pub fn render_webpage_with_dialogs(
+    ctx: &WebpageContext,
+    content: Markup,
+    aside: Markup,
+    dialogs: Markup,
+) -> Markup {
+    render_document(ctx, content, Some(aside), Some(dialogs), None)
 }
 
 /// For a page that already lists the issues of `project_id` itself.
@@ -381,13 +413,14 @@ pub fn render_webpage_without_banner_for(
     content: Markup,
     project_id: &str,
 ) -> Markup {
-    render_document(ctx, content, None, Some(project_id))
+    render_document(ctx, content, None, None, Some(project_id))
 }
 
 fn render_document(
     ctx: &WebpageContext,
     content: Markup,
     aside: Option<Markup>,
+    dialogs: Option<Markup>,
     listed_project_id: Option<&str>,
 ) -> Markup {
     let mut error_count = 0usize;
@@ -410,6 +443,17 @@ fn render_document(
         .as_deref()
         .and_then(|id| ctx.projects.iter().find(|p| p.id == id));
 
+    let main = html! {
+        @for notice in &ctx.notices {
+            section class="health-banner" role="status" { (notice) }
+        }
+        @if !banner_issues.is_empty() {
+            (health_banner(&banner_issues))
+        }
+        (render_breadcrumbs(&ctx.breadcrumbs))
+        (content)
+    };
+
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -429,7 +473,7 @@ fn render_document(
                     script src=(src) defer {}
                 }
             }
-            body {
+            body data-revision=(ctx.revision) data-fixed-content[ctx.fixed_content] {
                 div class="app-webpage" {
                     (render_topbar(error_count, warning_count, aside.is_some()))
 
@@ -437,16 +481,16 @@ fn render_document(
                         (render_sidebar(ctx))
 
                         main class="main-content" {
-                            @if !banner_issues.is_empty() {
-                                (health_banner(&banner_issues))
-                            }
-                            (render_breadcrumbs(&ctx.breadcrumbs))
-                            (content)
+                            (live_part("main", main))
                         }
 
                         @if let Some(aside) = aside {
-                            (aside)
+                            (live_part("toc", aside))
                         }
+                    }
+
+                    @if let Some(dialogs) = dialogs {
+                        (live_part("dialogs", dialogs))
                     }
 
                     (render_new_project_modal(ctx))

@@ -12,6 +12,7 @@ pub struct ParsedFrontmatter {
     pub title: Option<String>,
     pub tags: Vec<String>,
     pub created_at: Option<String>,
+    pub confluence_page_id: Option<String>,
 }
 
 /// Returns `None` when the block is malformed or not a mapping.
@@ -187,6 +188,12 @@ pub fn parse_frontmatter(raw: &str, rel_path: &RelPath) -> ParsedFrontmatter {
         title: Some(text("title").unwrap_or(rel_path.file_stem()).to_string()),
         tags,
         created_at: text("created_at").and_then(normalize_timestamp),
+        // YAML reads an ID without quotes as a number.
+        confluence_page_id: text("confluence_page_id").map(str::to_string).or_else(|| {
+            map.get("confluence_page_id")
+                .filter(|value| value.is_number())
+                .map(ToString::to_string)
+        }),
     }
 }
 
@@ -311,5 +318,19 @@ mod tests {
             set_frontmatter_field("---\nupdated_at: old\n---", "updated_at", "new"),
             "---\nupdated_at: new\n---"
         );
+    }
+
+    #[test]
+    fn a_page_id_is_read_with_and_without_quotes() {
+        let page = |value: &str| {
+            parse(&format!("---\nconfluence_page_id: {value}\n---\n")).confluence_page_id
+        };
+        for value in ["98765432101", "'98765432101'", "' 98765432101 '"] {
+            assert_eq!(page(value).as_deref(), Some("98765432101"), "{value}");
+        }
+        // An empty value must not make two files look like the same page.
+        for value in ["", "''", "'  '", "null", "true", "[1]"] {
+            assert_eq!(page(value), None, "{value}");
+        }
     }
 }

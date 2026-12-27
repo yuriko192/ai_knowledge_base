@@ -327,7 +327,7 @@ pub async fn document_version(
             .version_content(&project.slug, &id, &commit)
             .await?;
         let live = state.engine.read_document(&project.slug, &id).await.ok();
-        let webpage = page(
+        let mut webpage = page(
             &state,
             &project,
             None,
@@ -336,6 +336,7 @@ pub async fn document_version(
             false,
         )
         .await;
+        webpage.fixed_content = true;
         // Old versions are shown with their old images.
         let rendered = render_document_html(
             &state.engine,
@@ -465,7 +466,8 @@ pub async fn commit(
             format!("/projects/{}/history", project.summary.id),
         ));
         breadcrumbs.push(Breadcrumb::current(hash.get(..8).unwrap_or(&hash)));
-        let webpage = page(&state, &project, None, breadcrumbs, "Commit", false).await;
+        let mut webpage = page(&state, &project, None, breadcrumbs, "Commit", false).await;
+        webpage.fixed_content = true;
         // Restoring a file says which version of it the page was made with.
         let hashes = state
             .engine

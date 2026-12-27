@@ -9,7 +9,8 @@
     "dev": "pnpm run --parallel \"/^dev:/\"",
     "dev:js": "esbuild src/app.ts src/pages/*.ts --bundle --sourcemap --target=es2022 --outdir=../static/dist --outbase=src --watch=forever",
     "dev:css": "sass styles/app.scss:../static/dist/app.css styles/pages:../static/dist/pages --watch",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "esbuild test/*.test.ts --bundle --platform=node --format=esm --out-extension:.js=.mjs --outdir=../target/frontend-test && node --test \"../target/frontend-test/*.mjs\""
   },
   "dependencies": {
     "@codemirror/collab": "^6.1.1",

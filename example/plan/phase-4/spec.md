@@ -2,7 +2,7 @@
 
 > **Source design**: [`notes.md`](../notes.md) (Sections 2.2 and 5.4, and Section 10 — *Phase 4: File Watcher*)
 > **Builds on**: [`phase-1/spec.md`](../phase-1/spec.md), [`phase-2/spec.md`](../phase-2/spec.md) and [`phase-3/spec.md`](../phase-3/spec.md)
-> **Status**: Not implemented.
+> **Status**: Implemented.
 
 ---
 
@@ -131,7 +131,7 @@ New engine function `scan_outside_changes(slug)`:
 | Project folder renamed | Same project with the same UUID and URLs |
 | `<data_dir>/config.yaml` changed | New settings and a scan of everything. `host` and `port` need a restart. If it is invalid, the last valid settings stay active, and the notice from section 6 shows the error. |
 
-- **Order for renamed projects**: if several projects are due, scan folders that exist before folders that are gone. The new folder then takes over the UUID before the old name is forgotten.
+- **Order for renamed projects**: a folder that is gone is not scanned while a new folder is still waiting. The new folder then takes over the UUID before the old name is forgotten, even if files in it are still being written.
 - **Missing data directory**: if `<data_dir>` itself cannot be read, for example because a drive was removed, nothing is scanned and no project is removed.
 
 ### 3.5 Drafts of Deleted Documents
@@ -180,16 +180,18 @@ The engine keeps a revision: a random ID of this server start and a counter, for
 ### 5.3 Updating a Page
 After a new revision, the browser loads its own address again in the background and replaces only the parts that changed. No additional HTML routes are needed.
 
-The server marks four parts with `data-live` and a hash of their HTML: the issue counters in the top bar, the sidebar, the main content, and the table of contents. A part with the same hash is not touched. This means that a change in another project does not disturb the reader.
+The server marks five parts with `data-live` and a hash of their HTML: the issue counters in the top bar, the sidebar, the main content, the table of contents, and the dialogs of a document page. A part with the same hash is not touched. This means that a change in another project does not disturb the reader.
 
 | Part | Not replaced while |
 | --- | --- |
 | Sidebar | An item is being dragged or a menu in it is open. It is replaced afterwards. |
 | Main content | A dialog or rename field is open, a form has changed values, or text is selected |
+| Dialogs | A dialog or rename field is open. They are replaced afterwards. |
 
 If the main content cannot be replaced, a bar appears above it: `This page has changed.` **Reload**. The user decides when.
 
 - Scroll position and collapsed folders stay. Relative times, the move dialog and the rename field are set up again after the replacement.
+- **Different kind of page**: if the new page needs other styles, scripts or parts, for example because a broken project was fixed, the browser reloads it completely. The conditions for replacing the main content apply here too.
 - Only one request runs at a time. If a newer revision arrives meanwhile, the page is loaded once more.
 - **Page is gone** (`404`): the content stays readable, and the bar says `This document was deleted.` or `This page no longer exists.` with a link to the project, or to the dashboard if the project is gone.
 - Changes in the app are shown in other tabs in the same way.
@@ -202,6 +204,7 @@ If the main content cannot be replaced, a bar appears above it: `This page has c
 The watcher can fail to start or stop later, for example when the system limit for watched folders is reached (`MaxFilesWatch`).
 
 - The server keeps running. Every page shows a notice: `Changes made outside the app are not noticed automatically: <reason>. Click Rescan after you change files.`
+- A single folder that cannot be watched, for example without permission to read it, is only logged. The other folders are still watched.
 - For `MaxFilesWatch`, the notice names the setting `fs.inotify.max_user_watches`.
 - The app tries again every 60 seconds. After a successful start it scans everything, and the notice disappears.
 - The check of open drafts every 2 seconds (`check_open_drafts`, Phase 3 spec, section 6.4) runs only during this time. Otherwise the watcher replaces it. The note then appears after about 5 seconds instead of 2. **Save to Live** still compares the file first, so it cannot replace an unseen version.

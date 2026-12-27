@@ -322,9 +322,7 @@ function initMoveModal(root: ParentNode): void {
     modal.setAttribute("hidden", "");
   };
 
-  document.querySelectorAll<HTMLElement>("[data-open-move-modal]").forEach((btn) => {
-    btn.addEventListener("click", openModal);
-  });
+  modal.addEventListener("move:open", openModal);
 
   modal.querySelectorAll<HTMLElement>("[data-close-move-modal]").forEach((btn) => {
     btn.addEventListener("click", closeModal);
@@ -332,13 +330,6 @@ function initMoveModal(root: ParentNode): void {
 
   modal.addEventListener("click", (event: MouseEvent) => {
     if (event.target === modal) {
-      closeModal();
-    }
-  });
-
-  document.addEventListener("keydown", (event: KeyboardEvent) => {
-    if (event.key === "Escape" && !modal.hasAttribute("hidden")) {
-      event.preventDefault();
       closeModal();
     }
   });
@@ -361,6 +352,26 @@ function initMoveModal(root: ParentNode): void {
 
   loadProjectSubprojects(true);
 }
+
+// On the document, because a live update can replace the button and the dialog separately.
+document.addEventListener("click", (event: MouseEvent) => {
+  const target = event.target as HTMLElement | null;
+  if (target?.closest("[data-open-move-modal]")) {
+    document.querySelector("[data-move-modal]")?.dispatchEvent(new CustomEvent("move:open"));
+  }
+});
+
+document.addEventListener("keydown", (event: KeyboardEvent) => {
+  const modal = document.querySelector<HTMLElement>("[data-move-modal]:not([hidden])");
+  if (event.key === "Escape" && modal) {
+    event.preventDefault();
+    modal.setAttribute("hidden", "");
+  }
+});
+
+document.addEventListener("live:replaced", () => {
+  initMoveModal(document);
+});
 
 document.addEventListener("DOMContentLoaded", () => {
   initMoveModal(document);

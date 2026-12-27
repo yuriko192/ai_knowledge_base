@@ -12,6 +12,7 @@ diffy = "0.5"
 clap = { version = "4", features = ["derive", "env"] }
 jiff = { version = "0.2", features = ["serde"] }
 maud = { version = "0.27", features = ["axum"] }
+notify = "9"
 pulldown-cmark = "0.13"
 rusqlite = { version = "0.37", features = ["bundled"] }
 rust-embed = "8"
