@@ -5,12 +5,12 @@ use std::{
 };
 
 use rusqlite::{Connection, params};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex, OwnedMutexGuard, RwLock};
 
 use crate::{
     config::{
-        ProjectConfig, RootConfig, SubprojectConfig, load_or_create_root_config, load_root_config,
-        save_project_config,
+        ProjectConfig, RootConfig, SubprojectConfig, load_or_create_root_config,
+        load_project_config, load_root_config, save_project_config,
     },
     db::{ensure_project_id, open_global_db, utc_now_rfc3339},
     discovery::{
@@ -39,6 +39,22 @@ pub struct KnowledgeEngine {
     projects: RwLock<BTreeMap<String, DiscoveredProject>>,
     slug_to_id: RwLock<BTreeMap<String, String>>,
     id_to_slug: RwLock<BTreeMap<String, String>>,
+}
+
+/// Replaces a project after a scan. The write lock moves to the new handle, because a change that
+/// started with the old one may still be running.
+fn replace_project(
+    projects: &mut BTreeMap<String, DiscoveredProject>,
+    mut refreshed: DiscoveredProject,
+) {
+    if let Some(old) = projects
+        .get(&refreshed.slug)
+        .and_then(|p| p.handle.as_ref())
+        && let Some(new) = refreshed.handle.as_mut().and_then(Arc::get_mut)
+    {
+        new.write_lock = Arc::clone(&old.write_lock);
+    }
+    projects.insert(refreshed.slug.clone(), refreshed);
 }
 
 fn sync_project_registry(
@@ -119,7 +135,11 @@ impl KnowledgeEngine {
             *self.root_config.write().await = new_root_cfg;
         }
         {
-            *self.projects.write().await = new_projects;
+            let mut projects = self.projects.write().await;
+            projects.retain(|slug, _| new_projects.contains_key(slug));
+            for refreshed in new_projects.into_values() {
+                replace_project(&mut projects, refreshed);
+            }
         }
         {
             *self.slug_to_id.write().await = new_slug_to_id;
@@ -232,6 +252,26 @@ impl KnowledgeEngine {
         }
     }
 
+    /// Takes the write lock and returns the handle that is current once the lock is held, because
+    /// the change that held it before may have replaced the handle.
+    async fn lock_project(&self, slug: &str) -> Result<(Arc<ProjectHandle>, OwnedMutexGuard<()>)> {
+        let mut handle = self.get_project_handle(slug).await?;
+        loop {
+            let guard = Arc::clone(&handle.write_lock).lock_owned().await;
+            let current = self.get_project_handle(slug).await?;
+            if Arc::ptr_eq(&handle.write_lock, &current.write_lock) {
+                return Ok((current, guard));
+            }
+            handle = current;
+        }
+    }
+
+    async fn rescan_project(&self, handle: &ProjectHandle) {
+        let root_cfg = self.root_config.read().await.clone();
+        let refreshed = discover_project(&root_cfg, &handle.root_dir, &handle.slug);
+        replace_project(&mut *self.projects.write().await, refreshed);
+    }
+
     pub async fn get_project_config(&self, slug: &str) -> Result<ProjectConfig> {
         let handle = self.get_project_handle(slug).await?;
         Ok(handle.config.clone())
@@ -307,12 +347,11 @@ impl KnowledgeEngine {
         raw_relative_path: &str,
         display_name: Option<String>,
     ) -> Result<SubprojectInfo> {
-        let handle = self.get_project_handle(project_slug).await?;
         let rel = RelPath::parse(raw_relative_path.trim())?;
+        let (handle, _write_guard) = self.lock_project(project_slug).await?;
         let target_dir = rel.join_fs(&handle.root_dir);
         ensure_within_root(&handle.root_dir, &target_dir)?;
-
-        let _write_guard = handle.write_lock.lock().await;
+        let mut config = load_project_config(&handle.root_dir)?;
         validate_new_subproject_dir(&target_dir, &rel, project_slug)?;
 
         std::fs::create_dir_all(&target_dir)
@@ -324,22 +363,16 @@ impl KnowledgeEngine {
 
         {
             let mut conn = handle.conn.lock().await;
-            let on_disk = walk_subprojects(&handle.root_dir)?;
-            sync_subprojects_table(&mut conn, &on_disk, &handle.config)?;
+            let on_disk = walk_subprojects(&handle.root_dir);
+            sync_subprojects_table(&mut conn, &on_disk, &config)?;
         }
 
         if let Some(name) = trimmed_name {
-            let mut updated_cfg = handle.config.clone();
-            updated_cfg
+            config
                 .subprojects
                 .insert(rel.as_str().to_string(), SubprojectConfig { name });
-            save_project_config(&handle.root_dir, &updated_cfg)?;
-            let root_cfg = self.root_config.read().await.clone();
-            let refreshed = discover_project(&root_cfg, &handle.root_dir, project_slug);
-            self.projects
-                .write()
-                .await
-                .insert(project_slug.to_string(), refreshed);
+            save_project_config(&handle.root_dir, &config)?;
+            self.rescan_project(&handle).await;
         }
 
         let updated_subs = self.list_subprojects(project_slug).await?;
@@ -356,9 +389,11 @@ impl KnowledgeEngine {
     ) -> Result<ProjectConfig> {
         let trimmed = new_name.trim();
         validate_name("project", trimmed)?;
-        let mut cfg = self.get_project_config(project_slug).await?;
-        cfg.name = trimmed.to_string();
-        self.update_project_config(project_slug, cfg).await
+        let (handle, _write_guard) = self.lock_project(project_slug).await?;
+        let mut config = load_project_config(&handle.root_dir)?;
+        config.name = trimmed.to_string();
+        self.apply_project_config(&handle, &config).await?;
+        Ok(config)
     }
 
     pub async fn rename_subproject(
@@ -370,8 +405,8 @@ impl KnowledgeEngine {
         let trimmed = new_name.trim();
         validate_name("subproject", trimmed)?;
 
-        let handle = self.get_project_handle(project_slug).await?;
-        let _write_guard = handle.write_lock.lock().await;
+        let (handle, _write_guard) = self.lock_project(project_slug).await?;
+        let mut config = load_project_config(&handle.root_dir)?;
         let rel_path = {
             let conn = handle.conn.lock().await;
             let rel_path = find_subproject(&conn, subproject_id)?.relative_path;
@@ -382,21 +417,14 @@ impl KnowledgeEngine {
             rel_path
         };
 
-        let mut updated_cfg = handle.config.clone();
-        updated_cfg.subprojects.insert(
+        config.subprojects.insert(
             rel_path,
             SubprojectConfig {
                 name: trimmed.to_string(),
             },
         );
-        save_project_config(&handle.root_dir, &updated_cfg)?;
-
-        let root_cfg = self.root_config.read().await.clone();
-        let refreshed = discover_project(&root_cfg, &handle.root_dir, project_slug);
-        self.projects
-            .write()
-            .await
-            .insert(project_slug.to_string(), refreshed);
+        save_project_config(&handle.root_dir, &config)?;
+        self.rescan_project(&handle).await;
 
         self.get_subproject(project_slug, subproject_id).await
     }
@@ -406,8 +434,7 @@ impl KnowledgeEngine {
         project_slug: &str,
         mut updated: ProjectConfig,
     ) -> Result<ProjectConfig> {
-        let handle = self.get_project_handle(project_slug).await?;
-        let _write_guard = handle.write_lock.lock().await;
+        let (handle, _write_guard) = self.lock_project(project_slug).await?;
 
         updated.name = updated.name.trim().to_string();
         updated.default_confluence_profile = updated
@@ -417,24 +444,25 @@ impl KnowledgeEngine {
 
         // Preserve existing embeddings override if caller omitted it.
         if updated.embeddings.is_none() {
-            updated.embeddings = handle.config.embeddings.clone();
+            updated.embeddings = load_project_config(&handle.root_dir)?.embeddings;
         }
 
-        // Remove empty subproject names? Keep validate enforcing non-empty.
-        save_project_config(&handle.root_dir, &updated)?;
-
-        let root_cfg = self.root_config.read().await.clone();
-        let refreshed = discover_project(&root_cfg, &handle.root_dir, project_slug);
-        {
-            let global_conn = self.global_db.lock().await;
-            ensure_project_id(&global_conn, &refreshed.slug, &refreshed.name)?;
-        }
-        self.projects
-            .write()
-            .await
-            .insert(project_slug.to_string(), refreshed);
-
+        self.apply_project_config(&handle, &updated).await?;
         Ok(updated)
+    }
+
+    /// The caller holds the write lock of the project.
+    async fn apply_project_config(
+        &self,
+        handle: &ProjectHandle,
+        config: &ProjectConfig,
+    ) -> Result<()> {
+        // Remove empty subproject names? Keep validate enforcing non-empty.
+        save_project_config(&handle.root_dir, config)?;
+        self.rescan_project(handle).await;
+        let global_conn = self.global_db.lock().await;
+        ensure_project_id(&global_conn, &handle.slug, &config.name)?;
+        Ok(())
     }
 
     pub async fn list_documents(
@@ -445,6 +473,9 @@ impl KnowledgeEngine {
     ) -> Result<Vec<DocumentRecord>> {
         let handle = self.get_project_handle(project_slug).await?;
         let conn = handle.conn.lock().await;
+        if let Some(id) = subproject_id {
+            find_subproject(&conn, id)?;
+        }
         doc_list(&conn, subproject_id, recursive)
     }
 
@@ -464,10 +495,15 @@ impl KnowledgeEngine {
         rel_path: &str,
         content: &str,
     ) -> Result<DocumentWriteResult> {
-        let handle = self.get_project_handle(project_slug).await?;
-        let _write_guard = handle.write_lock.lock().await;
+        let (handle, _write_guard) = self.lock_project(project_slug).await?;
         let mut conn = handle.conn.lock().await;
-        doc_create(&handle.root_dir, &mut conn, rel_path, content)
+        doc_create(
+            &handle.root_dir,
+            &mut conn,
+            &handle.config,
+            rel_path,
+            content,
+        )
     }
 
     pub async fn update_document(
@@ -476,8 +512,7 @@ impl KnowledgeEngine {
         doc_ref: &str,
         content: &str,
     ) -> Result<DocumentWriteResult> {
-        let handle = self.get_project_handle(project_slug).await?;
-        let _write_guard = handle.write_lock.lock().await;
+        let (handle, _write_guard) = self.lock_project(project_slug).await?;
         let mut conn = handle.conn.lock().await;
         doc_update(&handle.root_dir, &mut conn, doc_ref, content)
     }
@@ -488,11 +523,16 @@ impl KnowledgeEngine {
         doc_ref: &str,
         new_title: &str,
     ) -> Result<DocumentRecord> {
-        let handle = self.get_project_handle(project_slug).await?;
-        let _write_guard = handle.write_lock.lock().await;
+        let (handle, _write_guard) = self.lock_project(project_slug).await?;
         let mut conn = handle.conn.lock().await;
         let old_rel_path = resolve_document_row(&conn, doc_ref)?.rel_path;
-        let renamed = doc_rename(&handle.root_dir, &mut conn, doc_ref, new_title)?;
+        let renamed = doc_rename(
+            &handle.root_dir,
+            &mut conn,
+            &handle.config,
+            doc_ref,
+            new_title,
+        )?;
         sync_order_after_move(&handle.root_dir, &old_rel_path, Some(&renamed.rel_path));
         Ok(renamed)
     }
@@ -503,11 +543,16 @@ impl KnowledgeEngine {
         doc_ref: &str,
         new_rel_path: &str,
     ) -> Result<DocumentRecord> {
-        let handle = self.get_project_handle(project_slug).await?;
-        let _write_guard = handle.write_lock.lock().await;
+        let (handle, _write_guard) = self.lock_project(project_slug).await?;
         let mut conn = handle.conn.lock().await;
         let old_rel_path = resolve_document_row(&conn, doc_ref)?.rel_path;
-        let moved = doc_move(&handle.root_dir, &mut conn, doc_ref, new_rel_path)?;
+        let moved = doc_move(
+            &handle.root_dir,
+            &mut conn,
+            &handle.config,
+            doc_ref,
+            new_rel_path,
+        )?;
         sync_order_after_move(&handle.root_dir, &old_rel_path, Some(&moved.rel_path));
         Ok(moved)
     }
@@ -525,20 +570,16 @@ impl KnowledgeEngine {
                 .await;
         }
 
-        let src_handle = self.get_project_handle(source_project_slug).await?;
-        let dst_handle = self.get_project_handle(target_project_slug).await?;
-
-        let (_lock_first, _lock_second) = if source_project_slug < target_project_slug {
-            (
-                src_handle.write_lock.lock().await,
-                dst_handle.write_lock.lock().await,
-            )
+        let (src_handle, dst_handle, _guards);
+        if source_project_slug < target_project_slug {
+            let (src, src_guard) = self.lock_project(source_project_slug).await?;
+            let (dst, dst_guard) = self.lock_project(target_project_slug).await?;
+            (src_handle, dst_handle, _guards) = (src, dst, [src_guard, dst_guard]);
         } else {
-            (
-                dst_handle.write_lock.lock().await,
-                src_handle.write_lock.lock().await,
-            )
-        };
+            let (dst, dst_guard) = self.lock_project(target_project_slug).await?;
+            let (src, src_guard) = self.lock_project(source_project_slug).await?;
+            (src_handle, dst_handle, _guards) = (src, dst, [src_guard, dst_guard]);
+        }
 
         let source_doc = {
             let src_conn = src_handle.conn.lock().await;
@@ -550,6 +591,7 @@ impl KnowledgeEngine {
             doc_create(
                 &dst_handle.root_dir,
                 &mut dst_conn,
+                &dst_handle.config,
                 new_rel_path,
                 &source_doc.content,
             )?
@@ -584,8 +626,7 @@ impl KnowledgeEngine {
         project_slug: &str,
         doc_ref: &str,
     ) -> Result<DocumentRecord> {
-        let handle = self.get_project_handle(project_slug).await?;
-        let _write_guard = handle.write_lock.lock().await;
+        let (handle, _write_guard) = self.lock_project(project_slug).await?;
         let mut conn = handle.conn.lock().await;
         let deleted = doc_delete(&handle.root_dir, &mut conn, doc_ref)?;
         sync_order_after_move(&handle.root_dir, &deleted.rel_path, None);
@@ -601,8 +642,7 @@ impl KnowledgeEngine {
         parent: Option<&str>,
         paths: &[String],
     ) -> Result<Vec<String>> {
-        let handle = self.get_project_handle(project_slug).await?;
-        let _write_guard = handle.write_lock.lock().await;
+        let (handle, _write_guard) = self.lock_project(project_slug).await?;
         let conn = handle.conn.lock().await;
         let subprojects = list_subprojects_from_db(&conn)?;
         let parent_path = match parent {
@@ -869,6 +909,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn saved_documents_use_unix_line_endings() {
+        let f = Fixture::new().await;
+        let doc = f.create("a.md", "---\r\nk: 1\r\n---\r\none\r\n").await;
+        assert!(!f.read("proj/a.md").contains('\r'));
+        f.engine
+            .update_document("proj", &doc.id, "---\nk: 1\n---\r\ntwo\r\n")
+            .await
+            .unwrap();
+        assert!(!f.read("proj/a.md").contains('\r'));
+
+        fs::write(f.path("proj/a.md"), "outside\r\n").unwrap();
+        f.engine.refresh_all().await.unwrap();
+        assert_eq!(f.read("proj/a.md"), "outside\r\n");
+        f.engine
+            .move_document("proj", &doc.id, "b.md")
+            .await
+            .unwrap();
+        assert_eq!(f.read("proj/b.md"), "outside\n");
+        f.assert_consistent("proj").await;
+    }
+
+    #[tokio::test]
     async fn malformed_frontmatter_does_not_block_a_save() {
         let f = Fixture::new().await;
         let broken = "---\ntitle: [broken\n---\nbody";
@@ -1034,8 +1096,6 @@ mod tests {
         f.assert_consistent("proj").await;
     }
 
-    // EXPECTED FAILURE (phase 1 spec 6.2): fails on case-insensitive filesystems.
-    // Ask the user before you change the code, the spec or this test.
     #[tokio::test]
     async fn a_case_only_rename_works_for_non_ascii_names() {
         let f = Fixture::new().await;
@@ -1119,8 +1179,6 @@ mod tests {
         assert_eq!(list(None, true).await.len(), 4);
     }
 
-    // EXPECTED FAILURE (phase 1 spec 9): an empty list is returned.
-    // Ask the user before you change the code, the spec or this test.
     #[tokio::test]
     async fn listing_an_unknown_subproject_is_an_error() {
         let f = Fixture::new().await;
@@ -1189,8 +1247,6 @@ mod tests {
         );
     }
 
-    // EXPECTED FAILURE (phase 1 spec 4.2): the folder name is stored until a rescan.
-    // Ask the user before you change the code, the spec or this test.
     #[tokio::test]
     async fn a_document_in_a_configured_folder_uses_its_display_name() {
         let f = Fixture::new().await;
@@ -1204,8 +1260,6 @@ mod tests {
         assert_eq!(f.subproject("billing").await.name, "Billing Service");
     }
 
-    // EXPECTED FAILURE (phase 1 spec 6.2): the second rename overwrites the first.
-    // Ask the user before you change the code, the spec or this test.
     #[tokio::test]
     async fn simultaneous_renames_are_all_saved() {
         let f = Fixture::new().await;

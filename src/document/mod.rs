@@ -7,6 +7,6 @@ pub use document::{
     resolve_document_row, update_document, updated_at_after_outside_edit,
 };
 pub use frontmatter::{
-    ParsedFrontmatter, compute_blob_hash, has_frontmatter_field, parse_frontmatter,
-    set_frontmatter_field, split_frontmatter,
+    ParsedFrontmatter, compute_blob_hash, has_frontmatter_field, normalize_newlines,
+    parse_frontmatter, set_frontmatter_field, split_frontmatter,
 };

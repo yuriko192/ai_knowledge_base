@@ -2,7 +2,7 @@
 
 > **Source design**: [`notes.md`](../notes.md) (Section 10 — *Phase 2: Automated Project Health Recovery*)
 > **Builds on**: [`phase-1/spec.md`](../phase-1/spec.md)
-> **Status**: Planned
+> **Status**: Planned. Section 2.1 (step 1 of the implementation order) is implemented.
 
 ---
 
@@ -31,24 +31,25 @@ Phase 1 reports broken projects and leaves the repair to the user. Phase 2 adds 
 ## 2. Issues & Recovery Actions
 
 ### 2.1 Fix First: Unavailable Databases Are Reported as Corrupted
-Phase 1 reports every failure to open `knowledge.db` as `CorruptedDatabase`. This was reproduced with the current build:
+**Implemented.** Before that, every failure to open `knowledge.db` was reported as `CorruptedDatabase`:
 
-| Cause | Reported now | Would a rebuild be right? |
+| Cause | Reported before | Would a rebuild be right? |
 | --- | --- | --- |
 | File is not a database | `corrupted_database` | Yes |
 | `documents` table is missing | `corrupted_database` | Yes |
 | Another process holds a lock | `corrupted_database` | No, the database is healthy |
 | No permission to open the file | `corrupted_database` | No, the cause is the permission |
 | `schema_version` is newer than supported | `corrupted_database` | No, a newer app version can still read it |
+| File is read-only | `healthy`, or `corrupted_database` if the scan had something to write | No, the cause is the permission |
 
-Add `HealthIssueCode::DatabaseUnavailable` (`database_unavailable`, severity `Error`) and `EngineError::DatabaseUnavailable`:
+`HealthIssueCode::DatabaseUnavailable` (`database_unavailable`, severity `Error`) and `EngineError::DatabaseUnavailable` separate the two:
 
-- **Unavailable**: the SQLite error code is `DatabaseBusy`, `DatabaseLocked`, `PermissionDenied`, `CannotOpen`, `ReadOnly`, `DiskFull` or `SystemIoFailure`, or the schema version is not supported.
+- **Unavailable**: the SQLite error code is `DatabaseBusy`, `DatabaseLocked`, `PermissionDenied`, `CannotOpen`, `ReadOnly`, `DiskFull` or `SystemIoFailure`, the file can only be opened read-only, or the schema version is not supported.
 - **Corrupted**: every other failure to open, check, migrate or sync the database.
 
-The check must use the SQLite error code, not the message text. `open_project_db` currently turns the error into a string, so the classification has to happen there. Failures from `sync_subprojects_table` and `reconcile_documents` go through the same classification.
+`classify_db_error` in `db/database.rs` uses the SQLite error code, not the message text. Failures from `open_project_db`, `sync_subprojects_table` and `reconcile_documents` all go through it.
 
-`walk_subprojects` never returns an error, but its unused error branch also reports `CorruptedDatabase`. Change its return type to `Vec<RelPath>` and remove that branch.
+SQLite opens a read-only file without an error, so `open_project_db` also checks `is_readonly`. The project is locked like any other with an unavailable database.
 
 ### 2.2 Actions on an Issue
 Discovery decides which actions an issue offers. The Web UI and API only show and accept those.
@@ -190,12 +191,12 @@ All other failures use existing variants: `ProjectNotFound`, `ProjectUnhealthy`,
 
 Each step is one commit and leaves the app working. No new dependency and no schema migration is needed (`schema_version` stays `2`).
 
-1. **Classify database errors**: `error.rs`, `db/database.rs`, `discovery/health.rs`, `discovery/discovery.rs`, and the `walk_subprojects` call in `engine.rs`.
+1. **Classify database errors** (done): `error.rs`, `db/database.rs`, `discovery/health.rs`, `discovery/discovery.rs`, and the `walk_subprojects` call in `engine.rs`.
 2. **Add `RecoveryAction` and `HealthIssue.actions`**: `discovery/health.rs`, `discovery/discovery.rs`.
 3. **Add the recovery engine**: new `discovery/recovery.rs` with the file operations; `recovery_lock` and `recover_project` in `engine.rs`; a no-overwrite write in `config/io.rs`.
 4. **Add the route**: `server/api.rs`, `server/server.rs`.
 5. **Add the buttons**: `views/components.rs`, `views/layout.rs`, `views/project.rs`, `_components.scss`.
-6. **Update documents**: status in `README.md` and in this file; `DatabaseUnavailable` in `notes.md` section 2.2 and in the Phase 1 spec, sections 4.1, 4.2 and 9.
+6. **Update documents**: status in `README.md` and in this file.
 
 ---
 
@@ -212,7 +213,7 @@ Check these against a running server with a throwaway data directory. Following 
    - A document with a UUID in its frontmatter keeps its URL.
    - If the rebuild fails, the original files are back under their original names and the page shows the error.
 3. **Unavailable database**
-   - A locked database, one without read permission, and one with a newer `schema_version` show `database_unavailable` and no rebuild button.
+   - A locked database, one without read permission, a read-only one, and one with a newer `schema_version` show `database_unavailable` and no rebuild button.
    - A rebuild request sent directly to the API for these returns `503` and does not touch the file.
    - After the lock is released, **Rescan** loads the project.
 4. **Missing subproject**

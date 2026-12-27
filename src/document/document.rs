@@ -6,10 +6,11 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::{
-    config::write_bytes_atomic,
+    config::{ProjectConfig, write_bytes_atomic},
     db::utc_now_rfc3339,
     document::frontmatter::{
-        compute_blob_hash, has_frontmatter_field, parse_frontmatter, set_frontmatter_field,
+        compute_blob_hash, has_frontmatter_field, normalize_newlines, parse_frontmatter,
+        set_frontmatter_field,
     },
     error::{EngineError, Result},
     path::{RelPath, ensure_within_root},
@@ -250,6 +251,7 @@ pub fn read_document(
 /// Adds any missing subproject rows down to `rel` and returns the id of `rel`.
 fn ensure_subproject_rows(
     tx: &rusqlite::Transaction<'_>,
+    config: &ProjectConfig,
     rel: &RelPath,
     now: &str,
 ) -> Result<Option<String>> {
@@ -269,7 +271,7 @@ fn ensure_subproject_rows(
                 tx.execute(
                     "INSERT INTO subprojects (id, parent_id, name, relative_path, created_at, updated_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-                    params![id, parent_id, anc.file_name(), anc.as_str(), now],
+                    params![id, parent_id, config.subproject_name(&anc), anc.as_str(), now],
                 )?;
                 id
             }
@@ -312,6 +314,19 @@ fn validate_free_in_db(
     Ok(())
 }
 
+/// Whether both paths name one file that differs only in letter case, which happens on
+/// case-insensitive filesystems. The names are compared too, because a symlink can also resolve to
+/// the same file.
+fn is_case_variant_of_same_file(old_path: &Path, new_path: &Path) -> bool {
+    let lowercase = |path: &Path| path.to_string_lossy().to_lowercase();
+    old_path != new_path
+        && lowercase(old_path) == lowercase(new_path)
+        && matches!(
+            (old_path.canonicalize(), new_path.canonicalize()),
+            (Ok(old), Ok(new)) if old == new
+        )
+}
+
 fn validate_move_source(old_path: &Path, old_rel: &RelPath) -> Result<()> {
     if !old_path.exists() {
         return Err(EngineError::DocumentNotFound(old_rel.as_str().to_string()));
@@ -322,6 +337,7 @@ fn validate_move_source(old_path: &Path, old_rel: &RelPath) -> Result<()> {
 pub fn create_document(
     project_root: &Path,
     conn: &mut Connection,
+    config: &ProjectConfig,
     raw_rel_path: &str,
     content: &str,
 ) -> Result<DocumentWriteResult> {
@@ -339,6 +355,7 @@ pub fn create_document(
         ensure_within_root(project_root, &dir)?;
     }
 
+    let content = &normalize_newlines(content);
     let fm = parse_frontmatter(content, &rel);
     let title = fm.title.unwrap_or_else(|| rel.file_stem().to_string());
     let tags = fm.tags;
@@ -361,7 +378,7 @@ pub fn create_document(
     validate_free_in_db(&tx, "document", &rel, None)?;
 
     let subproject_id = match &parent_rel {
-        Some(p) => ensure_subproject_rows(&tx, p, &now)?,
+        Some(p) => ensure_subproject_rows(&tx, config, p, &now)?,
         None => None,
     };
 
@@ -407,6 +424,7 @@ pub fn update_document(
     let target = rel.join_fs(project_root);
     ensure_within_root(project_root, &target)?;
 
+    let content = &normalize_newlines(content);
     let new_hash = compute_blob_hash(content);
     if new_hash == record.hash {
         return Ok(DocumentWriteResult {
@@ -487,6 +505,7 @@ fn file_stem_from_title(title: &str) -> Result<String> {
 pub fn rename_document(
     project_root: &Path,
     conn: &mut Connection,
+    config: &ProjectConfig,
     doc_ref: &str,
     new_title: &str,
 ) -> Result<DocumentRecord> {
@@ -498,22 +517,31 @@ pub fn rename_document(
         Some((dir, _)) => format!("{dir}/{stem}.md"),
         None => format!("{stem}.md"),
     };
-    relocate_document(project_root, conn, record, &new_rel_path, Some(title))
+    relocate_document(
+        project_root,
+        conn,
+        config,
+        record,
+        &new_rel_path,
+        Some(title),
+    )
 }
 
 pub fn move_document(
     project_root: &Path,
     conn: &mut Connection,
+    config: &ProjectConfig,
     doc_ref: &str,
     new_raw_rel_path: &str,
 ) -> Result<DocumentRecord> {
     let record = resolve_document_row(conn, doc_ref)?;
-    relocate_document(project_root, conn, record, new_raw_rel_path, None)
+    relocate_document(project_root, conn, config, record, new_raw_rel_path, None)
 }
 
 fn relocate_document(
     project_root: &Path,
     conn: &mut Connection,
+    config: &ProjectConfig,
     record: DocumentRecord,
     new_raw_rel_path: &str,
     new_title: Option<&str>,
@@ -533,7 +561,7 @@ fn relocate_document(
 
     validate_move_source(&old_path, &old_rel)?;
 
-    let case_only = !same_path && old_rel.as_str().eq_ignore_ascii_case(new_rel.as_str());
+    let case_only = is_case_variant_of_same_file(&old_path, &new_path);
     if !case_only && !same_path {
         validate_free_on_disk("destination", &new_path, &new_rel)?;
     }
@@ -541,7 +569,8 @@ fn relocate_document(
     let original = std::fs::read_to_string(&old_path)
         .map_err(|e| EngineError::io_path(old_path.display().to_string(), e))?;
     let now = utc_now_rfc3339();
-    let mut content = original.clone();
+    let normalized = normalize_newlines(&original);
+    let mut content = normalized.clone();
     if let Some(title) = new_title
         && (has_frontmatter_field(&original, "title") || new_rel.file_stem() != title)
     {
@@ -553,7 +582,7 @@ fn relocate_document(
             });
         }
     }
-    if same_path && content == original {
+    if same_path && content == normalized {
         return Ok(record);
     }
     if has_frontmatter_field(&original, "updated_at") {
@@ -579,7 +608,7 @@ fn relocate_document(
     }
 
     let new_subproject_id = match &new_parent {
-        Some(p) => ensure_subproject_rows(&tx, p, &now)?,
+        Some(p) => ensure_subproject_rows(&tx, config, p, &now)?,
         None => None,
     };
 

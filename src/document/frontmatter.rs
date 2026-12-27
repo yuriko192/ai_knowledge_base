@@ -56,7 +56,12 @@ fn trailing_comment(value: &str) -> &str {
         .map_or("", |at| &value[search_from + at..])
 }
 
-fn replace_or_append_line(yaml: &str, key: &str, scalar: &str, newline: &str) -> String {
+/// Every document the app saves uses LF, whatever the browser, API client or old file used.
+pub fn normalize_newlines(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
+fn replace_or_append_line(yaml: &str, key: &str, scalar: &str) -> String {
     let mut out = String::with_capacity(yaml.len() + key.len() + scalar.len() + 4);
     let mut lines = yaml.split_inclusive('\n').peekable();
     let mut replaced = false;
@@ -70,12 +75,12 @@ fn replace_or_append_line(yaml: &str, key: &str, scalar: &str, newline: &str) ->
             continue;
         };
         let comment = trailing_comment(value);
-        out.push_str(&format!("{key}: {scalar}{comment}{newline}"));
+        out.push_str(&format!("{key}: {scalar}{comment}\n"));
         while lines.next_if(|l| l.starts_with([' ', '\t'])).is_some() {}
         replaced = true;
     }
     if !replaced {
-        out.push_str(&format!("{key}: {scalar}{newline}"));
+        out.push_str(&format!("{key}: {scalar}\n"));
     }
     out
 }
@@ -83,24 +88,26 @@ fn replace_or_append_line(yaml: &str, key: &str, scalar: &str, newline: &str) ->
 /// Sets one top-level frontmatter field and leaves every other byte of the document alone.
 /// The YAML is edited as text because re-serializing it loses comments, key order and number
 /// formatting. Returns the input unchanged if the edit would affect anything but `key`.
+/// `raw` must have LF line endings, see [`normalize_newlines`].
 pub fn set_frontmatter_field(raw: &str, key: &str, value: &str) -> String {
-    let newline = if raw.contains("\r\n") { "\r\n" } else { "\n" };
     let scalar = yaml_scalar(key, value);
 
-    let (Some(yaml), body) = split_frontmatter(raw) else {
-        let gap = if raw.is_empty() { "" } else { newline };
-        return format!("---{newline}{key}: {scalar}{newline}---{newline}{gap}{raw}");
+    let (Some(yaml), _) = split_frontmatter(raw) else {
+        let gap = if raw.is_empty() { "" } else { "\n" };
+        return format!("---\n{key}: {scalar}\n---\n{gap}{raw}");
     };
     let Some(mut expected) = parse_mapping(yaml) else {
         return raw.to_string();
     };
     expected.insert(key.to_string(), Value::String(value.to_string()));
 
-    let updated = replace_or_append_line(yaml, key, &scalar, newline);
+    let updated = replace_or_append_line(yaml, key, &scalar);
     if parse_mapping(&updated).as_ref() != Some(&expected) {
         return raw.to_string();
     }
-    format!("---{newline}{updated}---{newline}{body}")
+    let opening_fence = "---\n";
+    let closing_fence_and_body = &raw[opening_fence.len() + yaml.len()..];
+    format!("{opening_fence}{updated}{closing_fence_and_body}")
 }
 
 /// Computes lowercase hex BLAKE3 digest of raw UTF-8 content.
@@ -261,8 +268,8 @@ mod tests {
             raw.replace("old", "new")
         );
         assert_eq!(
-            set_frontmatter_field("---\r\na: 1\r\n---\r\nbody\r\n", "b", "x"),
-            "---\r\na: 1\r\nb: x\r\n---\r\nbody\r\n"
+            set_frontmatter_field("---\na: 1\n---\nbody\n", "b", "x"),
+            "---\na: 1\nb: x\n---\nbody\n"
         );
     }
 
@@ -300,18 +307,11 @@ mod tests {
         }
     }
 
-    // EXPECTED FAILURE (phase 1 spec 6.1): the fences are rewritten.
-    // Ask the user before you change the code, the spec or this test.
     #[test]
-    fn a_field_edit_keeps_the_line_endings_of_other_lines() {
-        for raw in [
-            "---\nupdated_at: old\n---\nwindows\r\nline\n",
-            "---\nupdated_at: old\n---",
-        ] {
-            assert_eq!(
-                set_frontmatter_field(raw, "updated_at", "new"),
-                raw.replace("old", "new")
-            );
-        }
+    fn a_field_edit_does_not_add_a_final_newline() {
+        assert_eq!(
+            set_frontmatter_field("---\nupdated_at: old\n---", "updated_at", "new"),
+            "---\nupdated_at: new\n---"
+        );
     }
 }

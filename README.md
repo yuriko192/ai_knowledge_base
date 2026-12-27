@@ -98,7 +98,7 @@ Development is organized into 12 incremental phases so the base Web UI ships in 
 | Phase | Focus | Spec / Status |
 | --- | --- | --- |
 | **Phase 1** | Core Storage, Discovery & Base Web UI | [`plan/phase-1/spec.md`](example/plan/phase-1/spec.md) — Implemented |
-| **Phase 2** | Automated Project Health Recovery | [`plan/phase-2/spec.md`](example/plan/phase-2/spec.md) — Planned |
+| **Phase 2** | Automated Project Health Recovery | [`plan/phase-2/spec.md`](example/plan/phase-2/spec.md) — Planned (database error classification is done) |
 | **Phase 3** | Confluence-Flavored Markdown (CFM) Renderer | Planned |
 | **Phase 4** | Merkle DAG History, Concurrency, Drafts & Attachments | Planned |
 | **Phase 5** | Auth, Request Signing & Vault Encryption | Planned |

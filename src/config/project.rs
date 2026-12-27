@@ -31,6 +31,12 @@ pub struct SubprojectConfig {
 }
 
 impl ProjectConfig {
+    pub fn subproject_name<'a>(&'a self, rel: &'a RelPath) -> &'a str {
+        self.subprojects
+            .get(rel.as_str())
+            .map_or(rel.file_name(), |sub| sub.name.as_str())
+    }
+
     pub fn validate(&self, path: &Path) -> Result<()> {
         let file = path.display();
         if self.name.trim().is_empty() {

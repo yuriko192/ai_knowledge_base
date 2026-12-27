@@ -142,6 +142,23 @@ fn is_external_url(url: &str) -> bool {
         .any(|prefix| norm.starts_with(prefix))
 }
 
+/// Replaces complete HTML comments with a space. As in browsers, `<!-->` is already a whole comment.
+fn without_comments(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find("<!--") {
+        let after_open = start + "<!".len();
+        let Some(end) = rest[after_open..].find("-->") else {
+            break;
+        };
+        out.push_str(&rest[..start]);
+        out.push(' ');
+        rest = &rest[after_open + end + "-->".len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Detects active script markup such as `<script` tags or inline event handler
 /// attributes (`onerror=`, `onclick=`, `onload=`, etc.) inside raw HTML snippets.
 fn contains_script_markup(raw: &str) -> bool {
@@ -151,10 +168,7 @@ fn contains_script_markup(raw: &str) -> bool {
     }
 
     // Do not flag ordinary prose inside HTML comments (`<!-- ... -->`) for `on*=` attributes.
-    let trimmed = lower.trim_start();
-    if trimmed.starts_with("<!--") && trimmed.trim_end().ends_with("-->") {
-        return false;
-    }
+    let lower = without_comments(&lower);
 
     // Scan for HTML tag attributes starting with `on` followed by ASCII letters and `=`
     let bytes = lower.as_bytes();
@@ -176,7 +190,8 @@ fn contains_script_markup(raw: &str) -> bool {
                 while j < bytes.len() && bytes[j].is_ascii_whitespace() {
                     j += 1;
                 }
-                if alpha_len >= 4 && j < bytes.len() && bytes[j] == b'=' {
+                // `oncut` and `onend` are the shortest handlers. Less would match `once=`.
+                if alpha_len >= 3 && j < bytes.len() && bytes[j] == b'=' {
                     return true;
                 }
             }
@@ -399,8 +414,6 @@ mod tests {
         }
     }
 
-    // EXPECTED FAILURE (phase 1 spec 7): the line is treated as one comment.
-    // Ask the user before you change the code, the spec or this test.
     #[test]
     fn handlers_between_two_comments_are_still_reported() {
         assert!(has_script_warning(
@@ -408,8 +421,6 @@ mod tests {
         ));
     }
 
-    // EXPECTED FAILURE (phase 1 spec 7): names like oncut are not detected.
-    // Ask the user before you change the code, the spec or this test.
     #[test]
     fn handlers_with_short_names_are_reported() {
         assert!(has_script_warning("<input oncut=alert(1)>"));

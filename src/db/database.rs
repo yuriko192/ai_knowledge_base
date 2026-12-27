@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, ErrorCode, MAIN_DB, OpenFlags};
 
 use crate::{
     db::migrations::run_migrations,
@@ -21,7 +21,7 @@ fn format_timestamp(ts: Timestamp) -> String {
     let secs = ts.as_second();
     let millis = ts.subsec_nanosecond().rem_euclid(1_000_000_000) / 1_000_000;
     let rounded = Timestamp::new(secs, millis * 1_000_000).unwrap_or(ts);
-    rounded.to_string()
+    format!("{rounded:.3}")
 }
 
 /// Converts a hand-written timestamp or plain date (read as UTC midnight) to the stored format.
@@ -33,18 +33,43 @@ pub fn normalize_timestamp(raw: &str) -> Option<String> {
     Some(format_timestamp(ts))
 }
 
+/// Separates a database that is only out of reach (locked, no permission, disk full) from a damaged
+/// one, because a healthy file must never be offered for removal. Other errors stay as they are.
+pub fn classify_db_error(db_path: &Path, err: EngineError) -> EngineError {
+    let EngineError::Database(source) = err else {
+        return err;
+    };
+    let db_file = db_path.display();
+    let message = format!("{db_file}: {source}");
+    match source.sqlite_error_code() {
+        Some(
+            ErrorCode::DatabaseBusy
+            | ErrorCode::DatabaseLocked
+            | ErrorCode::PermissionDenied
+            | ErrorCode::CannotOpen
+            | ErrorCode::ReadOnly
+            | ErrorCode::DiskFull
+            | ErrorCode::SystemIoFailure,
+        ) => EngineError::DatabaseUnavailable(message),
+        _ => EngineError::DatabaseCorruption(message),
+    }
+}
+
 /// Opens (or creates) `<project_dir>/knowledge.db`, applies required PRAGMAs,
 /// runs `PRAGMA quick_check(1)`, and applies incremental migrations up to
 /// `CURRENT_SCHEMA_VERSION`.
 pub fn open_project_db(project_dir: &Path) -> Result<Connection> {
     let db_path = project_dir.join(PROJECT_DB_FILE);
+    open_and_migrate(&db_path).map_err(|err| classify_db_error(&db_path, err))
+}
+
+fn open_and_migrate(db_path: &Path) -> Result<Connection> {
     let db_file = db_path.display();
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_CREATE
         | OpenFlags::SQLITE_OPEN_NO_MUTEX;
 
-    let mut conn = Connection::open_with_flags(&db_path, flags)
-        .map_err(|e| EngineError::DatabaseCorruption(format!("{db_file}: {e}")))?;
+    let mut conn = Connection::open_with_flags(db_path, flags)?;
 
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
@@ -52,16 +77,19 @@ pub fn open_project_db(project_dir: &Path) -> Result<Connection> {
          PRAGMA busy_timeout = 5000;
          PRAGMA foreign_keys = OFF;
          PRAGMA temp_store = MEMORY;",
-    )
-    .map_err(|e| EngineError::DatabaseCorruption(format!("{db_file}: {e}")))?;
+    )?;
 
-    let check: String = conn
-        .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
-        .map_err(|e| EngineError::DatabaseCorruption(format!("{db_file}: {e}")))?;
-
+    let check: String = conn.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
     if check != "ok" {
         return Err(EngineError::DatabaseCorruption(format!(
             "{db_file}: quick_check failed: {check}"
+        )));
+    }
+
+    // SQLite silently falls back to read-only access, and then only a later save would fail.
+    if conn.is_readonly(MAIN_DB)? {
+        return Err(EngineError::DatabaseUnavailable(format!(
+            "{db_file}: the file is read-only"
         )));
     }
 
@@ -236,8 +264,6 @@ mod tests {
         assert_eq!(normalize_timestamp("yesterday"), None);
     }
 
-    // EXPECTED FAILURE (phase 1 spec 5.1): trailing zeros of the milliseconds are dropped.
-    // Ask the user before you change the code, the spec or this test.
     #[test]
     fn timestamps_always_have_three_fraction_digits() {
         for (raw, stored) in [
