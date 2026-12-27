@@ -25,6 +25,10 @@
 .commit-files {
   margin-top: 4px;
   font-size: 12.5px;
+
+  > li {
+    padding: 2px 0;
+  }
 }
 
 .commit-file-details {
