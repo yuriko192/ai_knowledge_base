@@ -93,7 +93,7 @@ The root `config.yaml` is not tracked by Git, because it will hold encrypted cre
 
 ## Implementation Roadmap
 
-Development is organized into 12 incremental phases so the base Web UI ships in Phase 1 and serves as the review harness for every subsequent phase:
+Development is organized into 13 incremental phases so the base Web UI ships in Phase 1 and serves as the review harness for every subsequent phase:
 
 | Phase | Focus | Spec / Status |
 | --- | --- | --- |
@@ -109,10 +109,11 @@ Development is organized into 12 incremental phases so the base Web UI ships in 
 | **Phase 10** | Performance: Partial Page Rendering & Sidebar Refresh | Planned |
 | **Phase 11** | Custom Web UI Themes | Planned |
 | **Phase 12** | Zero-Downtime Embedding Model Switching | Planned |
+| **Phase 13** | Symlink Handling | Planned |
 
 ## Documentation
 
-- [`notes.md`](example/plan/notes.md) — Complete system design, security model, Confluence sync workflow, SQLite schema, MCP tool surface, and 12-phase roadmap.
+- [`notes.md`](example/plan/notes.md) — Complete system design, security model, Confluence sync workflow, SQLite schema, MCP tool surface, and 13-phase roadmap.
 - [`plan/phase-1/spec.md`](example/plan/phase-1/spec.md) — Detailed Phase 1 specification (crate layout, CLI, YAML schemas, SQLite migrations, GFM renderer, HTTP routes, and acceptance criteria).
 - [`plan/phase-2/spec.md`](example/plan/phase-2/spec.md) — Phase 2 specification (one-click recovery for broken projects).
 

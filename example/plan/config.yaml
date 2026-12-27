@@ -1,1 +1,6 @@
 name: AI Knowledge
+subprojects:
+  phase-1:
+    name: phase-1
+  phase-2:
+    name: phase-2

@@ -9,7 +9,7 @@
 
 Phase 1 delivers the foundational Rust codebase and **working base Web UI** for `ai_knowledge`: a single Axum HTTP binary with `<data_dir>` configuration and discovery, clear file-level diagnostics for manual troubleshooting, per-project SQLite initialization (`project_parameters`, `subprojects`, `documents`), live Markdown (`.md`) CRUD with frontmatter parsing, standard GFM rendering (with visible comment text), and a Maud + HTMX Web UI for managing projects, subprojects, and live documents directly in the browser.
 
-Shipping the base Web UI in Phase 1 establishes the visual shell used to review and test every subsequent phase (Phases 2–12) directly through the browser.
+Shipping the base Web UI in Phase 1 establishes the visual shell used to review and test every subsequent phase (Phases 2–13) directly through the browser.
 
 ### 1.1 In Scope (Phase 1)
 - **Rust project scaffold**: Single Cargo package (`ai_knowledge`) exposing a reusable core library crate (`src/lib.rs`) and CLI/server binary (`src/main.rs`).
@@ -39,7 +39,8 @@ Shipping the base Web UI in Phase 1 establishes the visual shell used to review 
 | Text and hybrid search (`chunks`, `chunks_fts`, `chunks_vec`, `grep_documents`), Ollama embeddings, RRF ranking, Web UI Search Bar | Phase 7 | Root and per-project `config.yaml` parse and preserve `embeddings` config; top navigation layout leaves space for the Search Bar. |
 | Streamable HTTP MCP server (`/mcp` via `rmcp`, including `create_project` / `create_subproject` tools) | Phase 8 | `server.mcp_path` is parsed and validated in root `config.yaml`; core `KnowledgeEngine` APIs (`create_project`, `create_subproject`, document CRUD) are decoupled from HTML views so MCP tools invoke the engine directly. |
 | Confluence Cloud sync, drift polling, encrypted remote cache, Confluence Mode (Live/Draft), 3-way diff, merge tokens, Draft/Live publishing | Phase 9 | `confluence.profiles` and per-project `default_confluence_profile` are parsed and cross-validated in Phase 1; frontmatter parser preserves unknown `confluence_*` keys verbatim; document page header leaves room for the Local <-> Confluence mode switcher. |
-| Embedding model switching & zero-downtime background re-embedding *(Last / Low Priority)* | Phase 12 | `project_parameters` table exists in Phase 1 to store `embedding_model` and `embedding_dim` later. |
+| Embedding model switching & zero-downtime background re-embedding *(Low Priority)* | Phase 12 | `project_parameters` table exists in Phase 1 to store `embedding_model` and `embedding_dim` later. |
+| Symlink diagnostics and clear symlink errors *(Last / Low Priority)* | Phase 13 | Scans skip symlinks, and paths that leave the project through a symlink are rejected (section 3.2). |
 
 ---
 

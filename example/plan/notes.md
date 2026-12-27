@@ -24,6 +24,7 @@ All configuration and project knowledge live inside a **single root directory** 
 ├── config.yaml                 # Global config only: server, UI theme, Ollama, Confluence auth profiles (never committed)
 ├── global.db                   # Local-only project folder to UUID mapping (never committed)
 ├── themes/                     # Optional custom Web UI theme definitions (*.yaml)
+├── .trash/                     # Deleted projects and subprojects, erased after 30 days (never committed)
 ├── big-project/
 │   ├── config.yaml             # Project marker + durable project/subproject & Confluence config
 │   ├── knowledge.db            # Local-only SQLite DB for big-project + all subprojects (never committed)
@@ -49,7 +50,7 @@ All configuration and project knowledge live inside a **single root directory** 
 - **`global.db`** at the root maps each project folder to a stable UUID. The app creates and updates it by itself. Renaming a project folder on disk or deleting `global.db` gives new project IDs.
 - **URLs and the API use UUIDs** for projects, subprojects, and documents, so changing a display name or moving a document within its project does not change its URL. Folder paths stay in `config.yaml` and `_index.md`, so those files are readable.
 - **Per-project `<project>/config.yaml`** serves as both the **project marker file** and durable project configuration (managed primarily via the Web UI using atomic write-and-rename, and synced into SQLite).
-- **One local-only SQLite DB per top-level project** (`<project>/knowledge.db`): Holds search indexes (FTS5 + vectors), version history, and Confluence sync cache. Never committed if VCS (`git`/`jj`) is enabled in the future—it can always be rebuilt from `<project>/config.yaml` and the `.md` files. A rebuild keeps each document ID found in frontmatter and assigns new IDs to other documents and to all subprojects.
+- **One local-only SQLite DB per top-level project** (`<project>/knowledge.db`): Holds search indexes (FTS5 + vectors), version history, and Confluence sync cache. Never committed if VCS (`git`/`jj`) is enabled in the future—it can always be rebuilt from `<project>/config.yaml` and the `.md` files. A rebuild from files alone keeps each document ID found in frontmatter and assigns new IDs to other documents and to all subprojects. The Phase 2 rebuild action also keeps IDs that can still be read from the damaged database.
 - **No plain subfolders — every subdirectory is a subproject**: Any subdirectory inside `<project>/` (except the reserved `_assets/` directory) is automatically treated as a **subproject** (supporting nested subprojects as well). Documents live directly under `<project>/*.md` (root project) or `<project>/<subproject>/*.md`.
 - **Manual order in `_index.md`**: An optional Markdown list at the project root sets the order of documents and subprojects in the sidebar and on project pages. Dragging items in the Web UI updates it. Unlisted items come last, sorted by file name.
 - **Subprojects share the parent project's SQLite DB**: All subproject directories inside `<project>/` are indexed into the parent `<project>/knowledge.db` and tracked in the `subprojects` table.
@@ -62,7 +63,7 @@ On startup and on filesystem changes, the server scans immediate subdirectories 
   - Invalid/unparseable `config.yaml` or unknown Confluence profile reference -> show exact validation error
   - Configured subproject path missing on disk -> flag broken subproject
   - Corrupted `knowledge.db` -> quick action to rebuild index DB
-  - Unavailable `knowledge.db` (locked, no permission, read-only, disk full, or created by a newer app version) -> show the cause and no rebuild action, because the database may be healthy
+  - Unavailable `knowledge.db` (locked, no permission, read-only, disk full, created by a newer app version, or an unknown read error) -> show the cause and no rebuild action, because the database may be healthy
 - **Exception**: `global.db` is shared by all projects, so a corrupted/unreadable `global.db` stops the whole application with an error that names the file.
 
 ### 2.3 Config Examples
@@ -442,7 +443,7 @@ Exposed on the local server as `POST /mcp`, per the Streamable HTTP transport of
 ### 7.3 Web UI Features
 - **Single-User Password Login & Vault Controls**: First-run master password setup, password-only login screen, change password (re-wraps vault key), manual **"Lock Vault"** button, and Confluence profile credential management (encrypts email & API token into `config.yaml`).
 - **Breadcrumbs**: Shown above the page title on every project page, linking to the project and every parent subproject by display name.
-- **Visible errors**: A failed action shows its error in its own form, or at the top of the page if it has no form.
+- **Visible errors**: A failed action shows its error in its own form, or as a toast that closes by itself if it has no form (from Phase 2; Phase 1 shows it at the top of the page).
 - **Project & Child Tree Sidebar**: Switch discovered projects, browse parent + subproject trees, drag items to reorder them (saved in `_index.md`), create/configure projects and subprojects via UI (writes `<project>/config.yaml` atomically).
 - **Project Health & Error Banner**: Surfaces invalid directories (missing `config.yaml`, YAML parse errors, broken subproject paths, corrupted `knowledge.db`) with exact error messages and one-click recovery actions.
 - **Document Page Modes (2-Level Switcher: Source -> Live / Draft)**:
@@ -762,12 +763,12 @@ All tables in 8.1 to 8.3 live inside `<project>/knowledge.db` (WAL mode). The on
 
 ## 10. Implementation Phases & Milestones
 
-Implementation is broken into **12 incremental phases**, designed so **Phase 1 ships the foundational Web UI right away**—allowing every subsequent phase's work to be reviewed and tested directly through the browser UI.
+Implementation is broken into **13 incremental phases**, designed so **Phase 1 ships the foundational Web UI right away**—allowing every subsequent phase's work to be reviewed and tested directly through the browser UI.
 
 | Phase | Focus | Primary Milestone |
 | --- | --- | --- |
 | **Phase 1** | Core Storage, Discovery & Base Web UI | Working Maud + HTMX Web UI with `<data_dir>` discovery, manual-fix file/error diagnostics, SQLite indexing, standard GFM rendering, and direct live `.md` CRUD. |
-| **Phase 2** | Automated Project Health Recovery | One-click Web UI recovery actions to initialize missing `config.yaml`, rebuild corrupted `knowledge.db`, and reconcile missing subproject folders. |
+| **Phase 2** | Automated Project Health Recovery | One-click Web UI recovery actions to initialize missing `config.yaml`, rebuild corrupted `knowledge.db`, and reconcile missing subproject folders. Projects and subprojects can be deleted. |
 | **Phase 3** | Confluence-Flavored Markdown (CFM) Renderer | Web UI Live View and live editor preview render all CFM extensions (panels, expands, status/Jira/TOC macros, complex HTML tables, `confluence-xml` blocks) with Confluence-like styling. |
 | **Phase 4** | Merkle DAG History, Concurrency, Drafts & Attachments | Full Local Live vs. Draft editing, `_assets/` uploads, `expected_hash` + `try_lock` concurrency, and Web UI activity/diff/revert powered by the BLAKE3 Merkle DAG. |
 | **Phase 5** | Auth, Request Signing & Vault Encryption | Single-user browser login, Argon2id vault encryption, encrypted Confluence credential settings, and per-request Ed25519 signing protecting all `/api/*` routes. |
@@ -777,7 +778,8 @@ Implementation is broken into **12 incremental phases**, designed so **Phase 1 s
 | **Phase 9** | Confluence Cloud Sync, Drift & Publishing | Lossless CFM <-> Storage XHTML sync, encrypted Live/Draft drift polling, Confluence Mode previews, 3-way diff, single-agent merge tokens, and Draft/Live publishing in the Web UI. |
 | **Phase 10** | Performance: Partial Page Rendering & Sidebar Refresh | Navigation re-renders only the page content; the sidebar loads separately and refreshes on rescan, after in-app changes, and periodically. |
 | **Phase 11** | Custom Web UI Themes | Built-in Light/Dark/System themes plus validated custom CSS-token themes in `<data_dir>/themes/` with a live Web UI Theme Editor, YAML import/export, and zero-FOUC switching. |
-| **Phase 12** | Embedding Model Switching *(Last / Low Priority)* | Zero-downtime global or per-project embedding model changes from Web UI/config with live `chunks_vec` migration and background re-embedding status. |
+| **Phase 12** | Embedding Model Switching *(Low Priority)* | Zero-downtime global or per-project embedding model changes from Web UI/config with live `chunks_vec` migration and background re-embedding status. |
+| **Phase 13** | Symlink Handling *(Last / Low Priority)* | Symlinks in the data directory are reported with a clear reason instead of being skipped silently or causing unclear errors. |
 
 ---
 
@@ -800,8 +802,10 @@ Implementation is broken into **12 incremental phases**, designed so **Phase 1 s
 ### Phase 2: Automated Project Health Recovery
 **What it does:**
 - **One-click `config.yaml` initialization**: Add a Web UI quick action on directories missing `<project>/config.yaml` to generate a valid default `config.yaml` atomically and immediately load the project.
-- **One-click `knowledge.db` rebuild**: Add a Web UI quick action for corrupted or unreadable `<project>/knowledge.db` files to safely recreate the database from `<project>/config.yaml` and disk `.md` files (re-syncing `subprojects` and `documents`, keeping document IDs found in frontmatter, and providing the rebuild hook that later phases extend for Merkle DAG initialization and search re-indexing).
+- **One-click `knowledge.db` rebuild**: Add a Web UI quick action for corrupted or unreadable `<project>/knowledge.db` files to safely recreate the database from `<project>/config.yaml` and disk `.md` files (re-syncing `subprojects` and `documents`, keeping document IDs found in frontmatter and all IDs still readable in the damaged database, and providing the rebuild hook that later phases extend for Merkle DAG initialization and search re-indexing).
 - **Broken subproject reconciliation**: Add quick actions on missing configured subprojects to either recreate the folder on disk or remove the stale entry from `<project>/config.yaml`.
+- **Delete projects and subprojects**: Add delete buttons that move the folder to `<data_dir>/.trash/`, where it can be restored by hand for 30 days before it is permanently deleted.
+- **Toasts**: Show every failed request that has no form as a toast.
 
 **Milestone:**
 - Users can recover uninitialized project folders, corrupted `knowledge.db` databases, and missing subproject references with one click directly from the Web UI Project Health banner—without manually editing YAML files or deleting SQLite files on disk.
@@ -928,7 +932,7 @@ Implementation is broken into **12 incremental phases**, designed so **Phase 1 s
 
 ---
 
-### Phase 12: Embedding Model Switching *(Last Phase / Low Priority)*
+### Phase 12: Embedding Model Switching *(Low Priority)*
 **What it does:**
 - **Global & per-project model switching**: Allow changing the embedding model/endpoint in global `<data_dir>/config.yaml`, per-project `<project>/config.yaml`, or Web UI settings.
 - **Mismatch detection & safe vector migration**: Compare active config against `embedding_model` and `embedding_dim` in `project_parameters`; on change, drop and recreate `chunks_vec` with the new dimensions and update `project_parameters`.
@@ -936,3 +940,17 @@ Implementation is broken into **12 incremental phases**, designed so **Phase 1 s
 
 **Milestone:**
 - Switching the global or per-project embedding model from the Web UI (or config) shows live background re-embedding progress while reading, editing, and FTS5 search stay live, restoring full hybrid search once migration completes.
+
+---
+
+### Phase 13: Symlink Handling *(Last Phase / Low Priority)*
+**Today:** the app never creates symlinks. Scans skip symlinked project folders, subproject folders and `.md` files without a message, and file operations reject paths that leave the project through a symlink. This stays as it is until this phase.
+
+**What it does:**
+- **Visible diagnostics**: Report each skipped symlink as a warning with its path and target, instead of skipping it silently or reporting a configured subproject as missing.
+- **Clear errors**: When creating or restoring a subproject, detect a symlink at the path or in one of its parents before anything is created, including dangling symlinks and symlinks that leave the project. Return one clear error and change nothing on disk.
+- **Symlinked files**: Define what happens when `config.yaml`, `_index.md` or `knowledge.db` is a symlink. An atomic write replaces a symlink with a regular file.
+- **To decide in the spec**: Whether symlinks that stay inside the project may be followed. This needs protection against loops and against indexing a document twice. Symlinks that leave the project stay rejected.
+
+**Milestone:**
+- A symlink in the data directory is always shown with a clear reason, never causes an internal error, and never makes the app read or write outside the project.
