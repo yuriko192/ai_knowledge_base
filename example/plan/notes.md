@@ -304,9 +304,10 @@ To prevent simultaneous or stale writes from silently overwriting another agent'
   - Concurrent writes to *different* files serialize their `<1ms` SQLite `HEAD` commit cleanly with zero false conflicts.
 
 ### 5.4 External File System Edits
-- A background file watcher (`notify`) monitors project directories and debounces rapid saves (e.g., ~500ms).
-- Within a debounced batch, a deleted path + added path with the same frontmatter `id`, an identical `blob_hash`, or a matching frontmatter `confluence_page_id` is automatically detected as a **rename**, preserving `documents.id` and recording `change_kind = 'renamed'` with `old_path`.
+- A background file watcher (`notify`) monitors project directories. A changed project is scanned 5 seconds after the first change, and every 5 seconds while changes continue. Without changes, nothing is scanned.
+- Within one scan, a deleted path + added path with the same frontmatter `id`, an identical `blob_hash`, or a matching frontmatter `confluence_page_id` is automatically detected as a **rename**, preserving `documents.id` and recording `change_kind = 'renamed'` with `old_path`.
 - Any edits made outside the app (e.g., in an IDE) are captured as a single clean `external_fs` commit in the Merkle DAG and trigger incremental FTS5 + Ollama embedding re-indexing.
+- Deleting a file outside the app also deletes its draft, which cannot be restored. A renamed file keeps its draft.
 
 ### 5.5 History & Revert UX
 - **Project History**: Filterable by subproject and edit type (UI, Agent, External).
@@ -749,7 +750,7 @@ All tables in 8.1 to 8.3 live inside `<project>/knowledge.db` (WAL mode). The on
 - **Database & Hybrid Search**: `rusqlite` (bundled SQLite + FTS5) + `sqlite-vec`
 - **Exact Text Search**: `regex` (`grep_documents`)
 - **Embeddings**: Local Ollama (`embeddinggemma:300m`) called via `reqwest` (`/api/embed`)
-- **File Watching**: `notify` + `notify-debouncer-mini`
+- **File Watching**: `notify`
 - **Markdown / Confluence Conversion**: `pulldown-cmark` + `quick-xml` / `scraper` / `html5ever` for lossless XHTML <-> Markdown conversion
 - **Hashing, Diffing & Compression**: `blake3` (Merkle DAG content addressing), `diffy` / `similar` (deterministic unified diffs & patching), `zstd` (blob compression)
 - **Web UI (Server-Rendered + HTMX + TS/SCSS)**:
@@ -770,7 +771,7 @@ Implementation is broken into **13 incremental phases**, designed so **Phase 1 s
 | **Phase 1** | Core Storage, Discovery & Base Web UI | Working Maud + HTMX Web UI with `<data_dir>` discovery, manual-fix file/error diagnostics, SQLite indexing, standard GFM rendering, and direct live `.md` CRUD. |
 | **Phase 2** | Automated Project Health Recovery | One-click Web UI recovery actions to initialize missing `config.yaml`, rebuild corrupted `knowledge.db`, and reconcile missing subproject folders. Projects and subprojects can be deleted. |
 | **Phase 3** | Merkle DAG History, Concurrency, Drafts & Attachments | Full Local Live vs. Draft editing, `_assets/` uploads, `expected_hash` + `try_lock` concurrency, and Web UI history/diff/revert powered by the BLAKE3 Merkle DAG. |
-| **Phase 4** | File Watcher | Debounced `notify` watcher captures external IDE edits, folder changes, and content-identical renames as `external_fs` commits visible live in the Web UI. |
+| **Phase 4** | File Watcher | `notify` watcher with a scan every 5 seconds while files change captures external IDE edits, folder changes, and content-identical renames as `external_fs` commits visible live in the Web UI. |
 | **Phase 5** | Auth, Request Signing & Vault Encryption | Single-user browser login, Argon2id vault encryption, encrypted Confluence credential settings, and per-request Ed25519 signing protecting all `/api/*` routes. |
 | **Phase 6** | Text & Hybrid Search | Web UI Search Bar with FTS5 keyword search, Ollama `sqlite-vec` semantic search and hybrid ranking (RRF), plus exact text search, with incremental re-indexing and offline backfill. |
 | **Phase 7** | MCP Server (Streamable HTTP) | Concurrent AI agents connect to `/mcp` for project/subproject creation & discovery, text and hybrid search, Live/Draft read/write with `expected_hash`, attachments, and history—all reviewable in the Web UI. |
@@ -828,10 +829,10 @@ Implementation is broken into **13 incremental phases**, designed so **Phase 1 s
 
 ### Phase 4: File Watcher
 **What it does:**
-- **Debounced filesystem watcher (`notify`)**: Monitor `<data_dir>` and project directories (~500ms debounce via `notify-debouncer-mini`), ignoring hidden files/dirs and `knowledge.db*`.
-- **External `.md` change & rename detection**: Capture external IDE/filesystem creates, edits, and deletions, automatically pairing deleted + added files with the same frontmatter `id`, identical `blob_hash`, or matching frontmatter `confluence_page_id` as **renames** that preserve `documents.id`.
+- **Filesystem watcher (`notify`)**: Monitor `<data_dir>` and project directories and scan each changed project every 5 seconds while changes continue, ignoring hidden files/dirs and `knowledge.db*`.
+- **External `.md` change & rename detection**: Capture external IDE/filesystem creates, edits, and deletions, automatically pairing deleted + added files with the same frontmatter `id`, identical `blob_hash`, or matching frontmatter `confluence_page_id` as **renames** that preserve `documents.id`. A deleted file also deletes its draft.
 - **Project/subproject & config live sync**: Automatically sync newly created/removed subproject folders and refresh project health diagnostics when `<project>/config.yaml` or project directories change on disk.
-- **Merkle DAG commits & re-index hook**: Record debounced external changes as clean `external_fs` commits in the Merkle DAG (and expose a post-commit hook that Phase 6 connects to incremental FTS5 + embedding re-indexing).
+- **Merkle DAG commits & re-index hook**: Record the external changes of each scan as clean `external_fs` commits in the Merkle DAG (and expose a post-commit hook that Phase 6 connects to incremental FTS5 + embedding re-indexing).
 
 **Milestone:**
 - Editing, creating, deleting, or renaming `.md` files or subprojects externally in an IDE automatically updates the Web UI sidebar/view and records clean `external_fs` commits (preserving document history across renames) in the Web UI History panel.
