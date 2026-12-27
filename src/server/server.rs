@@ -2,17 +2,24 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use axum::{
     Router,
+    extract::DefaultBodyLimit,
     routing::{delete, get, post, put},
 };
 use jiff::Timestamp;
 use tokio::net::TcpListener;
 
 use crate::{
+    attachment::MAX_ATTACHMENT_BYTES,
     engine::KnowledgeEngine,
     error::{EngineError, Result},
-    server::{api, assets, pages},
+    server::{api, assets, draft_api, history_pages, pages},
     trash,
 };
+
+/// A request can carry the whole text of a document, so it gets the same limit as a file.
+const MAX_BODY_BYTES: usize = MAX_ATTACHMENT_BYTES as usize;
+
+const CHECK_OPEN_DRAFTS_EVERY: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
 pub struct AppState {
@@ -42,7 +49,20 @@ fn page_router() -> Router<AppState> {
                 get(pages::subproject_overview),
             )
             .route("/doc/{id}", get(pages::document_view))
-            .route("/doc/{id}/edit", get(pages::document_edit)),
+            .route("/doc/{id}/edit", get(history_pages::document_edit))
+            .route("/drafts/{draft_id}/edit", get(history_pages::draft_edit))
+            .route("/doc/{id}/history", get(history_pages::document_history))
+            .route(
+                "/doc/{id}/history/{commit_hash}",
+                get(history_pages::document_version),
+            )
+            .route("/history", get(history_pages::project_history))
+            .route("/commits/{commit_hash}", get(history_pages::commit))
+            .route(
+                "/commits/{commit_hash}/revert",
+                get(history_pages::revert_preview),
+            )
+            .route("/assets/{*path}", get(assets::serve_attachment)),
     )
 }
 
@@ -55,7 +75,8 @@ fn api_router() -> Router<AppState> {
             .route("/system/projects/refresh", post(api::refresh_projects))
             .route("/preview", post(api::preview_markdown))
             .route("/projects", post(api::create_project))
-            .merge(project_router()),
+            .merge(project_router())
+            .layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
     )
 }
 
@@ -85,7 +106,35 @@ fn project_router() -> Router<AppState> {
                     .delete(api::delete_document),
             )
             .route("/documents/{id}/rename", post(api::rename_document))
-            .route("/documents/{id}/move", post(api::move_document)),
+            .route("/documents/{id}/move", post(api::move_document))
+            .route("/documents/{id}/history", get(draft_api::document_history))
+            .route("/documents/{id}/restore", post(draft_api::restore_document))
+            .route("/commits", get(draft_api::list_commits))
+            .route("/commits/{commit_hash}", get(draft_api::get_commit))
+            .route("/commits/{commit_hash}/revert", post(draft_api::revert))
+            .route(
+                "/drafts",
+                get(draft_api::list_drafts).post(draft_api::create_draft),
+            )
+            .route(
+                "/drafts/{draft_id}",
+                get(draft_api::get_draft).delete(draft_api::discard_draft),
+            )
+            .route("/drafts/{draft_id}/diff", get(draft_api::draft_diff))
+            .route("/drafts/{draft_id}/changes", post(draft_api::change_draft))
+            .route("/drafts/{draft_id}/stream", get(draft_api::draft_stream))
+            .route("/drafts/{draft_id}/save", post(draft_api::save_draft))
+            .route(
+                "/drafts/{draft_id}/attachments",
+                get(draft_api::list_attachments)
+                    .post(draft_api::upload_attachment)
+                    // The limit of 50 MB is checked while receiving.
+                    .layer(DefaultBodyLimit::disable()),
+            )
+            .route(
+                "/drafts/{draft_id}/attachments/{attachment_id}",
+                delete(draft_api::delete_attachment),
+            ),
     )
 }
 
@@ -96,6 +145,8 @@ pub async fn run_server(engine: Arc<KnowledgeEngine>, host: &str, port: u16) -> 
     })?;
 
     tokio::spawn(erase_old_trash_daily(engine.data_dir().to_path_buf()));
+    tokio::spawn(check_open_drafts(Arc::clone(&engine)));
+    let streams = Arc::clone(&engine);
     let app = build_router(AppState { engine });
     let listener = TcpListener::bind(addr).await?;
     let local_addr = listener.local_addr()?;
@@ -104,11 +155,23 @@ pub async fn run_server(engine: Arc<KnowledgeEngine>, host: &str, port: u16) -> 
     println!("ai_knowledge listening on http://{local_addr}");
 
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        // An open stream would keep the server from shutting down.
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            streams.stop_streams();
+        })
         .await?;
 
     tracing::info!("ai_knowledge server shut down cleanly");
     Ok(())
+}
+
+/// Until Phase 4 watches the files, this tells open editors about outside edits.
+async fn check_open_drafts(engine: Arc<KnowledgeEngine>) {
+    loop {
+        tokio::time::sleep(CHECK_OPEN_DRAFTS_EVERY).await;
+        engine.check_open_drafts().await;
+    }
 }
 
 /// The first tick is immediate, so the trash is also checked at startup.
@@ -182,6 +245,7 @@ mod tests {
 
     struct TestServer {
         dir: tempfile::TempDir,
+        engine: Arc<KnowledgeEngine>,
         addr: SocketAddr,
         project: String,
     }
@@ -195,13 +259,19 @@ mod tests {
                 .await
                 .unwrap()
                 .id;
+            let engine = Arc::new(engine);
             let app = build_router(AppState {
-                engine: Arc::new(engine),
+                engine: Arc::clone(&engine),
             });
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             tokio::spawn(async move { axum::serve(listener, app).await });
-            Self { dir, addr, project }
+            Self {
+                dir,
+                engine,
+                addr,
+                project,
+            }
         }
 
         async fn send(&self, method: &str, path: &str, headers: &str, body: &str) -> Reply {
@@ -294,12 +364,20 @@ mod tests {
             assert!(!read[key].is_null(), "{key}");
         }
         let updated = s
-            .json("PUT", &doc, json!({ "content": "two" }))
+            .json(
+                "PUT",
+                &doc,
+                json!({ "content": "two", "expected_hash": read["hash"] }),
+            )
             .await
             .json();
         assert_eq!(updated["changed"], true);
         let renamed = s
-            .json("POST", &format!("{doc}/rename"), json!({ "name": "b" }))
+            .json(
+                "POST",
+                &format!("{doc}/rename"),
+                json!({ "name": "b", "expected_hash": updated["hash"] }),
+            )
             .await
             .json();
         assert_eq!(
@@ -310,7 +388,7 @@ mod tests {
             .json(
                 "POST",
                 &format!("{doc}/move"),
-                json!({ "subproject_id": "", "filename": "c" }),
+                json!({ "subproject_id": "", "filename": "c", "expected_hash": renamed["hash"] }),
             )
             .await
             .json();
@@ -321,7 +399,8 @@ mod tests {
 
         let listed = s.get(&s.api("/documents")).await.json();
         assert_eq!(listed["documents"].as_array().unwrap().len(), 1);
-        assert_eq!(s.send("DELETE", &doc, "", "").await.status, 200);
+        let url = format!("{doc}?expected_hash={}", moved["hash"].as_str().unwrap());
+        assert_eq!(s.send("DELETE", &url, "", "").await.status, 200);
         let missing = s.get(&doc).await;
         assert_eq!(
             (missing.status, missing.error_code().as_str()),
@@ -364,9 +443,9 @@ mod tests {
 
         let config = s.htmx("PUT", &s.api("/config"), "name=Renamed").await;
         assert_eq!(redirect(config), s.page("/settings"));
-        let deleted = s
-            .htmx("DELETE", &s.api(&format!("/documents/{id}")), "")
-            .await;
+        let hash = doc["hash"].as_str().unwrap();
+        let url = s.api(&format!("/documents/{id}?expected_hash={hash}"));
+        let deleted = s.htmx("DELETE", &url, "").await;
         assert_eq!(redirect(deleted), s.page(""));
         let rescan = s.htmx("POST", "/api/system/projects/refresh", "").await;
         assert_eq!(rescan.header("hx-refresh"), Some("true"));
@@ -761,6 +840,246 @@ mod tests {
         assert!(!files.any(|f| f.unwrap().file_name().to_string_lossy().contains("corrupt")));
     }
 
+    impl TestServer {
+        async fn upload(&self, draft: &str, name: &str, content: &str) -> Reply {
+            let body = format!(
+                "--B\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\r\n{content}\r\n--B--\r\n"
+            );
+            let headers = "Content-Type: multipart/form-data; boundary=B\r\n";
+            let url = self.api(&format!("/drafts/{draft}/attachments"));
+            self.send("POST", &url, headers, &body).await
+        }
+
+        /// Opens a draft and types `text` into it. Returns its ID.
+        async fn draft(&self, document: &Value, text: &str) -> String {
+            let body = json!({ "document_id": document["id"] });
+            let draft = self.json("POST", &self.api("/drafts"), body).await.json();
+            let id = draft["draft_id"].as_str().unwrap().to_string();
+            let length = draft["content"].as_str().unwrap().encode_utf16().count();
+            // The number of replaced characters, and then the new lines.
+            let mut insert = vec![json!(0)];
+            insert.extend(text.split('\n').map(Value::from));
+            let body = json!({
+                "version": 0, "client_id": "c", "session": draft["session"],
+                "changes": [[length, insert]],
+            });
+            let url = self.api(&format!("/drafts/{id}/changes"));
+            let reply = self.json("POST", &url, body).await;
+            assert_eq!(reply.status, 200, "{}", reply.body);
+            assert_eq!(reply.json()["version"], 1);
+            id
+        }
+    }
+
+    #[tokio::test]
+    async fn live_changes_need_the_hash_they_are_based_on() {
+        let s = TestServer::start().await;
+        let doc = s.create("a.md", "x").await;
+        assert_eq!(doc["commit_hash"].as_str().unwrap().len(), 64);
+        let url = s.api(&format!("/documents/{}", doc["id"].as_str().unwrap()));
+        let requests = |hash: Option<&str>| {
+            let with = |mut body: Value| {
+                body["expected_hash"] = json!(hash);
+                body
+            };
+            let query = hash.map_or_else(String::new, |h| format!("?expected_hash={h}"));
+            [
+                ("PUT", url.clone(), with(json!({ "content": "new" }))),
+                (
+                    "POST",
+                    format!("{url}/rename"),
+                    with(json!({ "name": "b" })),
+                ),
+                (
+                    "POST",
+                    format!("{url}/move"),
+                    with(json!({ "filename": "b" })),
+                ),
+                (
+                    "POST",
+                    format!("{url}/restore"),
+                    with(json!({ "commit_hash": doc["commit_hash"] })),
+                ),
+                ("DELETE", format!("{url}{query}"), json!({})),
+            ]
+        };
+        for (method, path, body) in requests(None) {
+            let reply = s.json(method, &path, body).await;
+            assert_eq!(reply.status, 400, "{method} {path}: {}", reply.body);
+            assert!(reply.body.contains("'expected_hash' is required"));
+        }
+        for (method, path, body) in requests(Some("old")) {
+            let reply = s.json(method, &path, body).await;
+            assert_eq!(reply.status, 409, "{method} {path}: {}", reply.body);
+            let error = &reply.json()["error"];
+            assert_eq!(error["code"], "STALE_VERSION");
+            assert_eq!(
+                error["details"],
+                json!({ "reason": "document_changed", "current_hash": doc["hash"] })
+            );
+        }
+        let revert = s.api(&format!(
+            "/commits/{}/revert",
+            doc["commit_hash"].as_str().unwrap()
+        ));
+        assert_eq!(s.json("POST", &revert, json!({})).await.status, 400);
+        let stale = s
+            .json("POST", &revert, json!({ "expected_commit_hash": "old" }))
+            .await;
+        assert_eq!(
+            stale.json()["error"]["details"]["reason"],
+            "project_changed"
+        );
+    }
+
+    #[tokio::test]
+    async fn uploaded_files_cannot_run_scripts() {
+        let s = TestServer::start().await;
+        let doc = s.create("sub/a.md", "x").await;
+        let draft = s.draft(&doc, "!").await;
+        for (name, mime, shown) in [
+            ("a.svg", "image/svg+xml", true),
+            ("a.html", "text/html; charset=utf-8", false),
+            ("a.pdf", "application/octet-stream", false),
+        ] {
+            let reply = s.upload(&draft, name, "<svg onload='alert(1)'/>").await;
+            assert_eq!(reply.status, 201, "{}", reply.body);
+            let file = reply.json();
+            let markdown = file["markdown"].as_str().unwrap();
+            assert_eq!(markdown.starts_with('!'), shown, "{markdown}");
+            assert!(markdown.contains("](../_assets/a/"), "{markdown}");
+
+            let rel_path = file["rel_path"].as_str().unwrap();
+            let url = s.page(&format!(
+                "/assets/{}",
+                rel_path.strip_prefix("_assets/").unwrap()
+            ));
+            let served = s.get(&url).await;
+            assert_eq!(served.header("x-content-type-options"), Some("nosniff"));
+            let policy = served.header("content-security-policy").unwrap();
+            assert_eq!(
+                policy,
+                "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+            );
+            let disposition = served.header("content-disposition");
+            assert_eq!(disposition, (!shown).then_some("attachment"), "{name}");
+            if name != "a.pdf" {
+                assert_eq!(served.header("content-type"), Some(mime));
+            }
+        }
+        for path in [
+            "..%2Fconfig.yaml",
+            "../config.yaml",
+            ".hidden",
+            "missing.png",
+        ] {
+            let reply = s.get(&s.page(&format!("/assets/{path}"))).await;
+            assert!(
+                matches!(reply.status, 400 | 404),
+                "{path}: {}",
+                reply.status
+            );
+        }
+        let empty = s.upload("unknown", "a.png", "x").await;
+        assert_eq!(
+            (empty.status, empty.error_code().as_str()),
+            (404, "NOT_FOUND")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_old_version_shows_its_deleted_image() {
+        let s = TestServer::start().await;
+        let doc = s.create("a.md", "x").await;
+        let id = doc["id"].as_str().unwrap();
+        let body = json!({ "document_id": id });
+        let draft = s.json("POST", &s.api("/drafts"), body).await.json();
+        let draft_id = draft["draft_id"].as_str().unwrap();
+        let file = s.upload(draft_id, "flow.svg", "<svg/>").await.json();
+        s.draft(&doc, file["markdown"].as_str().unwrap()).await;
+        let hash = s.get(&s.api(&format!("/drafts/{draft_id}"))).await.json()["hash"].take();
+        let save = s.api(&format!("/drafts/{draft_id}/save"));
+        let saved = s
+            .json("POST", &save, json!({ "expected_hash": hash }))
+            .await
+            .json();
+        let commit = saved["commit_hash"].as_str().unwrap();
+        let update = json!({ "content": "no image", "expected_hash": saved["hash"] });
+        s.json("PUT", &s.api(&format!("/documents/{id}")), update)
+            .await;
+
+        let name = file["rel_path"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("_assets/")
+            .unwrap();
+        let live = s.page(&format!("/assets/{name}"));
+        assert_eq!(s.get(&live).await.status, 404);
+        let old = format!("{live}?commit={commit}");
+        assert_eq!(s.get(&old).await.body, "<svg/>");
+        let version = s.get(&s.page(&format!("/doc/{id}/history/{commit}"))).await;
+        assert!(version.body.contains(&format!("src=\"{old}\"")));
+    }
+
+    #[tokio::test]
+    async fn pages_show_drafts_and_history() {
+        let s = TestServer::start().await;
+        let doc = s.create("a.md", "x").await;
+        let id = doc["id"].as_str().unwrap();
+        let page = s.page(&format!("/doc/{id}"));
+        assert!(!s.get(&page).await.body.contains("Draft available"));
+        // Opening the editor alone shows nothing.
+        assert!(
+            s.get(&format!("{page}/edit"))
+                .await
+                .body
+                .contains("data-draft-id")
+        );
+        assert!(!s.get(&page).await.body.contains("Draft available"));
+
+        let draft = s.draft(&doc, "!").await;
+        let body = s.get(&page).await.body;
+        assert!(body.contains("Draft available"));
+        assert!(body.contains("Its draft is deleted too and cannot be restored."));
+        assert_eq!(
+            body.matches("This document has a draft. Save or discard it first.")
+                .count(),
+            2
+        );
+        // The list of documents has no label for it.
+        assert!(!s.get(&s.page("")).await.body.contains(">Draft</span>"));
+        let discarded = s
+            .htmx("DELETE", &s.api(&format!("/drafts/{draft}")), "")
+            .await;
+        assert_eq!(discarded.header("hx-redirect"), Some(page.as_str()));
+
+        let form = "subproject_id=&filename=new";
+        let new = s.htmx("POST", &s.api("/drafts"), form).await;
+        let editor = new.header("hx-redirect").unwrap().to_string();
+        assert!(s.get(&editor).await.body.contains("data-editor-filename"));
+        assert!(s.get(&s.page("")).await.body.contains("Unpublished Drafts"));
+
+        let commit = doc["commit_hash"].as_str().unwrap();
+        for (path, text) in [
+            ("/history".to_string(), "Add a.md"),
+            ("/history?author=agent".to_string(), "No commits match."),
+            (format!("/commits/{commit}"), "Add a.md"),
+            (format!("/doc/{id}/history"), "Restore This Version"),
+            (format!("/doc/{id}/history/{commit}"), "All Versions"),
+        ] {
+            let reply = s.get(&s.page(&path)).await;
+            assert_eq!(reply.status, 200, "{path}");
+            assert!(reply.body.contains(text), "{path}");
+        }
+        for path in [
+            "/commits/unknown",
+            "/doc/unknown/history",
+            "/drafts/unknown/edit",
+        ] {
+            assert_eq!(s.get(&s.page(path)).await.status, 404, "{path}");
+        }
+    }
+
     #[tokio::test]
     async fn a_new_document_does_not_bring_back_a_deleted_subproject() {
         let s = TestServer::start().await;
@@ -775,5 +1094,209 @@ mod tests {
             (404, "NOT_FOUND")
         );
         assert!(!s.dir.path().join("proj/a").exists());
+    }
+
+    #[tokio::test]
+    async fn the_draft_api_opens_changes_compares_and_saves() {
+        let s = TestServer::start().await;
+        let doc = s.create("a.md", "x").await;
+        let body = json!({ "document_id": doc["id"] });
+        let first = s.json("POST", &s.api("/drafts"), body.clone()).await;
+        assert_eq!(first.status, 201);
+        assert_eq!(s.json("POST", &s.api("/drafts"), body).await.status, 200);
+        let listed = s.get(&s.api("/drafts")).await.json();
+        assert_eq!(listed, json!({ "drafts": [] }), "nothing was typed yet");
+
+        let id = s.draft(&doc, "\ntyped").await;
+        let url = s.api(&format!("/drafts/{id}"));
+        let listed = s.get(&s.api("/drafts")).await.json()["drafts"][0].take();
+        assert_eq!(listed["draft_id"], id);
+        assert!(listed.get("content").is_none());
+        let diff = s.get(&format!("{url}/diff")).await.json();
+        let rows = diff["hunks"][0].as_array().unwrap().last().unwrap().clone();
+        assert_eq!(
+            (&rows["old"], &rows["new"]["text"]),
+            (&json!(null), &json!("typed"))
+        );
+
+        let change = |version: i64, change: Value| json!({ "version": version, "client_id": "c", "changes": [change] });
+        let changes = format!("{url}/changes");
+        let stale = s.json("POST", &changes, change(0, json!([[0, "x"]]))).await;
+        assert_eq!(stale.status, 409);
+        assert_eq!(stale.json()["error"]["details"]["reason"], "draft_changed");
+        let invalid = s.json("POST", &changes, change(1, json!([1]))).await;
+        assert_eq!(
+            (invalid.status, invalid.error_code().as_str()),
+            (400, "INVALID_INPUT")
+        );
+
+        // The first save after an outside edit shows the note, the second one knows it.
+        let save = format!("{url}/save");
+        let hash = s.get(&url).await.json()["hash"].take();
+        assert_eq!(s.json("POST", &save, json!({})).await.status, 400);
+        s.write("proj/a.md", "outside");
+        let refused = s
+            .json("POST", &save, json!({ "expected_hash": hash }))
+            .await;
+        let details = refused.json()["error"]["details"].take();
+        assert_eq!(
+            (refused.status, &details["reason"]),
+            (409, &json!("live_changed"))
+        );
+        let known = json!({ "expected_hash": hash, "base_blob_hash": details["current_hash"] });
+        let saved = s.json("POST", &save, known).await;
+        assert_eq!(saved.status, 200, "{}", saved.body);
+        assert!(saved.json()["content"].as_str().unwrap().ends_with("typed"));
+        assert_eq!(s.get(&url).await.status, 404);
+    }
+
+    #[tokio::test]
+    async fn a_stream_sends_json_lines_until_the_draft_is_gone() {
+        let s = std::sync::Arc::new(TestServer::start().await);
+        let doc = s.create("a.md", "x").await;
+        let id = s.draft(&doc, "!").await;
+        let url = s.api(&format!("/drafts/{id}"));
+        let stream = {
+            let (s, url) = (std::sync::Arc::clone(&s), format!("{url}/stream?version=0"));
+            tokio::spawn(async move { s.get(&url).await })
+        };
+        // The reply only ends with the stream, so wait until the editor is connected.
+        while s.engine.sessions.watched().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(s.send("DELETE", &url, "", "").await.status, 200);
+        let reply = stream.await.unwrap();
+        assert_eq!(reply.header("content-type"), Some("application/x-ndjson"));
+        let events: Vec<Value> = reply
+            .body
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .filter(Value::is_object)
+            .collect();
+        let types: Vec<_> = events.iter().map(|e| e["type"].as_str().unwrap()).collect();
+        assert_eq!(types, ["hello", "reset", "closed"], "{}", reply.body);
+        assert_eq!(events[2]["reason"], "discarded");
+        assert_eq!(events[2]["document_id"], doc["id"]);
+    }
+
+    #[tokio::test]
+    async fn versions_are_compared_only_from_older_to_newer() {
+        let s = TestServer::start().await;
+        let doc = s.create("a.md", "first").await;
+        let id = doc["id"].as_str().unwrap();
+        let body = json!({ "content": "second", "expected_hash": doc["hash"] });
+        let updated = s
+            .json("PUT", &s.api(&format!("/documents/{id}")), body)
+            .await
+            .json();
+        let (old, new) = (
+            doc["commit_hash"].as_str().unwrap(),
+            updated["commit_hash"].as_str().unwrap(),
+        );
+        let compare = async |from: &str, to: &str| {
+            let path = format!("/doc/{id}/history?compare=true&from={from}&to={to}");
+            let reply = s.get(&s.page(&path)).await;
+            assert_eq!(reply.status, 200);
+            reply.body
+        };
+        let shown = compare(old, new).await;
+        assert!(shown.contains("diff-added") && shown.contains("second"));
+        assert!(!shown.contains("Invalid Comparison"));
+        for (from, to, message) in [
+            (new, old, "must be older than"),
+            (old, old, "are the same version"),
+            (old, "unknown", "Commit not found"),
+        ] {
+            let page = compare(from, to).await;
+            assert!(page.contains("Invalid Comparison"), "{message}");
+            assert!(page.contains(message), "{message}");
+            assert!(!page.contains("diff-added"), "{message}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_revert_page_names_what_is_lost_and_the_form_confirms_it() {
+        let s = TestServer::start().await;
+        let doc = s.create("a.md", "first").await;
+        let old = doc["commit_hash"].as_str().unwrap();
+        s.create("b.md", "later").await;
+        let id = doc["id"].as_str().unwrap();
+        let body = json!({ "content": "second", "expected_hash": doc["hash"] });
+        let url = s.api(&format!("/documents/{id}"));
+        let updated = s.json("PUT", &url, body).await.json();
+        let head = updated["commit_hash"].as_str().unwrap();
+        s.draft(&updated, "!").await;
+
+        let page = s.get(&s.page(&format!("/commits/{old}/revert"))).await.body;
+        assert!(
+            page.contains("1 documents are changed, 0 moved back"),
+            "{page}"
+        );
+        assert!(page.contains("Reverting removes these drafts."));
+        let current = s.get(&s.page(&format!("/commits/{head}"))).await.body;
+        assert!(current.contains("disabled title=\"This is the current version\""));
+
+        let revert = s.api(&format!("/commits/{old}/revert"));
+        let form = format!("expected_commit_hash={head}");
+        let refused = s.htmx("POST", &revert, &form).await;
+        assert_eq!(
+            (refused.status, refused.error_code().as_str()),
+            (409, "DRAFT_EXISTS")
+        );
+        let form = format!("{form}&discard_drafts=other.md%0D%0Aa.md");
+        let reverted = s.htmx("POST", &revert, &form).await;
+        assert_eq!(
+            reverted.header("hx-redirect"),
+            Some(s.page("/history").as_str())
+        );
+        assert_eq!(s.get(&url).await.json()["hash"], doc["hash"]);
+        assert!(!s.dir.path().join("proj/b.md").exists());
+
+        let commits = s.get(&s.api("/commits?limit=1")).await.json();
+        assert!(!commits["next_cursor"].is_null());
+        let summary = commits["commits"][0]["summary"].as_str().unwrap();
+        assert!(summary.starts_with(&format!("Revert to {}", &old[..8])));
+        let history = s.get(&format!("{url}/history")).await.json();
+        assert_eq!(history["commits"].as_array().unwrap().len(), 3);
+        let detail = s.get(&s.api(&format!("/commits/{head}?path=a.md"))).await;
+        assert!(detail.json()["changes"][0]["diff"].is_array());
+    }
+
+    #[tokio::test]
+    async fn a_damaged_version_is_an_error_and_not_shown() {
+        let s = TestServer::start().await;
+        let doc = s.create("a.md", "secret text").await;
+        let (id, commit) = (
+            doc["id"].as_str().unwrap(),
+            doc["commit_hash"].as_str().unwrap(),
+        );
+        rusqlite::Connection::open(s.dir.path().join("proj/knowledge.db"))
+            .unwrap()
+            .execute("UPDATE blobs SET payload = x'00'", [])
+            .unwrap();
+        let page = s.get(&s.page(&format!("/doc/{id}/history/{commit}"))).await;
+        assert_eq!(page.status, 500);
+        assert!(page.body.contains("STORAGE_CORRUPTION"));
+        assert!(!page.body.contains("secret text"));
+        // The version stays in the list.
+        let list = s.get(&s.page(&format!("/doc/{id}/history"))).await;
+        assert_eq!(list.status, 200);
+        assert!(list.body.contains("Add a.md"));
+    }
+
+    #[tokio::test]
+    async fn the_editor_of_a_missing_file_offers_to_remove_it_from_the_index() {
+        let s = TestServer::start().await;
+        let doc = s.create("a.md", "x").await;
+        let id = doc["id"].as_str().unwrap();
+        std::fs::remove_file(s.dir.path().join("proj/a.md")).unwrap();
+        for path in [format!("/doc/{id}"), format!("/doc/{id}/edit")] {
+            let page = s.get(&s.page(&path)).await;
+            assert_eq!(page.status, 404, "{path}");
+            assert!(page.body.contains("Remove it from the index?"), "{path}");
+        }
+        let unknown = s.get(&s.page("/doc/unknown/edit")).await;
+        assert_eq!(unknown.status, 404);
+        assert!(!unknown.body.contains("Remove it from the index?"));
     }
 }

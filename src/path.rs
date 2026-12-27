@@ -192,6 +192,25 @@ pub fn validate_project_slug(slug: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether a folder on the way to `rel` cannot be read, so that what is inside is unknown. Only a
+/// path that does not exist counts as deleted.
+pub fn is_unreadable(root: &Path, rel: &str) -> bool {
+    let not_found = |err: &std::io::Error| {
+        matches!(
+            err.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        )
+    };
+    let mut path = root.to_path_buf();
+    for segment in rel.split('/') {
+        if std::fs::read_dir(&path).is_err_and(|e| !not_found(&e)) {
+            return true;
+        }
+        path.push(segment);
+    }
+    false
+}
+
 // split given path to 2 value common prefix, and trailing path in reverse vector format
 fn split_at_existing_ancestor(candidate: &Path) -> (PathBuf, Vec<OsString>) {
     let mut existing = candidate.to_path_buf();

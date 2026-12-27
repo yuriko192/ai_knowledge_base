@@ -139,3 +139,47 @@ pub fn tree_chevron() -> Markup {
         },
     )
 }
+
+pub fn history() -> Markup {
+    icon(
+        16,
+        None,
+        "2",
+        None,
+        html! {
+            path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5M12 7v5l4 2" {}
+        },
+    )
+}
+
+pub fn arrow_left() -> Markup {
+    icon(
+        18,
+        None,
+        "2",
+        None,
+        html! {
+            path d="M19 12H5M12 19l-7-7 7-7" {}
+        },
+    )
+}
+
+/// What a commit did to a file: a square with a sign, colored by the kind of change.
+pub fn change_kind(kind: &str) -> Markup {
+    let sign = match kind {
+        "added" => html! { path d="M12 8v8M8 12h8" {} },
+        "deleted" => html! { path d="M8 12h8" {} },
+        "renamed" => html! { path d="M8 12h8M13 9l3 3-3 3" {} },
+        _ => html! { circle cx="12" cy="12" r="3" fill="currentColor" {} },
+    };
+    icon(
+        14,
+        Some(&format!("change-icon change-{kind}")),
+        "2",
+        Some(kind),
+        html! {
+            rect x="3" y="3" width="18" height="18" rx="3" {}
+            (sign)
+        },
+    )
+}

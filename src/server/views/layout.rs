@@ -5,6 +5,7 @@ use maud::{DOCTYPE, Markup, PreEscaped, html};
 use crate::{
     discovery::{DiscoveredProjectSummary, IssueSeverity, ProjectHealth},
     document::DocumentRecord,
+    draft::DraftSummary,
     server::views::{
         components::{health_banner, sidebar_entry_tree},
         icons,
@@ -43,6 +44,9 @@ pub struct WebpageContext {
     pub active_subproject_id: Option<String>,
     pub active_doc_id: Option<String>,
     pub project_docs: BTreeMap<String, Vec<DocumentRecord>>,
+    /// The drafts that are shown, by project ID. Only the pages that list them fill this, and only
+    /// for their own project, with `load_drafts`.
+    pub project_drafts: BTreeMap<String, Vec<DraftSummary>>,
     pub confluence_profiles: Vec<String>,
 }
 
@@ -100,6 +104,14 @@ fn render_sidebar(ctx: &WebpageContext) -> Markup {
                                     }
                                     @if is_active && p.health != ProjectHealth::Error {
                                         div class="sidebar-item-actions" {
+                                            a
+                                                href=(format!("/projects/{project_id}/history"))
+                                                class="sidebar-icon-btn"
+                                                aria-label="Project history"
+                                                title="History"
+                                            {
+                                                (icons::history())
+                                            }
                                             a
                                                 href=(format!("/projects/{project_id}/settings"))
                                                 class="sidebar-icon-btn"

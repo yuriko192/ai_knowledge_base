@@ -52,6 +52,104 @@ CREATE INDEX IF NOT EXISTS idx_documents_updated_at
     ON documents (updated_at DESC);
 ";
 
+const MIGRATION_V3_SQL: &str = "
+CREATE TABLE IF NOT EXISTS blobs (
+    blob_hash    TEXT PRIMARY KEY,
+    content_type TEXT NOT NULL,
+    compression  TEXT NOT NULL,
+    storage_kind TEXT NOT NULL,
+    base_hash    TEXT NULL,
+    payload      BLOB NOT NULL,
+    raw_size     INTEGER NOT NULL,
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_blobs_base_hash
+    ON blobs (base_hash) WHERE base_hash IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS trees (
+    tree_hash    TEXT PRIMARY KEY,
+    entries_json TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS commits (
+    commit_hash        TEXT PRIMARY KEY,
+    parent_hashes_json TEXT NOT NULL,
+    root_tree_hash     TEXT NOT NULL,
+    author_type        TEXT NOT NULL,
+    author_name        TEXT NOT NULL,
+    summary            TEXT NOT NULL,
+    created_at         TEXT NOT NULL,
+    updated_at         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_commits_created_at
+    ON commits (created_at DESC);
+
+CREATE TABLE IF NOT EXISTS refs (
+    name        TEXT PRIMARY KEY,
+    commit_hash TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS commit_changes (
+    commit_hash   TEXT NOT NULL,
+    document_id   TEXT NULL,
+    path          TEXT NOT NULL,
+    old_path      TEXT NULL,
+    old_blob_hash TEXT NULL,
+    new_blob_hash TEXT NULL,
+    change_kind   TEXT NOT NULL,
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL,
+    PRIMARY KEY (commit_hash, path)
+);
+CREATE INDEX IF NOT EXISTS idx_commit_changes_document_id
+    ON commit_changes (document_id, commit_hash);
+CREATE INDEX IF NOT EXISTS idx_commit_changes_path
+    ON commit_changes (path, commit_hash);
+
+CREATE TABLE IF NOT EXISTS document_drafts (
+    draft_id        TEXT PRIMARY KEY,
+    document_id     TEXT UNIQUE,
+    subproject_id   TEXT NULL,
+    rel_path        TEXT NOT NULL UNIQUE,
+    base_blob_hash  TEXT NULL,
+    content         TEXT NOT NULL,
+    draft_hash      TEXT NOT NULL,
+    version         INTEGER NOT NULL,
+    updated_by_type TEXT NOT NULL,
+    updated_by_name TEXT NOT NULL,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_document_drafts_subproject_id
+    ON document_drafts (subproject_id);
+
+CREATE TABLE IF NOT EXISTS attachments (
+    id                       TEXT PRIMARY KEY,
+    document_id              TEXT NULL,
+    draft_id                 TEXT NULL,
+    rel_path                 TEXT NOT NULL UNIQUE,
+    filename                 TEXT NOT NULL,
+    mime_type                TEXT NOT NULL,
+    size_bytes               INTEGER NOT NULL,
+    blob_hash                TEXT NOT NULL,
+    confluence_attachment_id TEXT NULL,
+    confluence_version       INTEGER NULL,
+    created_at               TEXT NOT NULL,
+    updated_at               TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_attachments_document_id
+    ON attachments (document_id);
+CREATE INDEX IF NOT EXISTS idx_attachments_draft_id
+    ON attachments (draft_id) WHERE draft_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_attachments_blob_hash
+    ON attachments (blob_hash);
+";
+
 /// Version 1 used the folder path as the subproject `id`.
 fn assign_subproject_uuids(tx: &Transaction<'_>) -> Result<()> {
     let old_ids = tx
@@ -111,6 +209,7 @@ pub fn run_migrations(conn: &mut Connection) -> Result<()> {
                 tx.execute_batch(MIGRATION_V1_SQL)?;
             }
             2 => assign_subproject_uuids(&tx)?,
+            3 => tx.execute_batch(MIGRATION_V3_SQL)?,
             _ => unreachable!("unhandled migration version {version}"),
         }
         let now = utc_now_rfc3339();

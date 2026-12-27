@@ -84,7 +84,8 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   overflow: hidden;
-  min-height: 520px;
+  // Fixed, so a long preview cannot stretch the code pane. Each pane scrolls.
+  height: max(520px, 70vh);
 }
 
 .pane-label {
@@ -98,31 +99,96 @@
   border-bottom: 1px solid var(--border);
 }
 
-.editor-textarea {
+.editor-host {
   flex: 1;
-  width: 100%;
-  min-height: 480px;
-  border: none;
-  resize: vertical;
-  padding: 16px 18px;
-  font-family: var(--font-mono);
-  font-size: 13.5px;
-  line-height: 1.6;
-  color: var(--text-primary);
-  background: var(--bg-surface);
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 
-  &:focus {
-    outline: none;
+  .cm-editor {
+    flex: 1;
+    min-height: 0;
+    font-size: 13.5px;
+
+    &.cm-focused {
+      outline: none;
+    }
   }
+
+  .cm-scroller {
+    font-family: var(--font-mono);
+    line-height: 1.6;
+  }
+
+  .cm-content {
+    padding: 16px 18px;
+  }
+}
+
+.upload-placeholder {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.editor-status {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.editor-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.back-link {
+  display: inline-flex;
+  padding: 4px;
+  color: var(--text-secondary);
+  border-radius: var(--radius-sm);
+
+  &:hover {
+    color: var(--text-primary);
+    background: var(--bg-subtle);
+  }
+}
+
+.save-dialog {
+  padding: 0;
+  margin: auto;
+  color: var(--text-primary);
+
+  &:not([open]) {
+    display: none;
+  }
+
+  &::backdrop {
+    background: rgba(15, 23, 42, 0.42);
+  }
+
+  .modal-footer {
+    flex-direction: row-reverse;
+    justify-content: flex-start;
+  }
+}
+
+.editor-diff {
+  overflow-x: auto;
 }
 
 .editor-preview-content {
   flex: 1;
+  min-height: 0;
   padding: 20px 24px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 14px;
+
+  // Keeps code blocks and tables from being squashed to fit the pane.
+  > * {
+    flex-shrink: 0;
+  }
 }
 
 @media (max-width: 960px) {

@@ -3,9 +3,10 @@ use maud::{Markup, html};
 use crate::{
     discovery::{DiscoveredProjectSummary, ProjectHealth},
     document::DocumentWithContent,
+    draft::Draft,
     markdown::{RenderedMarkdown, TocEntry},
     server::views::{
-        components::{editor_mode_toolbar, inline_rename_name_heading, render_preview_fragment},
+        components::{inline_rename_name_heading, render_preview_fragment},
         icons,
         layout::{WebpageContext, render_webpage, render_webpage_with_aside},
     },
@@ -16,10 +17,19 @@ pub fn render_document_view(
     project: &DiscoveredProjectSummary,
     doc: &DocumentWithContent,
     rendered: &RenderedMarkdown,
+    draft: Option<&Draft>,
 ) -> Markup {
     let project_id = &project.id;
     let doc_id = &doc.id;
     let rel_path = &doc.rel_path;
+    let locked = draft.map(|_| "This document has a draft. Save or discard it first.");
+    let delete_text = if draft.is_some() {
+        format!(
+            "Delete '{rel_path}'? It can be restored from the history page. Its draft is deleted too and cannot be restored."
+        )
+    } else {
+        format!("Delete '{rel_path}'? It can be restored from the history page.")
+    };
     let current_filename = doc.rel_path.rsplit('/').next().unwrap_or(&doc.rel_path);
     let current_subproject = doc.subproject_id.as_deref().unwrap_or("");
     let target_projects: Vec<&DiscoveredProjectSummary> = webpage
@@ -36,7 +46,8 @@ pub fn render_document_view(
                     "changing title and filename from",
                     "Rename document",
                     &format!("/api/projects/{project_id}/documents/{doc_id}/rename"),
-                    None,
+                    &[("expected_hash", doc.hash.as_str())],
+                    locked,
                 ))
                 p class="page-subtitle" {
                     code class="mono" { (current_filename) }
@@ -52,20 +63,23 @@ pub fn render_document_view(
             div class="doc-header-side" {
                 div class="page-actions" {
                     a href=(format!("/projects/{project_id}/doc/{doc_id}/edit")) class="btn btn-primary" { "Edit" }
+                    a href=(format!("/projects/{project_id}/doc/{doc_id}/history")) class="btn" { "History" }
                     button
                         type="button"
                         class="btn"
                         data-open-move-modal
                         aria-haspopup="dialog"
                         aria-controls="move-doc-modal"
+                        disabled[locked.is_some()]
+                        title=[locked]
                     {
                         "Move"
                     }
                     button
                         type="button"
                         class="btn btn-danger"
-                        hx-delete=(format!("/api/projects/{project_id}/documents/{doc_id}"))
-                        hx-confirm=(format!("Delete '{rel_path}' from disk and index?"))
+                        hx-delete=(format!("/api/projects/{project_id}/documents/{doc_id}?expected_hash={}", doc.hash))
+                        hx-confirm=(delete_text)
                         hx-swap="none"
                     {
                         "Delete"
@@ -120,6 +134,7 @@ pub fn render_document_view(
                 {
                     input type="hidden" name="subproject_id" value=(current_subproject) data-move-subproject-input;
                     input type="hidden" name="filename" value=(current_filename);
+                    input type="hidden" name="expected_hash" value=(doc.hash);
 
                     div class="modal-body" {
                         div class="form-error" data-form-error hidden {}
@@ -183,6 +198,16 @@ pub fn render_document_view(
             }
         }
 
+        @if let Some(draft) = draft {
+            div class="draft-banner" {
+                span {
+                    strong { "Draft available" }
+                    ", last change "
+                    time data-relative-time datetime=(draft.updated_at) { (draft.updated_at) }
+                }
+            }
+        }
+
         article class="doc-surface" {
             (render_preview_fragment(rendered))
         }
@@ -215,61 +240,128 @@ fn render_toc(toc: &[TocEntry]) -> Markup {
     }
 }
 
-pub fn render_document_edit(
+fn editor_toolbar() -> Markup {
+    html! {
+        div class="editor-toolbar" {
+            div class="segmented-control" role="group" aria-label="Editor view mode" {
+                button type="button" data-set-editor-mode="code" aria-pressed="false" { "Code Only" }
+                button type="button" data-set-editor-mode="split" class="is-active" aria-pressed="true" { "Side by Side" }
+                button type="button" data-set-editor-mode="preview" aria-pressed="false" { "Preview" }
+            }
+            div class="page-actions" {
+                button type="button" class="btn btn-danger" data-editor-discard { "Discard Draft" }
+                button type="button" class="btn btn-primary" data-editor-save { "Save to Live" }
+            }
+        }
+    }
+}
+
+/// Asks for the summary of a save.
+fn save_dialog() -> Markup {
+    html! {
+        dialog class="modal-dialog save-dialog" data-editor-save-dialog aria-labelledby="save-dialog-title" {
+            form method="dialog" {
+                div class="modal-header" {
+                    div class="modal-header-title" {
+                        h2 id="save-dialog-title" { "Save to Live" }
+                    }
+                }
+                div class="modal-body" {
+                    div class="form-field" {
+                        label for="save-summary" { "Summary (optional)" }
+                        input id="save-summary" type="text" data-editor-summary autofocus;
+                    }
+                }
+                div class="modal-footer" {
+                    // Enter submits with the first button, which therefore is OK.
+                    button type="submit" class="btn btn-primary" value="ok" { "OK" }
+                    button type="submit" class="btn" value="" { "Cancel" }
+                }
+            }
+        }
+    }
+}
+
+pub fn render_editor(
     webpage: &WebpageContext,
     project: &DiscoveredProjectSummary,
-    doc: &DocumentWithContent,
+    draft: &Draft,
     rendered: &RenderedMarkdown,
 ) -> Markup {
     let project_id = &project.id;
-    let doc_id = &doc.id;
-    let view_url = format!("/projects/{project_id}/doc/{doc_id}");
-    let display_path = doc.rel_path.rsplit('/').next().unwrap_or(&doc.rel_path);
+    let close_url = match &draft.document_id {
+        Some(id) => format!("/projects/{project_id}/doc/{id}"),
+        None => format!("/projects/{project_id}"),
+    };
+    let (folder, file_name) = match draft.rel_path.rsplit_once('/') {
+        Some((folder, name)) => (Some(folder), name),
+        None => (None, draft.rel_path.as_str()),
+    };
+    let known_folder =
+        folder.is_none_or(|f| project.subprojects.iter().any(|s| s.relative_path == f));
     let content = html! {
         div class="page-header" {
             div {
-                h1 { "Edit: " (doc.title) }
+                h1 class="editor-title" {
+                    a href=(close_url) class="back-link" aria-label="Back" title="Back" { (icons::arrow_left()) }
+                    @if draft.document_id.is_some() { "Edit: " (file_name) } @else { "New Document" }
+                }
                 p class="page-subtitle" {
-                    code class="mono" { (display_path) }
-                    span class="badge badge-neutral" { "Direct Live Edit" }
+                    code class="mono" { (draft.rel_path) }
+                    span class="badge badge-neutral" { "Draft" }
+                    span class="editor-status" data-editor-status role="status" { "Loading..." }
                 }
             }
         }
 
-        form
+        div
             class="editor-workspace form-stack"
             data-editor-workspace
             data-editor-mode="split"
-            data-editor-form
-            hx-put=(format!("/api/projects/{project_id}/documents/{doc_id}"))
-            hx-swap="none"
+            data-project-id=(project_id)
+            data-draft-id=(draft.draft_id)
+            data-document-id=(draft.document_id.as_deref().unwrap_or_default())
         {
             div class="form-error" data-form-error hidden {}
-            (editor_mode_toolbar("Save", &view_url))
-
+            div class="draft-note" data-editor-notice hidden {}
+            @if draft.document_id.is_none() {
+                div class="card form-row" {
+                    div class="form-field" {
+                        label for="draft-location" { "Location" }
+                        select id="draft-location" data-editor-location {
+                            // A folder that does not exist yet has no ID, and stays as it is.
+                            @if !known_folder {
+                                option value="__keep__" selected { (folder.unwrap_or_default()) }
+                            }
+                            option value="" selected[folder.is_none()] { (project.slug) " (root)" }
+                            @for sub in &project.subprojects {
+                                option value=(sub.id) selected[folder == Some(sub.relative_path.as_str())] {
+                                    (sub.relative_path)
+                                }
+                            }
+                        }
+                    }
+                    div class="form-field" {
+                        label for="draft-filename" { "Filename" }
+                        input id="draft-filename" type="text" data-editor-filename value=(file_name) required;
+                    }
+                }
+            }
+            (editor_toolbar())
+            div class="editor-diff card" data-editor-diff hidden {}
             div class="editor-panes" {
                 div class="editor-input-pane" {
                     div class="pane-label" { "Markdown" }
-                    textarea
-                        class="editor-textarea"
-                        name="content"
-                        data-editor-input
-                        hx-post=(format!("/api/preview?project_id={project_id}&doc_id={doc_id}"))
-                        hx-trigger="input changed delay:300ms, refresh-preview"
-                        hx-target="#preview-pane"
-                        hx-swap="innerHTML"
-                        spellcheck="false"
-                    {
-                        (doc.content)
-                    }
+                    div class="editor-host" data-editor-host {}
                 }
                 div class="editor-preview-pane" {
                     div class="pane-label" { "Preview" }
-                    div id="preview-pane" class="editor-preview-content" {
+                    div class="editor-preview-content" data-editor-preview {
                         (render_preview_fragment(rendered))
                     }
                 }
             }
+            (save_dialog())
         }
     };
 
@@ -287,20 +379,17 @@ pub fn render_new_document(
         div class="page-header" {
             div {
                 h1 { "New Document" }
-                p class="page-subtitle" { "Creates a live .md file directly in " code class="mono" { (project.slug) } "." }
+                p class="page-subtitle" { "Starts a draft. The file is written when you save it to live." }
             }
         }
 
         form
-            class="editor-workspace form-stack"
-            data-editor-workspace
-            data-editor-mode="split"
-            data-editor-form
-            hx-post=(format!("/api/projects/{project_id}/documents"))
+            class="card form-stack"
+            hx-post=(format!("/api/projects/{project_id}/drafts"))
             hx-swap="none"
         {
             div class="form-error" data-form-error hidden {}
-            div class="card form-row" {
+            div class="form-row" {
                 div class="form-field" {
                     label for="new-doc-subproject" { "Location" }
                     select id="new-doc-subproject" name="subproject_id" {
@@ -326,32 +415,9 @@ pub fn render_new_document(
                     small { "The .md extension is appended automatically if omitted." }
                 }
             }
-
-            (editor_mode_toolbar("Create Document", &cancel_url))
-
-            div class="editor-panes" {
-                div class="editor-input-pane" {
-                    div class="pane-label" { "Markdown" }
-                    textarea
-                        class="editor-textarea"
-                        name="content"
-                        data-editor-input
-                        hx-post="/api/preview"
-                        hx-trigger="input changed delay:300ms, refresh-preview"
-                        hx-target="#preview-pane"
-                        hx-swap="innerHTML"
-                        placeholder="# Document Title"
-                        spellcheck="false"
-                    {}
-                }
-                div class="editor-preview-pane" {
-                    div class="pane-label" { "Preview" }
-                    div id="preview-pane" class="editor-preview-content" {
-                        div class="gfm-body" {
-                            p style="color: var(--text-muted);" { "Live preview will appear here." }
-                        }
-                    }
-                }
+            div class="form-actions" {
+                button type="submit" class="btn btn-primary" { "Start Writing" }
+                a href=(cancel_url) class="btn" { "Cancel" }
             }
         }
     };

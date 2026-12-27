@@ -2,14 +2,14 @@
 
 A local-first knowledge and document management server built in **Rust** for both **humans** and **AI agents** to store, search, review, and update project documentation.
 
-> **Project Status:** Phases 1 and 2 are implemented, and more automated tests are planned. The full system design is documented in [`notes.md`](example/plan/notes.md), and Phase 1 is specified in [`plan/phase-1/spec.md`](example/plan/phase-1/spec.md).
+> **Project Status:** Phases 1 to 3 are implemented, and more automated tests are planned. The full system design is documented in [`notes.md`](example/plan/notes.md), and Phase 1 is specified in [`plan/phase-1/spec.md`](example/plan/phase-1/spec.md).
 
 ## Key Features
 
 - **Single Local-Network Server**: Runs as one Rust binary (`http://<LAN>:6900`) serving both a **Web UI** (`/`, `/api/*`, powered by `maud` + HTMX v2 + embedded TS/SCSS bundles with zero runtime Node/CDN dependencies) and a stateless **Streamable HTTP MCP Server** (`/mcp`) for concurrent AI agent connections.
-- **Files First, Rebuildable Index**: Documents live as plain `.md` files on disk inside a single configurable data directory (`AI_KNOWLEDGE_DIR`), backed by an isolated local-only per-project SQLite database (`knowledge.db`) that can always be rebuilt from disk without affecting other projects.
+- **Files First, Rebuildable Index**: Documents live as plain `.md` files on disk inside a single configurable data directory (`AI_KNOWLEDGE_DIR`), backed by an isolated local-only per-project SQLite database (`knowledge.db`) whose document index can be rebuilt from disk without affecting other projects. Version history and unpublished drafts exist only in this database, so back it up and do not delete it by hand.
 - **Confluence-Flavored Markdown (CFM)**: Standard GFM + YAML frontmatter + Confluence directives (`:::info`, `:::expand`, `:status`, `:jira`, `::toc`) + lossless HTML/XML escape hatches, with all comment text rendered visibly and script-content warnings for unsafe markup.
-- **Direct Agent Edits with Full Auditability**: Supports both **Live** and **Draft** editing (with **Code Only**, **Side by Side**, and **Preview** editor modes), inline document renaming, a **Move File popup** (project selector + navigable directory picker) for moving documents within a project (preserving document ID) or across projects (add-then-delete), `_assets/` attachment management, two-layer concurrency control for live documents (`expected_hash` optimistic locking + non-blocking per-file locks), and a **BLAKE3 content-addressed Merkle DAG** with activity feeds, side-by-side diffs, and one-click commit or file revert.
+- **Direct Agent Edits with Full Auditability**: Supports both **Live** and **Draft** editing (with **Code Only**, **Side by Side**, and **Preview** editor modes), inline document renaming, a **Move File popup** (project selector + navigable directory picker) for moving documents within a project (preserving document ID) or across projects (add-then-delete), `_assets/` attachment management, two-layer concurrency control for live documents (`expected_hash` optimistic locking + non-blocking per-file locks), and a **BLAKE3 content-addressed Merkle DAG** with project history, side-by-side diffs, and one-click commit or file revert.
 - **Shared Draft Editing**: The user and AI agents can edit the same draft at the same time. The CodeMirror 6 editor and the server exchange small versioned changes (operational transformation), so agent edits appear in the open editor without overwriting the user's text. Both can save a draft to live.
 - **Text & Hybrid Search**: Exact text search in live documents for agents (`grep_documents`), plus ranked search that combines SQLite **FTS5** (BM25) full-text search and semantic vector search (**`sqlite-vec`** + local **Ollama** `embeddinggemma:300m`) ranked with Reciprocal Rank Fusion (RRF), with automatic offline backfill.
 - **Confluence Cloud Bi-Directional Sync**: Manual single-page URL import, periodic encrypted non-destructive drift polling (Live & Draft), 3-way diffs, scoped single-agent revocable merge tokens for assisted merges, and human-triggered Draft/Live publishing.
@@ -61,7 +61,7 @@ All global settings and project knowledge live under a single root directory (`-
 ├── themes/                     # Optional custom Web UI theme definitions (*.yaml)
 ├── big-project/
 │   ├── config.yaml             # Project marker + durable project/subproject configuration
-│   ├── knowledge.db            # Local-only SQLite DB (WAL mode; rebuildable from disk)
+│   ├── knowledge.db            # Local-only SQLite DB (WAL mode; holds history and drafts)
 │   ├── _index.md               # Optional order of the sidebar and project pages
 │   ├── _assets/                # Active images & attachments referenced by live/draft docs
 │   ├── architecture.md         # Root-level document
@@ -99,7 +99,7 @@ Development is organized into 13 incremental phases so the base Web UI ships in 
 | --- | --- | --- |
 | **Phase 1** | Core Storage, Discovery & Base Web UI | [`plan/phase-1/spec.md`](example/plan/phase-1/spec.md) — Implemented |
 | **Phase 2** | Automated Project Health Recovery | [`plan/phase-2/spec.md`](example/plan/phase-2/spec.md) — Implemented |
-| **Phase 3** | Merkle DAG History, Concurrency, Drafts & Attachments | Planned |
+| **Phase 3** | Merkle DAG History, Concurrency, Drafts & Attachments | [`plan/phase-3/spec.md`](example/plan/phase-3/spec.md) — Implemented |
 | **Phase 4** | Live File Watcher (`external_fs` commits & rename detection) | Planned |
 | **Phase 5** | Auth, Request Signing & Vault Encryption | Planned |
 | **Phase 6** | Text & Hybrid Search (FTS5 + Ollama `sqlite-vec` + RRF) | Planned |
@@ -116,6 +116,7 @@ Development is organized into 13 incremental phases so the base Web UI ships in 
 - [`notes.md`](example/plan/notes.md) — Complete system design, security model, Confluence sync workflow, SQLite schema, MCP tool surface, and 13-phase roadmap.
 - [`plan/phase-1/spec.md`](example/plan/phase-1/spec.md) — Detailed Phase 1 specification (crate layout, CLI, YAML schemas, SQLite migrations, GFM renderer, HTTP routes, and acceptance criteria).
 - [`plan/phase-2/spec.md`](example/plan/phase-2/spec.md) — Phase 2 specification (one-click recovery for broken projects).
+- [`plan/phase-3/spec.md`](example/plan/phase-3/spec.md) — Phase 3 specification (version history, conflict checks, shared drafts, and attachments).
 
 ## License
 

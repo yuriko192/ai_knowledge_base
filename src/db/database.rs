@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use rusqlite::{Connection, ErrorCode, MAIN_DB, OpenFlags, OptionalExtension};
@@ -9,7 +9,34 @@ use crate::{
     path::PROJECT_DB_FILE,
 };
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 2;
+pub const CURRENT_SCHEMA_VERSION: i64 = 3;
+
+/// The `busy_timeout` of a project database.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Long enough for a running save to finish, and short enough that a page does not hang.
+const READ_BUSY_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Runs a write that a read does on the side, like recording an outside edit. Returns `None` if
+/// another connection keeps the write lock, so that the read can go on without it.
+pub fn try_write<T>(
+    conn: &mut Connection,
+    work: impl FnOnce(&mut Connection) -> Result<T>,
+) -> Result<Option<T>> {
+    conn.busy_timeout(READ_BUSY_TIMEOUT)?;
+    let result = work(conn);
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    match result {
+        Err(EngineError::Database(err))
+            if matches!(
+                err.sqlite_error_code(),
+                Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+            ) =>
+        {
+            Ok(None)
+        }
+        other => other.map(Some),
+    }
+}
 
 /// Current UTC timestamp formatted as RFC 3339 with millisecond precision
 /// (e.g., `2026-12-26T06:13:25.123Z`).
@@ -98,12 +125,15 @@ pub fn loaded_db_error(slug: &str, err: EngineError) -> EngineError {
     }
 }
 
-const SCHEMA_TABLES: &[(&str, &[&str])] = &[
+/// Each table with the schema version that introduced it.
+const SCHEMA_TABLES: &[(i64, &str, &[&str])] = &[
     (
+        1,
         "project_parameters",
         &["key", "value", "created_at", "updated_at"],
     ),
     (
+        1,
         "subprojects",
         &[
             "id",
@@ -115,6 +145,7 @@ const SCHEMA_TABLES: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        1,
         "documents",
         &[
             "id",
@@ -123,6 +154,96 @@ const SCHEMA_TABLES: &[(&str, &[&str])] = &[
             "title",
             "blob_hash",
             "tags_json",
+            "created_at",
+            "updated_at",
+        ],
+    ),
+    (
+        3,
+        "blobs",
+        &[
+            "blob_hash",
+            "content_type",
+            "compression",
+            "storage_kind",
+            "base_hash",
+            "payload",
+            "raw_size",
+            "created_at",
+            "updated_at",
+        ],
+    ),
+    (
+        3,
+        "trees",
+        &["tree_hash", "entries_json", "created_at", "updated_at"],
+    ),
+    (
+        3,
+        "commits",
+        &[
+            "commit_hash",
+            "parent_hashes_json",
+            "root_tree_hash",
+            "author_type",
+            "author_name",
+            "summary",
+            "created_at",
+            "updated_at",
+        ],
+    ),
+    (
+        3,
+        "refs",
+        &["name", "commit_hash", "created_at", "updated_at"],
+    ),
+    (
+        3,
+        "commit_changes",
+        &[
+            "commit_hash",
+            "document_id",
+            "path",
+            "old_path",
+            "old_blob_hash",
+            "new_blob_hash",
+            "change_kind",
+            "created_at",
+            "updated_at",
+        ],
+    ),
+    (
+        3,
+        "document_drafts",
+        &[
+            "draft_id",
+            "document_id",
+            "subproject_id",
+            "rel_path",
+            "base_blob_hash",
+            "content",
+            "draft_hash",
+            "version",
+            "updated_by_type",
+            "updated_by_name",
+            "created_at",
+            "updated_at",
+        ],
+    ),
+    (
+        3,
+        "attachments",
+        &[
+            "id",
+            "document_id",
+            "draft_id",
+            "rel_path",
+            "filename",
+            "mime_type",
+            "size_bytes",
+            "blob_hash",
+            "confluence_attachment_id",
+            "confluence_version",
             "created_at",
             "updated_at",
         ],
@@ -188,14 +309,15 @@ fn check_schema(conn: &Connection, db_path: &Path) -> Result<()> {
         };
     };
 
-    match version.parse::<i64>() {
+    let stored = match version.parse::<i64>() {
         // `run_migrations` refuses a newer version.
         Ok(v) if v > CURRENT_SCHEMA_VERSION => return Ok(()),
-        Ok(v) if v >= 1 => {}
+        Ok(v) if v >= 1 => v,
         _ => return damaged(format!("invalid schema_version value '{version}'")),
-    }
+    };
 
-    for (table, columns) in SCHEMA_TABLES {
+    // A table of a later version does not exist yet.
+    for (_, table, columns) in SCHEMA_TABLES.iter().filter(|(since, ..)| *since <= stored) {
         let have = column_names(conn, table)?;
         if have.is_empty() {
             return damaged(format!("missing table '{table}'"));
@@ -278,17 +400,36 @@ mod tests {
     }
 
     #[test]
-    fn a_new_database_has_only_the_phase_1_schema() {
+    fn a_new_database_has_the_current_schema() {
         let dir = tempfile::tempdir().unwrap();
         let conn = open_project_db(dir.path()).unwrap();
-        assert_eq!(schema_version(&conn), "2");
+        assert_eq!(schema_version(&conn), CURRENT_SCHEMA_VERSION.to_string());
         assert_eq!(
             names(&conn, "table"),
-            ["documents", "project_parameters", "subprojects"]
+            [
+                "attachments",
+                "blobs",
+                "commit_changes",
+                "commits",
+                "document_drafts",
+                "documents",
+                "project_parameters",
+                "refs",
+                "subprojects",
+                "trees",
+            ]
         );
         assert_eq!(
             names(&conn, "index"),
             [
+                "idx_attachments_blob_hash",
+                "idx_attachments_document_id",
+                "idx_attachments_draft_id",
+                "idx_blobs_base_hash",
+                "idx_commit_changes_document_id",
+                "idx_commit_changes_path",
+                "idx_commits_created_at",
+                "idx_document_drafts_subproject_id",
                 "idx_documents_blob_hash",
                 "idx_documents_subproject_path",
                 "idx_documents_updated_at",
@@ -330,16 +471,45 @@ mod tests {
                 )
                 .unwrap();
         };
-        set_version("3");
+        set_version("99");
         for _ in 0..2 {
             assert!(matches!(
                 open_project_db(dir.path()),
                 Err(EngineError::UnsupportedSchemaVersion {
-                    found: 3,
-                    supported: 2
+                    found: 99,
+                    supported: CURRENT_SCHEMA_VERSION
                 })
             ));
         }
+    }
+
+    #[test]
+    fn a_version_2_database_is_upgraded_and_not_reported_as_damaged() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let conn = open_project_db(dir.path()).unwrap();
+            for (_, table, _) in SCHEMA_TABLES.iter().filter(|(since, ..)| *since == 3) {
+                conn.execute_batch(&format!("DROP TABLE {table}")).unwrap();
+            }
+            conn.execute_batch(
+                "UPDATE project_parameters SET value = '2' WHERE key = 'schema_version';
+                 INSERT INTO documents VALUES ('d', NULL, 'a.md', 'T', 'h', '[]', 't', 't');",
+            )
+            .unwrap();
+        }
+        let conn = open_project_db(dir.path()).unwrap();
+        assert_eq!(schema_version(&conn), "3");
+        assert_eq!(names(&conn, "table").len(), SCHEMA_TABLES.len());
+        let id: String = conn
+            .query_row("SELECT id FROM documents", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(id, "d");
+
+        // From now on the new tables have to be there.
+        conn.execute_batch("DROP TABLE blobs").unwrap();
+        drop(conn);
+        let err = open_project_db(dir.path()).unwrap_err();
+        assert!(err.to_string().contains("missing table 'blobs'"), "{err}");
     }
 
     #[test]
@@ -369,7 +539,7 @@ mod tests {
         }
 
         let conn = open_project_db(dir.path()).unwrap();
-        assert_eq!(schema_version(&conn), "2");
+        assert_eq!(schema_version(&conn), CURRENT_SCHEMA_VERSION.to_string());
         let subproject = |path: &str| -> (String, Option<String>) {
             conn.query_row(
                 "SELECT id, parent_id FROM subprojects WHERE relative_path = ?1",
@@ -539,6 +709,9 @@ mod tests {
     fn an_empty_database_file_is_new() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(PROJECT_DB_FILE), "").unwrap();
-        assert_eq!(schema_version(&open_project_db(dir.path()).unwrap()), "2");
+        assert_eq!(
+            schema_version(&open_project_db(dir.path()).unwrap()),
+            CURRENT_SCHEMA_VERSION.to_string()
+        );
     }
 }

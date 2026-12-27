@@ -12,7 +12,6 @@ pub struct ParsedFrontmatter {
     pub title: Option<String>,
     pub tags: Vec<String>,
     pub created_at: Option<String>,
-    pub updated_at: Option<String>,
 }
 
 /// Returns `None` when the block is malformed or not a mapping.
@@ -188,7 +187,6 @@ pub fn parse_frontmatter(raw: &str, rel_path: &RelPath) -> ParsedFrontmatter {
         title: Some(text("title").unwrap_or(rel_path.file_stem()).to_string()),
         tags,
         created_at: text("created_at").and_then(normalize_timestamp),
-        updated_at: text("updated_at").and_then(normalize_timestamp),
     }
 }
 

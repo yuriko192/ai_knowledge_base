@@ -216,9 +216,9 @@ Rules:
 | Document text, titles, tags, order | Kept (stored in files) |
 | Document ID | Kept if the frontmatter has a unique UUID `id` or the old row is readable; otherwise new, so old links return `404` |
 | Subproject IDs | Kept if the old row is readable; otherwise new, so old links return `404` |
-| `created_at`, `updated_at` | Taken from frontmatter, then from the old row; otherwise the rebuild time |
+| `created_at`, `updated_at` | `created_at` from frontmatter, then from the old row; `updated_at` from the old row. Otherwise the rebuild time |
 
-> **Later phases**: This function is the single place to extend with the first Merkle DAG commit (Phase 3) and search indexing with embeddings (Phase 6). Do not add an empty hook now. From Phase 3 on, the database also holds history and drafts that cannot be rebuilt from disk. Phase 3 must therefore also copy the readable ones from the old database, and update the confirmation text in section 4.1.
+> **Phase 3**: a rebuild now also copies the readable history, drafts and attachments from the old database ([Phase 3, section 10](../phase-3/spec.md)). Phase 6 extends this function with search indexing and embeddings.
 
 ### 3.4 `RestoreSubproject` and `RemoveSubproject`
 Both read `config.yaml` from disk inside the lock, not the copy in memory, so that edits made since the last scan are kept.
@@ -294,7 +294,7 @@ The project error page would show the same issues and buttons twice, once in the
 | Action | Label | Confirmation (`hx-confirm`) |
 | --- | --- | --- |
 | `InitProjectConfig` | Create config.yaml | None |
-| `RebuildProjectDb` | Rebuild database | "Rebuild the database of '{slug}' from its Markdown files? The old file is kept as knowledge.corrupt-<time>.db. IDs that can still be read are kept; links to other subprojects and documents will change." |
+| `RebuildProjectDb` | Rebuild database | "Rebuild the database of '{slug}'? The old file is kept as knowledge.corrupt-<time>.db. Documents are not changed. History, drafts and IDs that can still be read are kept, everything else in the database is lost." |
 | `RestoreSubproject` | Create folder | None |
 | `RemoveSubproject` | Remove from config | "Remove '{relative_path}' from config.yaml? No files are deleted." |
 
@@ -335,6 +335,8 @@ Already exists: '<name>' already exists in the directory '<directory>'
 
 ### 4.4 Unsaved Editor Text
 The health banner is also shown on the edit and new-document pages, and a repair or **Rescan** reloads or leaves the page. Today this discards unsaved text without a warning.
+
+> **Replaced in Phase 3**: the editor saves every change to a draft, so the browser only asks before leaving while a change is not yet confirmed by the server. The rules below describe the Phase 2 editor.
 
 - `editor.ts` compares the form fields with their values at page load. If they differ, a `beforeunload` handler makes the browser ask before it leaves the page. This covers repairs, **Rescan**, links, **Cancel**, reload and closing the tab.
 - If the user stays, the text remains in the editor, and the repair is already done.

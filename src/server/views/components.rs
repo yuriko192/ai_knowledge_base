@@ -14,7 +14,7 @@ fn recovery_button(slug: &str, project_id: &str, action: &RecoveryAction) -> Mar
         RecoveryAction::RebuildProjectDb => (
             "Rebuild database",
             Some(format!(
-                "Rebuild the database of '{slug}' from its Markdown files? The old file is kept as knowledge.corrupt-<time>.db. IDs that can still be read are kept; links to other subprojects and documents will change."
+                "Rebuild the database of '{slug}'? The old file is kept as knowledge.corrupt-<time>.db. Documents are not changed. History, drafts and IDs that can still be read are kept, everything else in the database is lost."
             )),
         ),
         RecoveryAction::RestoreSubproject { .. } => ("Create folder", None),
@@ -112,6 +112,7 @@ pub fn delete_folder_button(
     url: &str,
     what: &str,
     contents: Option<(usize, usize)>,
+    drafts: usize,
 ) -> Markup {
     let contents = contents.map_or_else(String::new, |(documents, subprojects)| {
         let nested = if what.starts_with("subproject") {
@@ -121,12 +122,19 @@ pub fn delete_folder_button(
         };
         format!(" with {documents} documents and {subprojects} {nested}")
     });
+    let drafts = match drafts {
+        0 => String::new(),
+        n if what.starts_with("subproject") => {
+            format!(" {n} drafts are deleted too.")
+        }
+        n => format!(" It has {n} drafts."),
+    };
     html! {
         button
             type="button"
             class="btn btn-danger"
             hx-delete=(url)
-            hx-confirm=(format!("Delete the {what}{contents}? The folder is kept in .trash in the data directory for 30 days and then permanently deleted."))
+            hx-confirm=(format!("Delete the {what}{contents}? The folder is kept in .trash in the data directory for 30 days and then permanently deleted.{drafts}"))
             hx-swap="none"
             hx-disabled-elt="this"
         {
@@ -234,7 +242,8 @@ pub fn inline_rename_name_heading(
     hint_label: &str,
     input_aria_label: &str,
     action_url: &str,
-    hidden_field: Option<(&str, &str)>,
+    hidden_fields: &[(&str, &str)],
+    disabled_reason: Option<&str>,
 ) -> Markup {
     html! {
         div class="inline-title-row" data-inline-rename-display {
@@ -244,7 +253,8 @@ pub fn inline_rename_name_heading(
                 class="inline-rename-btn"
                 data-inline-rename-start
                 aria-label=(input_aria_label)
-                title="Rename"
+                title=(disabled_reason.unwrap_or("Rename"))
+                disabled[disabled_reason.is_some()]
             {
                 (icons::rename_pencil())
             }
@@ -257,7 +267,7 @@ pub fn inline_rename_name_heading(
             hx-swap="none"
             hidden
         {
-            @if let Some((name, val)) = hidden_field {
+            @for (name, val) in hidden_fields {
                 input type="hidden" name=(name) value=(val);
             }
             div class="inline-rename-hint" {
@@ -277,22 +287,6 @@ pub fn inline_rename_name_heading(
                 button type="button" class="btn btn-sm" data-inline-rename-cancel { "Cancel" }
             }
             div class="form-error" data-form-error hidden {}
-        }
-    }
-}
-
-pub fn editor_mode_toolbar(save_label: &str, cancel_href: &str) -> Markup {
-    html! {
-        div class="editor-toolbar" {
-            div class="segmented-control" role="group" aria-label="Editor view mode" {
-                button type="button" data-set-editor-mode="code" aria-pressed="false" { "Code Only" }
-                button type="button" data-set-editor-mode="split" class="is-active" aria-pressed="true" { "Side by Side" }
-                button type="button" data-set-editor-mode="preview" aria-pressed="false" { "Preview" }
-            }
-            div class="page-actions" {
-                a href=(cancel_href) class="btn" { "Cancel" }
-                button type="submit" class="btn btn-primary" { (save_label) }
-            }
         }
     }
 }

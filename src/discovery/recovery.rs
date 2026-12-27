@@ -1,19 +1,23 @@
 //! The file operations of the repairs. The engine decides when they run.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
 };
 
 use jiff::{Timestamp, tz::TimeZone};
-use rusqlite::{Connection, OpenFlags, Row, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, Row, TransactionBehavior, params, params_from_iter, types::Value,
+};
 use uuid::Uuid;
 
 use crate::{
+    attachment,
     config::{ProjectConfig, load_project_config, to_yaml, write_in_existing_dir, write_new_file},
-    db::open_project_db,
-    discovery::{PathCheck, check_subproject_path},
+    db::{open_project_db, utc_now_rfc3339},
+    discovery::{PathCheck, check_subproject_path, reconcile::restore_rows_from_commit},
     error::{EngineError, Result},
+    history::{self, Commit, blobs, trees},
     path::{PROJECT_CONFIG_FILE, PROJECT_DB_FILE, RelPath, ensure_within_root},
 };
 
@@ -232,6 +236,173 @@ pub fn create_database(project_dir: &Path, old: &OldRows) -> Result<()> {
     if let Err(err) = insert_old_rows(&mut conn, old) {
         tracing::warn!(error = %err, "rebuilding without the old rows");
     }
+    Ok(())
+}
+
+/// Calls `copy` for every row until the first read error.
+fn each_row(old: &Connection, sql: &str, mut copy: impl FnMut(&Row<'_>) -> Result<()>) {
+    let Ok(mut statement) = old.prepare(sql) else {
+        return;
+    };
+    let Ok(mut rows) = statement.query([]) else {
+        return;
+    };
+    while let Ok(Some(row)) = rows.next() {
+        if let Err(err) = copy(row) {
+            tracing::warn!(error = %err, "a row of the old database was not copied");
+        }
+    }
+}
+
+/// Copies one row unchanged.
+fn copy_row(row: &Row<'_>, new: &Connection, table: &str, columns: &str) -> Result<()> {
+    let count = columns.split(',').count();
+    let values: Vec<Value> = (0..count)
+        .map(|index| row.get(index))
+        .collect::<rusqlite::Result<_>>()?;
+    let places = vec!["?"; count].join(", ");
+    new.execute(
+        &format!("INSERT OR IGNORE INTO {table} ({columns}) VALUES ({places})"),
+        params_from_iter(values),
+    )?;
+    Ok(())
+}
+
+const BLOB_COLUMNS: &str = "blob_hash, content_type, compression, storage_kind, base_hash, \
+                            payload, raw_size, created_at, updated_at";
+const TREE_COLUMNS: &str = "tree_hash, entries_json, created_at, updated_at";
+const COMMIT_COLUMNS: &str = "commit_hash, parent_hashes_json, root_tree_hash, author_type, \
+                              author_name, summary, created_at, updated_at";
+const CHANGE_COLUMNS: &str = "commit_hash, document_id, path, old_path, old_blob_hash, \
+                              new_blob_hash, change_kind, created_at, updated_at";
+const DRAFT_COLUMNS: &str = "draft_id, document_id, subproject_id, rel_path, base_blob_hash, \
+                             content, draft_hash, version, updated_by_type, updated_by_name, \
+                             created_at, updated_at";
+const ATTACHMENT_COLUMNS: &str = "id, document_id, draft_id, rel_path, filename, mime_type, \
+                                  size_bytes, blob_hash, confluence_attachment_id, \
+                                  confluence_version, created_at, updated_at";
+
+/// Copies history, drafts and attachments from the old database. It goes row by row, because blobs
+/// can be too large for memory, and copies only what is still intact.
+pub fn copy_history(backup: &Path, project_dir: &Path) -> Result<()> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let Ok(old) = Connection::open_with_flags(backup, flags) else {
+        return Ok(());
+    };
+    let mut conn = open_project_db(project_dir)?;
+    let new = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+    each_row(&old, &format!("SELECT {TREE_COLUMNS} FROM trees"), |row| {
+        let (hash, json): (String, String) = (row.get(0)?, row.get(1)?);
+        if blobs::hash_bytes(json.as_bytes()) == hash {
+            copy_row(row, &new, "trees", TREE_COLUMNS)?;
+        }
+        Ok(())
+    });
+    each_row(&old, &format!("SELECT {BLOB_COLUMNS} FROM blobs"), |row| {
+        let hash: String = row.get(0)?;
+        // A damaged snapshot also loses the older versions that depend on it.
+        if blobs::read(&old, &hash).is_ok() {
+            copy_row(row, &new, "blobs", BLOB_COLUMNS)?;
+        }
+        Ok(())
+    });
+    let mut copied = Vec::new();
+    each_row(
+        &old,
+        &format!("SELECT {COMMIT_COLUMNS} FROM commits ORDER BY rowid"),
+        |row| {
+            let hash: String = row.get(0)?;
+            if let Some(commit) = history::find_commit(&old, &hash)?
+                && history::commit_hash(&commit) == hash
+            {
+                copy_row(row, &new, "commits", COMMIT_COLUMNS)?;
+                copied.push(commit);
+            }
+            Ok(())
+        },
+    );
+    let hashes: HashSet<&str> = copied.iter().map(|c| c.hash.as_str()).collect();
+    each_row(
+        &old,
+        &format!("SELECT {CHANGE_COLUMNS} FROM commit_changes"),
+        |row| {
+            let hash: String = row.get(0)?;
+            if hashes.contains(hash.as_str()) {
+                copy_row(row, &new, "commit_changes", CHANGE_COLUMNS)?;
+            }
+            Ok(())
+        },
+    );
+
+    let old_head = history::head(&old).ok().flatten();
+    let complete = |commit: &&Commit| trees::flatten(&new, &commit.root_tree).is_ok();
+    let head = copied
+        .iter()
+        .find(|c| Some(&c.hash) == old_head.as_ref())
+        .filter(complete)
+        .or_else(|| copied.iter().rev().find(complete));
+    if let Some(head) = head {
+        new.execute(
+            "INSERT OR REPLACE INTO refs (name, commit_hash, created_at, updated_at)
+             VALUES ('HEAD', ?1, ?2, ?2)",
+            params![head.hash, utc_now_rfc3339()],
+        )?;
+        // Without this, a document without an `id` in its file loses its history.
+        if let Err(err) = restore_rows_from_commit(project_dir, &new, head) {
+            tracing::warn!(error = %err, "document IDs were not restored from the history");
+        }
+    }
+
+    each_row(
+        &old,
+        &format!("SELECT {DRAFT_COLUMNS} FROM document_drafts"),
+        |row| {
+            let (id, rel_path, content): (String, String, String) =
+                (row.get(0)?, row.get(3)?, row.get(5)?);
+            // Not `parse_doc`, because a scan also finds files that end with `.MD`.
+            if Uuid::parse_str(&id).is_ok() && RelPath::parse(&rel_path).is_ok() {
+                copy_row(row, &new, "document_drafts", DRAFT_COLUMNS)?;
+                new.execute(
+                    "UPDATE document_drafts SET draft_hash = ?1 WHERE draft_id = ?2",
+                    params![blobs::hash_bytes(content.as_bytes()), id],
+                )?;
+            }
+            Ok(())
+        },
+    );
+    each_row(
+        &old,
+        &format!("SELECT {ATTACHMENT_COLUMNS} FROM attachments"),
+        |row| {
+            let (id, rel_path): (String, String) = (row.get(0)?, row.get(3)?);
+            if Uuid::parse_str(&id).is_ok()
+                && attachment::asset_path(project_dir, &rel_path).is_ok()
+            {
+                copy_row(row, &new, "attachments", ATTACHMENT_COLUMNS)?;
+            }
+            Ok(())
+        },
+    );
+    new.commit()?;
+    Ok(())
+}
+
+/// Documents can get a new ID in a rebuild, so a draft of an unknown one is connected to the
+/// document with the same path. Called after the scan.
+pub fn reconnect_drafts(conn: &Connection) -> Result<()> {
+    conn.execute(
+        "UPDATE OR IGNORE document_drafts
+         SET document_id = (SELECT id FROM documents d WHERE d.rel_path = document_drafts.rel_path)
+         WHERE document_id IS NOT NULL AND document_id NOT IN (SELECT id FROM documents)
+               AND rel_path IN (SELECT rel_path FROM documents)",
+        [],
+    )?;
+    conn.execute(
+        "DELETE FROM document_drafts
+         WHERE document_id IS NOT NULL AND document_id NOT IN (SELECT id FROM documents)",
+        [],
+    )?;
     Ok(())
 }
 

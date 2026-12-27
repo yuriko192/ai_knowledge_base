@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     sync::{Arc, PoisonError, Weak},
     time::Duration,
@@ -15,6 +15,10 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::{
+    attachment::{
+        self,
+        links::{self, linked_assets},
+    },
     config::{
         ProjectConfig, RootConfig, SubprojectConfig, load_or_create_root_config,
         load_project_config, load_root_config, save_project_config,
@@ -25,18 +29,22 @@ use crate::{
     },
     discovery::{
         Backup, DiscoveredProject, DiscoveredProjectSummary, HealthIssue, PathCheck, ProjectHandle,
-        ProjectHealth, RecoveryAction, SubprojectInfo, check_subproject_path, create_database,
-        discover_all, discover_project, init_project_config, is_project_dir_name,
-        list_subprojects_from_db, read_old_rows, remove_created_folders, remove_subproject,
-        restore_subproject, save_existing_project_config, sync_subprojects_table, walk_subprojects,
+        ProjectHealth, RecoveryAction, SubprojectInfo, check_subproject_path, copy_history,
+        create_database, discover_all, discover_project, discover_with, init_project_config,
+        is_project_dir_name, list_subprojects_from_db, read_old_rows, reconnect_drafts,
+        remove_created_folders, remove_subproject, restore_subproject,
+        save_existing_project_config, sync_subprojects_table, walk_subprojects,
     },
     document::{
-        DocumentRecord, DocumentWithContent, DocumentWriteResult, create_document as doc_create,
-        delete_document as doc_delete, list_documents as doc_list, move_document as doc_move,
-        read_document as doc_read, rename_document as doc_rename, resolve_document_row,
-        update_document as doc_update,
+        DocumentRecord, DocumentWithContent, DocumentWriteResult,
+        changes::{self, AssetWrite, Change, Extra},
+        create_document as doc_create, delete_document as doc_delete, list_documents as doc_list,
+        move_document as doc_move, read_document as doc_read, rename_document as doc_rename,
+        resolve_document_row, sync_document, update_document as doc_update,
     },
-    error::{EngineError, Result},
+    draft::{self, session::Sessions},
+    error::{EngineError, Result, StaleReason},
+    history::{self, CommitInfo},
     ordering::{
         load_order, ordered_children, read_index_file, with_document_moved, with_folder_order,
         without_folder, write_index_file,
@@ -44,6 +52,12 @@ use crate::{
     path::{PROJECT_DB_FILE, RelPath, ensure_within_root, validate_project_slug},
     trash::move_to_trash,
 };
+
+mod drafts;
+mod history_ops;
+
+pub use drafts::{DraftView, SaveRequest, SavedDraft};
+pub use history_ops::{CommitDetail, FileChange, RevertDraft, RevertFile, RevertPreview};
 
 /// How long a rebuild or delete waits for running requests to close the old database.
 const HANDLE_WAIT: Duration = Duration::from_secs(5);
@@ -56,6 +70,9 @@ pub struct RecoveryOutcome {
     pub project: DiscoveredProjectSummary,
 }
 
+/// By project and document ID, or path for a new document.
+type FileLocks = HashMap<(String, String), Arc<Mutex<()>>>;
+
 pub struct KnowledgeEngine {
     data_dir: PathBuf,
     global_db: Mutex<Connection>,
@@ -67,6 +84,10 @@ pub struct KnowledgeEngine {
     recovery_lock: Mutex<()>,
     /// Every handle that was registered, to see when the old database connections are closed.
     handles: std::sync::Mutex<Vec<(String, Weak<ProjectHandle>)>>,
+    /// Stops two changes of one document at the same moment. Held here and not by the project
+    /// handle, which every scan replaces.
+    file_locks: std::sync::Mutex<FileLocks>,
+    pub(crate) sessions: Sessions,
 }
 
 fn sync_project_registry(
@@ -114,6 +135,8 @@ impl KnowledgeEngine {
                 id_to_slug: RwLock::new(id_to_slug),
                 recovery_lock: Mutex::new(()),
                 handles: std::sync::Mutex::new(handles),
+                file_locks: std::sync::Mutex::new(HashMap::new()),
+                sessions: Sessions::default(),
             },
             is_new,
         ))
@@ -125,6 +148,35 @@ impl KnowledgeEngine {
             .get(project_id)
             .cloned()
             .ok_or_else(|| EngineError::ProjectNotFound(project_id.to_string()))
+    }
+
+    /// Fails at once if the same document is being changed. Keys are taken in sorted order.
+    fn lock_files(&self, slug: &str, keys: &[&str]) -> Result<Vec<OwnedMutexGuard<()>>> {
+        let mut keys: Vec<&str> = keys.to_vec();
+        keys.sort_unstable();
+        keys.dedup();
+        let mut locks = self
+            .file_locks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // A lock that nothing holds can be forgotten.
+        locks.retain(|_, lock| Arc::strong_count(lock) > 1 || lock.try_lock().is_err());
+        keys.into_iter()
+            .map(|key| {
+                let lock = locks
+                    .entry((slug.to_string(), key.to_string()))
+                    .or_default();
+                Arc::clone(lock)
+                    .try_lock_owned()
+                    .map_err(|_| EngineError::WriteInProgress)
+            })
+            .collect()
+    }
+
+    /// The hash of `HEAD`, or an empty string before the first commit.
+    pub async fn head(&self, slug: &str) -> Result<String> {
+        let handle = self.get_project_handle(slug).await?;
+        with_db(&handle, |conn| Ok(history::head(conn)?.unwrap_or_default())).await
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -200,7 +252,11 @@ impl KnowledgeEngine {
             *self.slug_to_id.write().await = new_slug_to_id;
             *self.id_to_slug.write().await = new_id_to_slug;
         }
-        Ok(self.list_project_summaries().await)
+        let summaries = self.list_project_summaries().await;
+        for project in &summaries {
+            self.sync_sessions(&project.slug).await;
+        }
+        Ok(summaries)
     }
 
     pub async fn list_project_summaries(&self) -> Vec<DiscoveredProjectSummary> {
@@ -315,6 +371,10 @@ impl KnowledgeEngine {
     /// Every scan of a single project goes through here. A folder that was deleted is removed from
     /// the registry, so that a repair cannot offer to create it again.
     async fn scan_project(&self, slug: &str) -> Result<DiscoveredProject> {
+        self.scan_as(slug, &CommitInfo::external()).await
+    }
+
+    async fn scan_as(&self, slug: &str, info: &CommitInfo) -> Result<DiscoveredProject> {
         let project_dir = self.data_dir.join(slug);
         let is_dir = std::fs::symlink_metadata(&project_dir).is_ok_and(|meta| meta.is_dir());
         if !is_dir || !is_project_dir_name(slug) {
@@ -325,7 +385,7 @@ impl KnowledgeEngine {
             return Err(EngineError::ProjectNotFound(slug.to_string()));
         }
         let root_cfg = self.root_config.read().await.clone();
-        Ok(discover_project(&root_cfg, &project_dir, slug))
+        Ok(discover_with(&root_cfg, &project_dir, slug, info))
     }
 
     /// Puts a scan result into the registry. The repair already happened, so a failure to store the
@@ -364,11 +424,17 @@ impl KnowledgeEngine {
     }
 
     async fn rescan_project(&self, handle: &ProjectHandle) {
+        self.rescan_as(handle, &CommitInfo::external()).await;
+    }
+
+    /// `info` describes the commit of the changes that the scan finds.
+    async fn rescan_as(&self, handle: &ProjectHandle, info: &CommitInfo) {
         let known_id = self.known_id(&handle.slug).await;
-        match self.scan_project(&handle.slug).await {
+        match self.scan_as(&handle.slug, info).await {
             Ok(refreshed) => self.register_scan(refreshed, known_id).await,
             Err(err) => tracing::warn!(error = %err, "could not rescan a project"),
         }
+        self.sync_sessions(&handle.slug).await;
     }
 
     /// The caller must not hold a handle of this project.
@@ -509,6 +575,8 @@ impl KnowledgeEngine {
         slug: &str,
         project_dir: &Path,
     ) -> Result<(DiscoveredProject, String)> {
+        // Editors reconnect and continue with a `reset`.
+        self.sessions.drop_project(slug);
         self.wait_for_closed_handles(slug).await?;
         let old_rows = read_old_rows(project_dir);
         let mut backup = Backup::new(project_dir);
@@ -519,9 +587,15 @@ impl KnowledgeEngine {
             backup.rename_old_files()?;
             created_new = true;
             create_database(project_dir, &old_rows)?;
+            if let Err(err) = copy_history(&project_dir.join(backup.file_name()), project_dir) {
+                tracing::warn!(project = %slug, error = %err, "rebuilding without the old history");
+            }
             let project = self.scan_project(slug).await?;
             if project.has_errors() {
                 return Err(EngineError::DatabaseCorruption(first_reason(&project)));
+            }
+            if let Some(handle) = &project.handle {
+                with_db(handle, |conn| reconnect_drafts(conn)).await?;
             }
             Ok(project)
         }
@@ -554,6 +628,7 @@ impl KnowledgeEngine {
         drop(self.scan_project(slug).await?);
         self.unregister(slug).await;
         drop(write_guard);
+        self.sessions.drop_project(slug);
 
         // A running save could create the folder again, so it has to finish first.
         let moved = match self.wait_for_closed_handles(slug).await {
@@ -581,6 +656,10 @@ impl KnowledgeEngine {
     ) -> Result<(String, Option<String>)> {
         let _recovery_guard = self.recovery_lock.lock().await;
         let (handle, _write_guard) = self.lock_project(slug).await?;
+        // Outside edits get their own commit first, so that the delete does not claim them.
+        self.rescan_project(&handle).await;
+        // A scan that finds the project broken must not block the delete.
+        let handle = self.get_project_handle(slug).await.unwrap_or(handle);
         let subproject = with_db(&handle, |conn| find_subproject(conn, subproject_id)).await?;
         let rel = RelPath::parse(&subproject.relative_path)?;
         let dir = rel.join_fs(&handle.root_dir);
@@ -589,12 +668,22 @@ impl KnowledgeEngine {
             return Err(EngineError::SubprojectNotFound(subproject_id.to_string()));
         }
         let trash_path = move_to_trash(&self.data_dir, &format!("{slug}/{rel}"))?;
+        // Drafts of new documents have no file whose deletion the scan would notice.
+        let prefix = format!("{rel}/");
+        if let Err(err) = with_db(&handle, |conn| {
+            discard_new_drafts(&handle.root_dir, conn, &prefix)
+        })
+        .await
+        {
+            tracing::warn!(project = %slug, error = %err, "could not delete the drafts of a subproject");
+        }
 
         // The folder is gone, so the rest is cleanup that must not report a failed delete.
         if let Err(err) = forget_subproject(&handle.root_dir, rel.as_str()) {
             tracing::warn!(project = %slug, error = %err, "could not remove a deleted subproject");
         }
-        self.rescan_project(&handle).await;
+        let info = CommitInfo::user(format!("Delete subproject '{rel}'"));
+        self.rescan_as(&handle, &info).await;
         Ok((trash_path, subproject.parent_id))
     }
 
@@ -817,7 +906,9 @@ impl KnowledgeEngine {
         doc_ref: &str,
     ) -> Result<DocumentWithContent> {
         let handle = self.get_project_handle(project_slug).await?;
-        with_db(&handle, |conn| doc_read(&handle.root_dir, conn, doc_ref)).await
+        let doc = with_db(&handle, |conn| doc_read(&handle.root_dir, conn, doc_ref)).await?;
+        self.sync_sessions(project_slug).await;
+        Ok(doc)
     }
 
     pub async fn create_document(
@@ -826,6 +917,7 @@ impl KnowledgeEngine {
         rel_path: &str,
         content: &str,
     ) -> Result<DocumentWriteResult> {
+        let _file_guard = self.lock_files(project_slug, &[rel_path])?;
         let (handle, _write_guard) = self.lock_project(project_slug).await?;
         with_db(&handle, |conn| {
             doc_create(&handle.root_dir, conn, &handle.config, rel_path, content)
@@ -833,17 +925,50 @@ impl KnowledgeEngine {
         .await
     }
 
+    /// Resolves a document and locks it, so that a second change at the same moment fails.
+    async fn lock_document(
+        &self,
+        project_slug: &str,
+        doc_ref: &str,
+    ) -> Result<(String, Vec<OwnedMutexGuard<()>>)> {
+        let handle = self.get_project_handle(project_slug).await?;
+        let id = with_db(&handle, |conn| Ok(resolve_document_row(conn, doc_ref)?.id)).await;
+        drop(handle);
+        let id = match id {
+            Ok(id) => id,
+            Err(err @ EngineError::DocumentNotFound(_)) => return Err(err),
+            // A damaged database is reported once the project is locked, because a running
+            // rebuild may be what the change has to wait for.
+            Err(_) => doc_ref.to_string(),
+        };
+        let guards = self.lock_files(project_slug, &[&id])?;
+        Ok((id, guards))
+    }
+
     pub async fn update_document(
         &self,
         project_slug: &str,
         doc_ref: &str,
         content: &str,
+        expected_hash: Option<&str>,
+        summary: &str,
     ) -> Result<DocumentWriteResult> {
+        let (id, _file_guard) = self.lock_document(project_slug, doc_ref).await?;
         let (handle, _write_guard) = self.lock_project(project_slug).await?;
-        with_db(&handle, |conn| {
-            doc_update(&handle.root_dir, conn, doc_ref, content)
+        let result = with_db(&handle, |conn| {
+            check_expected(&handle.root_dir, conn, &id, expected_hash)?;
+            doc_update(
+                &handle.root_dir,
+                conn,
+                &handle.config,
+                &id,
+                content,
+                summary,
+            )
         })
-        .await
+        .await;
+        self.sync_sessions(project_slug).await;
+        result
     }
 
     pub async fn rename_document(
@@ -851,15 +976,20 @@ impl KnowledgeEngine {
         project_slug: &str,
         doc_ref: &str,
         new_title: &str,
+        expected_hash: Option<&str>,
     ) -> Result<DocumentRecord> {
+        let (id, _file_guard) = self.lock_document(project_slug, doc_ref).await?;
         let (handle, _write_guard) = self.lock_project(project_slug).await?;
-        with_db(&handle, |conn| {
-            let old_rel_path = resolve_document_row(conn, doc_ref)?.rel_path;
-            let renamed = doc_rename(&handle.root_dir, conn, &handle.config, doc_ref, new_title)?;
+        let result = with_db(&handle, |conn| {
+            check_expected(&handle.root_dir, conn, &id, expected_hash)?;
+            let old_rel_path = resolve_document_row(conn, &id)?.rel_path;
+            let renamed = doc_rename(&handle.root_dir, conn, &handle.config, &id, new_title)?;
             sync_order_after_move(&handle.root_dir, &old_rel_path, Some(&renamed.rel_path));
             Ok(renamed)
         })
-        .await
+        .await;
+        self.sync_sessions(project_slug).await;
+        result
     }
 
     pub async fn move_document(
@@ -867,21 +997,20 @@ impl KnowledgeEngine {
         project_slug: &str,
         doc_ref: &str,
         new_rel_path: &str,
+        expected_hash: Option<&str>,
     ) -> Result<DocumentRecord> {
+        let (id, _file_guard) = self.lock_document(project_slug, doc_ref).await?;
         let (handle, _write_guard) = self.lock_project(project_slug).await?;
-        with_db(&handle, |conn| {
-            let old_rel_path = resolve_document_row(conn, doc_ref)?.rel_path;
-            let moved = doc_move(
-                &handle.root_dir,
-                conn,
-                &handle.config,
-                doc_ref,
-                new_rel_path,
-            )?;
+        let result = with_db(&handle, |conn| {
+            check_expected(&handle.root_dir, conn, &id, expected_hash)?;
+            let old_rel_path = resolve_document_row(conn, &id)?.rel_path;
+            let moved = doc_move(&handle.root_dir, conn, &handle.config, &id, new_rel_path)?;
             sync_order_after_move(&handle.root_dir, &old_rel_path, Some(&moved.rel_path));
             Ok(moved)
         })
-        .await
+        .await;
+        self.sync_sessions(project_slug).await;
+        result
     }
 
     pub async fn move_document_across_projects(
@@ -890,13 +1019,15 @@ impl KnowledgeEngine {
         doc_ref: &str,
         target_project_slug: &str,
         new_rel_path: &str,
+        expected_hash: Option<&str>,
     ) -> Result<DocumentRecord> {
         if source_project_slug == target_project_slug {
             return self
-                .move_document(source_project_slug, doc_ref, new_rel_path)
+                .move_document(source_project_slug, doc_ref, new_rel_path, expected_hash)
                 .await;
         }
 
+        let (id, _file_guard) = self.lock_document(source_project_slug, doc_ref).await?;
         let (src_handle, dst_handle, _guards);
         if source_project_slug < target_project_slug {
             let (src, src_guard) = self.lock_project(source_project_slug).await?;
@@ -908,58 +1039,117 @@ impl KnowledgeEngine {
             (src_handle, dst_handle, _guards) = (src, dst, [src_guard, dst_guard]);
         }
 
-        let source_doc = with_db(&src_handle, |conn| {
-            doc_read(&src_handle.root_dir, conn, doc_ref)
+        let new_rel = RelPath::parse_doc(new_rel_path)?;
+        let (source_doc, files) = with_db(&src_handle, |conn| {
+            check_expected(&src_handle.root_dir, conn, &id, expected_hash)?;
+            if draft::has_changes(conn, &id)? {
+                return Err(changes::draft_exists_error(
+                    &resolve_document_row(conn, &id)?.rel_path,
+                ));
+            }
+            let doc = doc_read(&src_handle.root_dir, conn, &id)?;
+            // The linked files have to be there before the document is.
+            let mut files = Vec::new();
+            for rel_path in linked_assets(&doc.content, &doc.rel_path) {
+                if let Some(row) = attachment::find(conn, &rel_path)?
+                    && let Some(bytes) = attachment::read_asset(&src_handle.root_dir, &rel_path)
+                {
+                    files.push((row, bytes));
+                }
+            }
+            Ok((doc, files))
         })
         .await?;
 
         let created = with_db(&dst_handle, |conn| {
-            doc_create(
-                &dst_handle.root_dir,
-                conn,
-                &dst_handle.config,
-                new_rel_path,
+            let mut renamed = BTreeMap::new();
+            let mut assets = Vec::new();
+            for (row, bytes) in files {
+                let taken = attachment::asset_path(&dst_handle.root_dir, &row.rel_path)?.exists();
+                let rel_path = if taken {
+                    let folder = attachment::safe_name(new_rel.file_stem());
+                    let name = attachment::safe_name(&row.filename);
+                    let new_path = attachment::new_rel_path(conn, &folder, &name)?;
+                    renamed.insert(row.rel_path.clone(), new_path.clone());
+                    new_path
+                } else {
+                    row.rel_path.clone()
+                };
+                assets.push(AssetWrite {
+                    rel_path,
+                    bytes,
+                    filename: row.filename,
+                    mime_type: row.mime_type,
+                    document_id: None,
+                });
+            }
+            let content = links::rewrite(
                 &source_doc.content,
-            )
+                &source_doc.rel_path,
+                new_rel.as_str(),
+                &renamed,
+            );
+            let applied = changes::apply(
+                &dst_handle.root_dir,
+                &dst_handle.config,
+                conn,
+                vec![Change::Create {
+                    rel_path: new_rel.clone(),
+                    content,
+                    id: None,
+                }],
+                &CommitInfo::user(""),
+                Extra {
+                    assets,
+                    ..Extra::default()
+                },
+            )?;
+            Ok(applied
+                .documents
+                .into_iter()
+                .next()
+                .expect("one change gives one document"))
         })
         .await?;
 
         let delete_result = with_db(&src_handle, |conn| {
-            doc_delete(&src_handle.root_dir, conn, &source_doc.id)
+            doc_delete(&src_handle.root_dir, conn, &src_handle.config, &id)
         })
         .await;
 
         if let Err(err) = delete_result {
             let mut dst_conn = dst_handle.conn.lock().await;
-            let _ = doc_delete(&dst_handle.root_dir, &mut dst_conn, &created.id);
+            let _ = doc_delete(
+                &dst_handle.root_dir,
+                &mut dst_conn,
+                &dst_handle.config,
+                &created.id,
+            );
             return Err(err);
         }
         sync_order_after_move(&src_handle.root_dir, &source_doc.rel_path, None);
+        self.sync_sessions(source_project_slug).await;
 
-        Ok(DocumentRecord {
-            id: created.id,
-            subproject_id: created.subproject_id,
-            rel_path: created.rel_path,
-            title: created.title,
-            tags: created.tags,
-            hash: created.hash,
-            created_at: created.created_at,
-            updated_at: created.updated_at,
-        })
+        Ok(created)
     }
 
     pub async fn delete_document(
         &self,
         project_slug: &str,
         doc_ref: &str,
+        expected_hash: Option<&str>,
     ) -> Result<DocumentRecord> {
+        let (id, _file_guard) = self.lock_document(project_slug, doc_ref).await?;
         let (handle, _write_guard) = self.lock_project(project_slug).await?;
-        with_db(&handle, |conn| {
-            let deleted = doc_delete(&handle.root_dir, conn, doc_ref)?;
+        let result = with_db(&handle, |conn| {
+            check_expected(&handle.root_dir, conn, &id, expected_hash)?;
+            let deleted = doc_delete(&handle.root_dir, conn, &handle.config, &id)?;
             sync_order_after_move(&handle.root_dir, &deleted.rel_path, None);
             Ok(deleted)
         })
-        .await
+        .await;
+        self.sync_sessions(project_slug).await;
+        result
     }
 
     /// Saves the order of the entries directly inside `parent` (`None` for the project root) and
@@ -992,6 +1182,28 @@ impl KnowledgeEngine {
     }
 }
 
+/// Compares the hash the caller loaded with the file on disk. An outside edit is recorded as its
+/// own commit first, so that a save can never replace it unnoticed.
+fn check_expected(
+    project_root: &Path,
+    conn: &mut Connection,
+    document_id: &str,
+    expected_hash: Option<&str>,
+) -> Result<()> {
+    let current = match sync_document(project_root, conn, document_id) {
+        Ok((record, _)) => record.hash,
+        // A missing file has nothing to protect. The change itself decides what that means.
+        Err(EngineError::DocumentNotFound(_)) => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    match expected_hash {
+        Some(expected) if expected != current => {
+            Err(EngineError::stale(StaleReason::DocumentChanged, current))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Runs database work on a loaded project, and names the project if the database fails.
 async fn with_db<T>(
     handle: &ProjectHandle,
@@ -1011,6 +1223,21 @@ async fn read_contents(
     })
     .await?;
     Ok((count, subprojects, load_order(&handle.root_dir)))
+}
+
+/// Discards the drafts of new documents under `prefix`, with the files that only they use.
+fn discard_new_drafts(project_root: &Path, conn: &mut Connection, prefix: &str) -> Result<()> {
+    let draft_ids: Vec<String> = conn
+        .prepare(
+            "SELECT draft_id FROM document_drafts
+             WHERE document_id IS NULL AND substr(rel_path, 1, length(?1)) = ?1",
+        )?
+        .query_map([prefix], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for draft_id in draft_ids {
+        draft::discard(project_root, conn, &draft_id)?;
+    }
+    Ok(())
 }
 
 /// Removes a deleted subproject and everything inside it from `config.yaml` and `_index.md`.
@@ -1112,7 +1339,7 @@ fn snapshot_project(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[tokio::test]
@@ -1136,8 +1363,11 @@ mod tests {
         assert_eq!(summary.order, ["b.md", "billing", "a.md"]);
         assert_eq!(summary.document_count, 3);
 
-        engine.move_document("proj", "b.md", "z.md").await.unwrap();
-        engine.delete_document("proj", "a.md").await.unwrap();
+        engine
+            .move_document("proj", "b.md", "z.md", None)
+            .await
+            .unwrap();
+        engine.delete_document("proj", "a.md", None).await.unwrap();
         let summary = engine.get_project_summary("proj").await.unwrap();
         assert_eq!(summary.order, ["z.md", "billing"]);
 
@@ -1159,48 +1389,48 @@ mod tests {
         config::save_root_config, discovery::HealthIssueCode, document::compute_blob_hash,
     };
 
-    struct Fixture {
-        dir: tempfile::TempDir,
-        engine: KnowledgeEngine,
+    pub(super) struct Fixture {
+        pub(super) dir: tempfile::TempDir,
+        pub(super) engine: KnowledgeEngine,
     }
 
     impl Fixture {
-        async fn new() -> Self {
+        pub(super) async fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
             let (engine, _) = KnowledgeEngine::open(dir.path().to_path_buf()).unwrap();
             engine.create_project("proj", "Proj", None).await.unwrap();
             Self { dir, engine }
         }
 
-        fn path(&self, rel: &str) -> PathBuf {
+        pub(super) fn path(&self, rel: &str) -> PathBuf {
             self.dir.path().join(rel)
         }
 
-        fn read(&self, rel: &str) -> String {
+        pub(super) fn read(&self, rel: &str) -> String {
             fs::read_to_string(self.path(rel)).unwrap()
         }
 
-        async fn create(&self, path: &str, content: &str) -> DocumentWriteResult {
+        pub(super) async fn create(&self, path: &str, content: &str) -> DocumentWriteResult {
             self.engine
                 .create_document("proj", path, content)
                 .await
                 .unwrap()
         }
 
-        async fn all(&self, project: &str) -> Vec<DocumentRecord> {
+        pub(super) async fn all(&self, project: &str) -> Vec<DocumentRecord> {
             self.engine
                 .list_documents(project, None, true)
                 .await
                 .unwrap()
         }
 
-        async fn subproject(&self, path: &str) -> SubprojectInfo {
+        pub(super) async fn subproject(&self, path: &str) -> SubprojectInfo {
             let subs = self.engine.list_subprojects("proj").await.unwrap();
             subs.into_iter().find(|s| s.relative_path == path).unwrap()
         }
 
         /// Compares the stored rows with the files, because the two must never drift apart.
-        async fn assert_consistent(&self, project: &str) {
+        pub(super) async fn assert_consistent(&self, project: &str) {
             let before = self.all(project).await;
             for doc in &before {
                 let text = self.read(&format!("{project}/{}", doc.rel_path));
@@ -1218,14 +1448,10 @@ mod tests {
         let doc = f.create("a/b/x.md", "body").await;
         assert_eq!(doc.title, "x");
         let text = f.read("proj/a/b/x.md");
-        for line in [
-            format!("id: {}\n", doc.id),
-            format!("created_at: {}\n", doc.created_at),
-            format!("updated_at: {}\n", doc.updated_at),
-        ] {
-            assert!(text.contains(&line), "{text}");
-        }
+        assert!(text.contains(&format!("id: {}\n", doc.id)), "{text}");
+        assert!(!text.contains("created_at:"), "{text}");
         assert!(!text.contains("title:"), "{text}");
+        assert!(!text.contains("updated_at:"), "{text}");
         assert!(text.ends_with("\nbody"));
 
         let (a, b) = (f.subproject("a").await, f.subproject("a/b").await);
@@ -1246,7 +1472,6 @@ mod tests {
         let first = f.create("a.md", "x").await;
         let copy = f.create("b.md", &f.read("proj/a.md")).await;
         assert_ne!(copy.id, first.id);
-        assert_eq!(copy.created_at, first.created_at);
         assert!(!f.read("proj/b.md").contains(&first.id));
 
         f.create("c.md", "---\nid: my-key\n---\n").await;
@@ -1255,28 +1480,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn update_changes_only_the_updated_at_line() {
+    async fn update_keeps_the_frontmatter_as_sent() {
         let f = Fixture::new().await;
         let doc = f.create("a.md", "x").await;
         let content = "---\n# mine\nconfluence_page_id: 0012\nupdated_at: 2020-01-01T00:00:00.001Z\ntitle: T\ntags: [one, one, two]\n---\nnew\n";
         let updated = f
             .engine
-            .update_document("proj", &doc.id, content)
+            .update_document("proj", &doc.id, content, None, "")
             .await
             .unwrap();
         assert!(updated.changed);
         assert_eq!((updated.id, updated.title.as_str()), (doc.id.clone(), "T"));
         assert_eq!(updated.tags, ["one", "two"]);
         let saved = f.read("proj/a.md");
-        assert_eq!(
-            saved,
-            content.replace("2020-01-01T00:00:00.001Z", &updated.updated_at)
-        );
+        assert_eq!(saved, content);
         f.assert_consistent("proj").await;
 
         let again = f
             .engine
-            .update_document("proj", &doc.id, &saved)
+            .update_document("proj", &doc.id, &saved, None, "")
             .await
             .unwrap();
         assert!(!again.changed);
@@ -1290,7 +1512,7 @@ mod tests {
         let doc = f.create("a.md", "---\r\nk: 1\r\n---\r\none\r\n").await;
         assert!(!f.read("proj/a.md").contains('\r'));
         f.engine
-            .update_document("proj", &doc.id, "---\nk: 1\n---\r\ntwo\r\n")
+            .update_document("proj", &doc.id, "---\nk: 1\n---\r\ntwo\r\n", None, "")
             .await
             .unwrap();
         assert!(!f.read("proj/a.md").contains('\r'));
@@ -1299,7 +1521,7 @@ mod tests {
         f.engine.refresh_all().await.unwrap();
         assert_eq!(f.read("proj/a.md"), "outside\r\n");
         f.engine
-            .move_document("proj", &doc.id, "b.md")
+            .move_document("proj", &doc.id, "b.md", None)
             .await
             .unwrap();
         assert_eq!(f.read("proj/b.md"), "outside\n");
@@ -1349,7 +1571,7 @@ mod tests {
         let plain = f.create("sub/a.md", "x").await;
         let renamed = f
             .engine
-            .rename_document("proj", &plain.id, " New name.md ")
+            .rename_document("proj", &plain.id, " New name.md ", None)
             .await
             .unwrap();
         assert_eq!(
@@ -1365,7 +1587,7 @@ mod tests {
 
         let titled = f.create("t.md", "---\ntitle: Old\n---\n").await;
         f.engine
-            .rename_document("proj", &titled.id, "Fresh")
+            .rename_document("proj", &titled.id, "Fresh", None)
             .await
             .unwrap();
         assert!(f.read("proj/Fresh.md").contains("title: Fresh\n"));
@@ -1384,7 +1606,7 @@ mod tests {
             let doc = f.create("start.md", "x").await;
             let renamed = f
                 .engine
-                .rename_document("proj", &doc.id, title)
+                .rename_document("proj", &doc.id, title, None)
                 .await
                 .unwrap();
             assert_eq!(
@@ -1400,7 +1622,7 @@ mod tests {
         for bad in ["", " .md ", "..."] {
             assert!(
                 f.engine
-                    .rename_document("proj", &doc.id, bad)
+                    .rename_document("proj", &doc.id, bad, None)
                     .await
                     .is_err(),
                 "{bad:?}"
@@ -1417,11 +1639,15 @@ mod tests {
         let before = (f.read("proj/a.md"), f.read("proj/broken.md"));
 
         assert!(matches!(
-            f.engine.rename_document("proj", &doc.id, "taken").await,
+            f.engine
+                .rename_document("proj", &doc.id, "taken", None)
+                .await,
             Err(EngineError::AlreadyExists(_))
         ));
         assert!(matches!(
-            f.engine.rename_document("proj", &broken.id, "x/y").await,
+            f.engine
+                .rename_document("proj", &broken.id, "x/y", None)
+                .await,
             Err(EngineError::InvalidFrontmatter { .. })
         ));
         assert_eq!((f.read("proj/a.md"), f.read("proj/broken.md")), before);
@@ -1437,14 +1663,14 @@ mod tests {
 
         let moved = f
             .engine
-            .move_document("proj", &titled.id, "new/deep/z.md")
+            .move_document("proj", &titled.id, "new/deep/z.md", None)
             .await
             .unwrap();
         assert_eq!((moved.id, moved.title.as_str()), (titled.id, "Fixed"));
         assert_eq!(moved.subproject_id, Some(f.subproject("new/deep").await.id));
         let moved = f
             .engine
-            .move_document("proj", &plain.id, "B.md")
+            .move_document("proj", &plain.id, "B.md", None)
             .await
             .unwrap();
         assert_eq!(
@@ -1454,18 +1680,20 @@ mod tests {
         assert!(!f.path("proj/a.md").exists());
 
         assert!(matches!(
-            f.engine.move_document("proj", &plain.id, "taken.md").await,
+            f.engine
+                .move_document("proj", &plain.id, "taken.md", None)
+                .await,
             Err(EngineError::AlreadyExists(_))
         ));
         assert!(
             f.engine
-                .move_document("proj", &plain.id, "../x.md")
+                .move_document("proj", &plain.id, "../x.md", None)
                 .await
                 .is_err()
         );
         assert!(
             f.engine
-                .move_document("proj", &plain.id, "x.txt")
+                .move_document("proj", &plain.id, "x.txt", None)
                 .await
                 .is_err()
         );
@@ -1478,7 +1706,7 @@ mod tests {
         let doc = f.create("École.md", "x").await;
         let renamed = f
             .engine
-            .rename_document("proj", &doc.id, "école")
+            .rename_document("proj", &doc.id, "école", None)
             .await
             .unwrap();
         assert_eq!(
@@ -1491,11 +1719,14 @@ mod tests {
     async fn delete_removes_the_file_and_the_row() {
         let f = Fixture::new().await;
         let doc = f.create("a.md", "x").await;
-        f.engine.delete_document("proj", &doc.id).await.unwrap();
+        f.engine
+            .delete_document("proj", &doc.id, None)
+            .await
+            .unwrap();
         assert!(!f.path("proj/a.md").exists());
         assert!(f.all("proj").await.is_empty());
         assert!(matches!(
-            f.engine.delete_document("proj", &doc.id).await,
+            f.engine.delete_document("proj", &doc.id, None).await,
             Err(EngineError::DocumentNotFound(_))
         ));
     }
@@ -1516,14 +1747,14 @@ mod tests {
 
         let conflict = f
             .engine
-            .move_document_across_projects("proj", &doc.id, "other", "taken.md")
+            .move_document_across_projects("proj", &doc.id, "other", "taken.md", None)
             .await;
         assert!(matches!(conflict, Err(EngineError::AlreadyExists(_))));
         assert_eq!(f.read("proj/a.md"), source);
 
         let moved = f
             .engine
-            .move_document_across_projects("proj", &doc.id, "other", "sub/a.md")
+            .move_document_across_projects("proj", &doc.id, "other", "sub/a.md", None)
             .await
             .unwrap();
         assert_ne!(moved.id, doc.id);
@@ -1773,13 +2004,13 @@ mod tests {
     const FIXED_ID: &str = "7f0c1d5e-3a0b-4a53-9c53-0f3b7c1f0a11";
 
     impl Fixture {
-        fn write(&self, rel: &str, text: &str) {
+        pub(super) fn write(&self, rel: &str, text: &str) {
             fs::create_dir_all(self.path(rel).parent().unwrap()).unwrap();
             fs::write(self.path(rel), text).unwrap();
         }
 
         /// A project made by hand, with one document that has an `id` and one without.
-        fn write_project(&self, slug: &str) {
+        pub(super) fn write_project(&self, slug: &str) {
             self.write(&format!("{slug}/config.yaml"), "name: Made # by hand\n");
             self.write(&format!("{slug}/_index.md"), "- plain.md\n- sub/\n");
             self.write(&format!("{slug}/plain.md"), "plain\n");
@@ -1789,11 +2020,11 @@ mod tests {
             );
         }
 
-        fn db(&self, slug: &str) -> Connection {
+        pub(super) fn db(&self, slug: &str) -> Connection {
             Connection::open(self.path(slug).join(PROJECT_DB_FILE)).unwrap()
         }
 
-        fn names(&self, rel: &str) -> Vec<String> {
+        pub(super) fn names(&self, rel: &str) -> Vec<String> {
             let mut names: Vec<_> = fs::read_dir(self.path(rel))
                 .unwrap()
                 .map(|e| e.unwrap().file_name().into_string().unwrap())
@@ -1802,22 +2033,26 @@ mod tests {
             names
         }
 
-        fn backups(&self, slug: &str) -> Vec<String> {
+        pub(super) fn backups(&self, slug: &str) -> Vec<String> {
             let mut names = self.names(slug);
             names.retain(|n| n.starts_with("knowledge.corrupt-") && n.ends_with(".db"));
             names
         }
 
-        async fn recover(&self, slug: &str, action: RecoveryAction) -> Result<RecoveryOutcome> {
+        pub(super) async fn recover(
+            &self,
+            slug: &str,
+            action: RecoveryAction,
+        ) -> Result<RecoveryOutcome> {
             self.engine.recover_project(slug, action).await
         }
 
-        async fn summary(&self, slug: &str) -> DiscoveredProjectSummary {
+        pub(super) async fn summary(&self, slug: &str) -> DiscoveredProjectSummary {
             self.engine.get_project_summary(slug).await.unwrap()
         }
 
         /// The IDs of the subprojects and documents by path.
-        async fn ids(&self, slug: &str) -> BTreeMap<String, String> {
+        pub(super) async fn ids(&self, slug: &str) -> BTreeMap<String, String> {
             let docs = self.all(slug).await.into_iter().map(|d| (d.rel_path, d.id));
             let subs = self.engine.list_subprojects(slug).await.unwrap();
             docs.chain(subs.into_iter().map(|s| (s.relative_path, s.id)))
@@ -1924,7 +2159,7 @@ mod tests {
     #[tokio::test]
     async fn a_rebuild_keeps_the_ids_that_are_still_readable() {
         for (damage, kept, lost) in [
-            ("DROP TABLE documents", "sub", "plain.md"),
+            ("DROP TABLE documents", "sub", ""),
             ("DROP TABLE subprojects", "plain.md", "sub"),
             ("DELETE FROM project_parameters", "sub", ""),
         ] {
@@ -1985,14 +2220,14 @@ mod tests {
                 .unwrap();
         };
         let before = f.ids("made").await;
-        set_version("3");
+        set_version("99");
         assert!(matches!(
             f.recover("made", RecoveryAction::RebuildProjectDb).await,
             Err(EngineError::ProjectUnhealthy { .. })
         ));
         assert!(f.backups("made").is_empty());
 
-        set_version("2");
+        set_version(&crate::db::CURRENT_SCHEMA_VERSION.to_string());
         f.engine.refresh_all().await.unwrap();
         assert_eq!(f.ids("made").await, before);
     }
@@ -2066,7 +2301,7 @@ mod tests {
         drop(handle);
         let (rebuild, save, ()) = tokio::join!(
             f.recover("proj", RecoveryAction::RebuildProjectDb),
-            f.engine.update_document("proj", &doc.id, "new"),
+            f.engine.update_document("proj", &doc.id, "new", None, ""),
             async { drop(busy) },
         );
         assert!(rebuild.unwrap().changed);
@@ -2181,7 +2416,7 @@ mod tests {
         assert_eq!(f.read(&format!("{trash_path}/plain.md")), "plain\n");
         assert!(matches!(
             f.engine
-                .update_document("made", &ids["plain.md"], "late")
+                .update_document("made", &ids["plain.md"], "late", None, "")
                 .await,
             Err(EngineError::ProjectNotFound(_))
         ));
@@ -2224,7 +2459,7 @@ mod tests {
         assert!(f.engine.delete_subproject("proj", &sub).await.is_err());
         assert_eq!(f.all("proj").await[0].id, doc.id);
         f.engine
-            .update_document("proj", &doc.id, "still works")
+            .update_document("proj", &doc.id, "still works", None, "")
             .await
             .unwrap();
         f.assert_consistent("proj").await;
@@ -2274,7 +2509,9 @@ mod tests {
 
         // A document that was open in an editor.
         assert!(matches!(
-            f.engine.update_document("proj", &gone.id, "late").await,
+            f.engine
+                .update_document("proj", &gone.id, "late", None, "")
+                .await,
             Err(EngineError::DocumentNotFound(_))
         ));
         assert!(!f.path("proj/billing").exists());

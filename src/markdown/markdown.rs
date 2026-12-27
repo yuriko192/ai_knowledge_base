@@ -218,6 +218,15 @@ pub fn render_html_with_links(
     raw_markdown: &str,
     rewrite_link: impl Fn(&str) -> Option<String>,
 ) -> RenderedMarkdown {
+    render_html_with(raw_markdown, rewrite_link, |_| None)
+}
+
+/// Same as [`render_html_with_links`], but also for the sources of images.
+pub fn render_html_with(
+    raw_markdown: &str,
+    rewrite_link: impl Fn(&str) -> Option<String>,
+    rewrite_image: impl Fn(&str) -> Option<String>,
+) -> RenderedMarkdown {
     let (_frontmatter, body) = split_frontmatter(raw_markdown);
 
     let mut options = Options::empty();
@@ -284,6 +293,7 @@ pub fn render_html_with_links(
                 id,
             }) => {
                 let safe_dest = sanitize_url(&dest_url, &mut script_warning);
+                let safe_dest = rewrite_image(&safe_dest).unwrap_or(safe_dest);
                 events.push(Event::Start(Tag::Image {
                     link_type,
                     dest_url: CowStr::Boxed(safe_dest.into_boxed_str()),

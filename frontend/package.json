@@ -7,11 +7,16 @@
     "build:js": "esbuild src/app.ts src/pages/*.ts --bundle --minify --target=es2022 --outdir=../static/dist --outbase=src",
     "build:css": "sass styles/app.scss:../static/dist/app.css styles/pages:../static/dist/pages --style=compressed --no-source-map",
     "dev": "pnpm run --parallel \"/^dev:/\"",
-    "dev:js": "esbuild src/app.ts src/pages/*.ts --bundle --sourcemap --target=es2022 --outdir=../static/dist --outbase=src --watch",
+    "dev:js": "esbuild src/app.ts src/pages/*.ts --bundle --sourcemap --target=es2022 --outdir=../static/dist --outbase=src --watch=forever",
     "dev:css": "sass styles/app.scss:../static/dist/app.css styles/pages:../static/dist/pages --watch",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@codemirror/collab": "^6.1.1",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-markdown": "^6.5.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.5",
     "htmx.org": "^2.0.4"
   },
   "devDependencies": {

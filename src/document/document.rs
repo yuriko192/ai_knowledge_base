@@ -1,18 +1,23 @@
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
-use jiff::Timestamp;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use serde::Serialize;
 use uuid::Uuid;
 
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::Serialize;
+
 use crate::{
-    config::{ProjectConfig, write_bytes_atomic},
-    db::utc_now_rfc3339,
-    document::frontmatter::{
-        compute_blob_hash, has_frontmatter_field, normalize_newlines, parse_frontmatter,
-        set_frontmatter_field,
+    attachment::{self, links::linked_assets},
+    config::ProjectConfig,
+    db::{try_write, utc_now_rfc3339},
+    document::{
+        changes::{self, Change, Extra, apply},
+        frontmatter::{
+            compute_blob_hash, has_frontmatter_field, normalize_newlines, parse_frontmatter,
+            set_frontmatter_field,
+        },
     },
     error::{EngineError, Result},
+    history::{self, CommitInfo, blobs},
     path::{RelPath, ensure_within_root},
 };
 
@@ -165,42 +170,82 @@ pub fn get_document_record(conn: &Connection, doc_ref: &str) -> Result<DocumentR
     resolve_document_row(conn, doc_ref)
 }
 
-/// The file keeps its old `updated_at` when someone edits only the body in another editor, so
-/// the file's value is used only if it is newer than the stored one.
-pub fn updated_at_after_outside_edit(in_file: Option<&str>, stored: &str, now: &str) -> String {
-    let parse = |s: &str| s.parse::<Timestamp>().ok();
-    in_file
-        .filter(|s| parse(s) > parse(stored))
-        .unwrap_or(now)
-        .to_string()
+/// The path and the text of the file of a document.
+fn read_file(project_root: &Path, record: &DocumentRecord) -> Result<(RelPath, String)> {
+    let rel = RelPath::parse(&record.rel_path)?;
+    let full_path = rel.join_fs(project_root);
+    ensure_within_root(project_root, &full_path)?;
+    let content = std::fs::read_to_string(&full_path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            EngineError::DocumentNotFound(record.rel_path.clone())
+        } else {
+            EngineError::io_path(full_path.display().to_string(), e)
+        }
+    })?;
+    Ok((rel, content))
 }
 
-/// Brings the stored metadata up to date when the file was edited outside the app since the last
-/// scan. The `id` is left to the scan, because the caller is using the current one.
-fn sync_record_with_content(
+/// The file as it is now, without recording it. The next scan or read does that.
+fn unrecorded_document(
+    project_root: &Path,
     conn: &Connection,
-    record: &mut DocumentRecord,
-    rel: &RelPath,
-    content: &str,
-) -> Result<()> {
-    let hash = compute_blob_hash(content);
-    if hash == record.hash {
-        return Ok(());
+    doc_ref: &str,
+) -> Result<(DocumentRecord, String)> {
+    let mut record = resolve_document_row(conn, doc_ref)?;
+    let (rel, content) = read_file(project_root, &record)?;
+    let fm = parse_frontmatter(&content, &rel);
+    record.hash = compute_blob_hash(&content);
+    record.title = fm.title.unwrap_or_else(|| rel.file_stem().to_string());
+    record.tags = fm.tags;
+    Ok((record, content))
+}
+
+/// Records an outside edit of one file, found since the last scan, as its own commit. The `id` is
+/// left to the scan, because the caller is using the current one.
+pub fn sync_document(
+    project_root: &Path,
+    conn: &mut Connection,
+    doc_ref: &str,
+) -> Result<(DocumentRecord, String)> {
+    // Almost always the file is unchanged. Seeing that needs no write lock, so a long scan or save
+    // does not block it. A difference is checked again below, under the write lock.
+    {
+        let tx = conn.transaction()?;
+        let record = resolve_document_row(&tx, doc_ref)?;
+        if let Ok((_, content)) = read_file(project_root, &record)
+            && compute_blob_hash(&content) == record.hash
+            && blobs::exists(&tx, &record.hash)?
+        {
+            return Ok((record, content));
+        }
     }
-    let fm = parse_frontmatter(content, rel);
+
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut record = resolve_document_row(&tx, doc_ref)?;
+
+    // Read inside the transaction, so that a running save is seen completely or not at all.
+    let (rel, content) = read_file(project_root, &record)?;
+    let hash = compute_blob_hash(&content);
+    if hash == record.hash && blobs::exists(&tx, &hash)? {
+        tx.commit()?;
+        return Ok((record, content));
+    }
+
+    let old_ids = history::document_ids(&tx)?;
+    blobs::put_text(&tx, &content, Some(&record.hash))?;
+    let fm = parse_frontmatter(&content, &rel);
+    let edited = hash != record.hash;
     record.hash = hash;
     record.title = fm.title.unwrap_or_else(|| rel.file_stem().to_string());
     record.tags = fm.tags;
-    record.updated_at = updated_at_after_outside_edit(
-        fm.updated_at.as_deref(),
-        &record.updated_at,
-        &utc_now_rfc3339(),
-    );
+    if edited {
+        record.updated_at = utc_now_rfc3339();
+    }
     if let Some(created_at) = fm.created_at {
         record.created_at = created_at;
     }
     let tags_json = serde_json::to_string(&record.tags).unwrap_or_else(|_| "[]".to_string());
-    conn.execute(
+    tx.execute(
         "UPDATE documents
          SET title = ?1, blob_hash = ?2, tags_json = ?3, created_at = ?4, updated_at = ?5
          WHERE id = ?6",
@@ -213,27 +258,27 @@ fn sync_record_with_content(
             record.id
         ],
     )?;
-    Ok(())
+    let links = linked_assets(&content, &record.rel_path)
+        .into_iter()
+        .map(|link| (link, record.id.clone()))
+        .collect();
+    attachment::adopt(project_root, &tx, &links)?;
+    crate::draft::refresh_unchanged(&tx, &record, &content)?;
+    history::record(&tx, &CommitInfo::external(), &old_ids)?;
+    tx.commit()?;
+    Ok((record, content))
 }
 
 pub fn read_document(
     project_root: &Path,
-    conn: &Connection,
+    conn: &mut Connection,
     doc_ref: &str,
 ) -> Result<DocumentWithContent> {
-    let mut record = resolve_document_row(conn, doc_ref)?;
-    let rel = RelPath::parse(&record.rel_path)?;
-    let full_path = rel.join_fs(project_root);
-    ensure_within_root(project_root, &full_path)?;
-
-    let content = std::fs::read_to_string(&full_path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            EngineError::DocumentNotFound(record.rel_path.clone())
-        } else {
-            EngineError::io_path(full_path.display().to_string(), e)
-        }
-    })?;
-    sync_record_with_content(conn, &mut record, &rel, &content)?;
+    let synced = try_write(conn, |conn| sync_document(project_root, conn, doc_ref))?;
+    let (record, content) = match synced {
+        Some(found) => found,
+        None => unrecorded_document(project_root, conn, doc_ref)?,
+    };
 
     Ok(DocumentWithContent {
         id: record.id,
@@ -249,8 +294,8 @@ pub fn read_document(
 }
 
 /// Adds any missing subproject rows down to `rel` and returns the id of `rel`.
-fn ensure_subproject_rows(
-    tx: &rusqlite::Transaction<'_>,
+pub(crate) fn ensure_subproject_rows(
+    tx: &Connection,
     config: &ProjectConfig,
     rel: &RelPath,
     now: &str,
@@ -281,43 +326,10 @@ fn ensure_subproject_rows(
     Ok(parent_id)
 }
 
-fn validate_free_on_disk(project_root: &Path, path: &Path, rel: &RelPath) -> Result<()> {
-    if path.exists() {
-        return Err(EngineError::already_exists_in(project_root, rel.as_str()));
-    }
-    Ok(())
-}
-
-fn validate_free_in_db(
-    tx: &rusqlite::Transaction<'_>,
-    project_root: &Path,
-    rel: &RelPath,
-    exclude_id: Option<&str>,
-) -> Result<()> {
-    // `IS NOT` matches every row when there is no id to exclude.
-    let conflict: Option<String> = tx
-        .query_row(
-            "SELECT id FROM documents WHERE rel_path = ?1 AND id IS NOT ?2",
-            params![rel.as_str(), exclude_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if conflict.is_none() {
-        return Ok(());
-    }
-    let mut err = EngineError::already_exists_in(project_root, rel.as_str());
-    if !rel.join_fs(project_root).exists()
-        && let EngineError::AlreadyExists(message) = &mut err
-    {
-        message.push_str(". The file is no longer on disk. Click Rescan and try again.");
-    }
-    Err(err)
-}
-
 /// Whether both paths name one file that differs only in letter case, which happens on
 /// case-insensitive filesystems. The names are compared too, because a symlink can also resolve to
 /// the same file.
-fn is_case_variant_of_same_file(old_path: &Path, new_path: &Path) -> bool {
+pub(crate) fn is_case_variant_of_same_file(old_path: &Path, new_path: &Path) -> bool {
     let lowercase = |path: &Path| path.to_string_lossy().to_lowercase();
     old_path != new_path
         && lowercase(old_path) == lowercase(new_path)
@@ -334,6 +346,44 @@ fn validate_move_source(old_path: &Path, old_rel: &RelPath) -> Result<()> {
     Ok(())
 }
 
+fn write_result(record: DocumentRecord, changed: bool) -> DocumentWriteResult {
+    DocumentWriteResult {
+        id: record.id,
+        subproject_id: record.subproject_id,
+        rel_path: record.rel_path,
+        title: record.title,
+        tags: record.tags,
+        hash: record.hash,
+        changed,
+        created_at: record.created_at,
+        updated_at: record.updated_at,
+    }
+}
+
+/// Runs one change as a user and returns the document.
+fn apply_one(
+    project_root: &Path,
+    conn: &mut Connection,
+    config: &ProjectConfig,
+    change: Change,
+    summary: &str,
+) -> Result<(DocumentRecord, bool)> {
+    let applied = apply(
+        project_root,
+        config,
+        conn,
+        vec![change],
+        &CommitInfo::user(summary),
+        Extra::default(),
+    )?;
+    let record = applied
+        .documents
+        .into_iter()
+        .next()
+        .expect("one change gives one document");
+    Ok((record, applied.changed))
+}
+
 pub fn create_document(
     project_root: &Path,
     conn: &mut Connection,
@@ -341,136 +391,29 @@ pub fn create_document(
     raw_rel_path: &str,
     content: &str,
 ) -> Result<DocumentWriteResult> {
-    let rel = RelPath::parse_doc(raw_rel_path)?;
-    let target = rel.join_fs(project_root);
-    ensure_within_root(project_root, &target)?;
-
-    validate_free_on_disk(project_root, &target, &rel)?;
-
-    let parent_rel = rel.parent();
-    if let Some(p) = &parent_rel {
-        let dir = p.join_fs(project_root);
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| EngineError::io_path(dir.display().to_string(), e))?;
-        ensure_within_root(project_root, &dir)?;
-    }
-
-    let content = &normalize_newlines(content);
-    let fm = parse_frontmatter(content, &rel);
-    let title = fm.title.unwrap_or_else(|| rel.file_stem().to_string());
-    let tags = fm.tags;
-    let tags_json = serde_json::to_string(&tags).unwrap_or_else(|_| "[]".to_string());
-    let id = Uuid::new_v4().to_string();
-    let now = utc_now_rfc3339();
-    let created_at = fm.created_at.unwrap_or_else(|| now.clone());
-    let mut final_content = content.to_string();
-    // A UUID was copied from another document, but any other `id` is the user's own.
-    if fm.id.is_some() || !has_frontmatter_field(content, "id") {
-        final_content = set_frontmatter_field(&final_content, "id", &id);
-    }
-    if !has_frontmatter_field(content, "created_at") {
-        final_content = set_frontmatter_field(&final_content, "created_at", &created_at);
-    }
-    final_content = set_frontmatter_field(&final_content, "updated_at", &now);
-    let hash = compute_blob_hash(&final_content);
-
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    validate_free_in_db(&tx, project_root, &rel, None)?;
-
-    let subproject_id = match &parent_rel {
-        Some(p) => ensure_subproject_rows(&tx, config, p, &now)?,
-        None => None,
+    let change = Change::Create {
+        rel_path: RelPath::parse_doc(raw_rel_path)?,
+        content: content.to_string(),
+        id: None,
     };
-
-    tx.execute(
-        "INSERT INTO documents (id, subproject_id, rel_path, title, blob_hash, tags_json, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![
-            id,
-            subproject_id,
-            rel.as_str(),
-            title,
-            hash,
-            tags_json,
-            created_at,
-            now
-        ],
-    )?;
-
-    write_bytes_atomic(&target, final_content.as_bytes())?;
-    tx.commit()?;
-
-    Ok(DocumentWriteResult {
-        id,
-        subproject_id,
-        rel_path: rel.into_string(),
-        title,
-        tags,
-        hash,
-        changed: true,
-        created_at,
-        updated_at: now,
-    })
+    let (record, changed) = apply_one(project_root, conn, config, change, "")?;
+    Ok(write_result(record, changed))
 }
 
 pub fn update_document(
     project_root: &Path,
     conn: &mut Connection,
+    config: &ProjectConfig,
     doc_ref: &str,
     content: &str,
+    summary: &str,
 ) -> Result<DocumentWriteResult> {
-    let record = resolve_document_row(conn, doc_ref)?;
-    let rel = RelPath::parse(&record.rel_path)?;
-    let target = rel.join_fs(project_root);
-    ensure_within_root(project_root, &target)?;
-
-    let content = &normalize_newlines(content);
-    let new_hash = compute_blob_hash(content);
-    if new_hash == record.hash {
-        return Ok(DocumentWriteResult {
-            id: record.id,
-            subproject_id: record.subproject_id,
-            rel_path: record.rel_path,
-            title: record.title,
-            tags: record.tags,
-            hash: record.hash,
-            changed: false,
-            created_at: record.created_at,
-            updated_at: record.updated_at,
-        });
-    }
-
-    let fm = parse_frontmatter(content, &rel);
-    let title = fm.title.unwrap_or_else(|| rel.file_stem().to_string());
-    let tags = fm.tags;
-    let tags_json = serde_json::to_string(&tags).unwrap_or_else(|_| "[]".to_string());
-    let now = utc_now_rfc3339();
-    let created_at = fm.created_at.unwrap_or(record.created_at);
-    let final_content = set_frontmatter_field(content, "updated_at", &now);
-    let new_hash = compute_blob_hash(&final_content);
-
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute(
-        "UPDATE documents
-         SET title = ?1, blob_hash = ?2, tags_json = ?3, created_at = ?4, updated_at = ?5
-         WHERE id = ?6",
-        params![title, new_hash, tags_json, created_at, now, record.id],
-    )?;
-
-    write_bytes_atomic(&target, final_content.as_bytes())?;
-    tx.commit()?;
-
-    Ok(DocumentWriteResult {
-        id: record.id,
-        subproject_id: record.subproject_id,
-        rel_path: record.rel_path,
-        title,
-        tags,
-        hash: new_hash,
-        changed: true,
-        created_at,
-        updated_at: now,
-    })
+    let change = Change::Update {
+        document_id: resolve_document_row(conn, doc_ref)?.id,
+        content: content.to_string(),
+    };
+    let (record, changed) = apply_one(project_root, conn, config, change, summary)?;
+    Ok(write_result(record, changed))
 }
 
 /// Turns a title into a filename stem. The result differs from the title if the title holds
@@ -554,21 +497,15 @@ fn relocate_document(
         return Ok(record);
     }
 
-    let old_path = old_rel.join_fs(project_root);
-    let new_path = new_rel.join_fs(project_root);
-    ensure_within_root(project_root, &old_path)?;
-    ensure_within_root(project_root, &new_path)?;
-
-    validate_move_source(&old_path, &old_rel)?;
-
-    let case_only = is_case_variant_of_same_file(&old_path, &new_path);
-    if !case_only && !same_path {
-        validate_free_on_disk(project_root, &new_path, &new_rel)?;
+    if crate::draft::has_changes(conn, &record.id)? {
+        return Err(changes::draft_exists_error(&record.rel_path));
     }
+    let old_path = old_rel.join_fs(project_root);
+    ensure_within_root(project_root, &old_path)?;
+    validate_move_source(&old_path, &old_rel)?;
 
     let original = std::fs::read_to_string(&old_path)
         .map_err(|e| EngineError::io_path(old_path.display().to_string(), e))?;
-    let now = utc_now_rfc3339();
     let normalized = normalize_newlines(&original);
     let mut content = normalized.clone();
     if let Some(title) = new_title
@@ -585,102 +522,28 @@ fn relocate_document(
     if same_path && content == normalized {
         return Ok(record);
     }
-    if has_frontmatter_field(&original, "updated_at") {
-        content = set_frontmatter_field(&content, "updated_at", &now);
-    }
-    let fm = parse_frontmatter(&content, &new_rel);
-    let title = fm.title.unwrap_or_else(|| new_rel.file_stem().to_string());
-    let tags = fm.tags;
-    let tags_json = serde_json::to_string(&tags).unwrap_or_else(|_| "[]".to_string());
-    let new_hash = compute_blob_hash(&content);
-    let new_parent = new_rel.parent();
-
-    if let Some(p) = &new_parent {
-        let dir = p.join_fs(project_root);
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| EngineError::io_path(dir.display().to_string(), e))?;
-        ensure_within_root(project_root, &dir)?;
-    }
-
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if !case_only {
-        validate_free_in_db(&tx, project_root, &new_rel, Some(&record.id))?;
-    }
-
-    let new_subproject_id = match &new_parent {
-        Some(p) => ensure_subproject_rows(&tx, config, p, &now)?,
-        None => None,
+    content = attachment::links::rewrite(
+        &content,
+        &record.rel_path,
+        new_rel.as_str(),
+        &BTreeMap::new(),
+    );
+    let change = Change::Move {
+        document_id: record.id,
+        new_rel_path: new_rel,
+        content,
     };
-
-    tx.execute(
-        "UPDATE documents
-         SET subproject_id = ?1, rel_path = ?2, title = ?3, blob_hash = ?4, tags_json = ?5, updated_at = ?6
-         WHERE id = ?7",
-        params![
-            new_subproject_id,
-            new_rel.as_str(),
-            title,
-            new_hash,
-            tags_json,
-            now,
-            record.id
-        ],
-    )?;
-
-    if case_only {
-        let temp_id = Uuid::new_v4();
-        let temp_name = format!(".rename-tmp-{temp_id}.md");
-        let temp_path = old_path.parent().unwrap_or(project_root).join(temp_name);
-        std::fs::rename(&old_path, &temp_path)
-            .map_err(|e| EngineError::io_path(old_path.display().to_string(), e))?;
-        if let Err(e) = std::fs::rename(&temp_path, &new_path) {
-            let _ = std::fs::rename(&temp_path, &old_path);
-            return Err(EngineError::io_path(new_path.display().to_string(), e));
-        }
-    } else if !same_path {
-        std::fs::rename(&old_path, &new_path)
-            .map_err(|e| EngineError::io_path(new_path.display().to_string(), e))?;
-    }
-    if content != original
-        && let Err(err) = write_bytes_atomic(&new_path, content.as_bytes())
-    {
-        let _ = std::fs::rename(&new_path, &old_path);
-        return Err(err);
-    }
-
-    tx.commit()?;
-
-    Ok(DocumentRecord {
-        id: record.id,
-        subproject_id: new_subproject_id,
-        rel_path: new_rel.into_string(),
-        title,
-        tags,
-        hash: new_hash,
-        created_at: record.created_at,
-        updated_at: now,
-    })
+    Ok(apply_one(project_root, conn, config, change, "")?.0)
 }
 
 pub fn delete_document(
     project_root: &Path,
     conn: &mut Connection,
+    config: &ProjectConfig,
     doc_ref: &str,
 ) -> Result<DocumentRecord> {
-    let record = resolve_document_row(conn, doc_ref)?;
-    let rel = RelPath::parse(&record.rel_path)?;
-    let full_path = rel.join_fs(project_root);
-    ensure_within_root(project_root, &full_path)?;
-
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute("DELETE FROM documents WHERE id = ?1", params![record.id])?;
-
-    match std::fs::remove_file(&full_path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(EngineError::io_path(full_path.display().to_string(), e)),
-    }
-
-    tx.commit()?;
-    Ok(record)
+    let change = Change::Delete {
+        document_id: resolve_document_row(conn, doc_ref)?.id,
+    };
+    Ok(apply_one(project_root, conn, config, change, "")?.0)
 }

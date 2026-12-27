@@ -1,8 +1,19 @@
+import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import { markdown } from "@codemirror/lang-markdown";
+import { Compartment, EditorState } from "@codemirror/state";
+import { EditorView, keymap, placeholder } from "@codemirror/view";
+
+import { errorMessage, json, request, ApiError, type DraftView, type LiveState } from "../editor/api";
+import { DraftConnection, type ClosedReason } from "../editor/connection";
+import { firstVisible, hideFrontmatter } from "../editor/frontmatter";
+import { uploads } from "../editor/uploads";
+
 type EditorMode = "code" | "split" | "preview";
 
 const EDITOR_MODE_KEY = "ai_knowledge_editor_mode";
+const PREVIEW_AFTER_MS = 300;
 
-function isEditorMode(value: string | null): value is EditorMode {
+function isEditorMode(value: string | null | undefined): value is EditorMode {
   return value === "code" || value === "split" || value === "preview";
 }
 
@@ -26,138 +37,344 @@ function saveEditorMode(mode: EditorMode): void {
   }
 }
 
-function triggerPreviewRefresh(textarea: HTMLTextAreaElement): void {
-  window.htmx.trigger(textarea, "refresh-preview");
-}
+async function initEditor(root: HTMLElement): Promise<void> {
+  const part = <T extends HTMLElement = HTMLElement>(name: string): T | null =>
+    root.querySelector<T>(`[data-editor-${name}]`);
+  const projectId = root.dataset.projectId ?? "";
+  const documentId = root.dataset.documentId ?? "";
+  const base = `/api/projects/${projectId}`;
+  // In the page header, outside the workspace.
+  const status = document.querySelector<HTMLElement>("[data-editor-status]")!;
+  const notice = part("notice")!;
+  const errorBox = root.querySelector<HTMLElement>("[data-form-error]")!;
+  const preview = part("preview")!;
+  const diffBox = part("diff")!;
+  const saveButton = part<HTMLButtonElement>("save")!;
+  const discardButton = part<HTMLButtonElement>("discard")!;
+  const saveDialog = part<HTMLDialogElement>("save-dialog")!;
+  const summaryInput = part<HTMLInputElement>("summary")!;
 
-function applyEditorMode(container: HTMLElement, mode: EditorMode, refresh: boolean): void {
-  const prevMode = container.dataset.editorMode;
-  container.dataset.editorMode = mode;
+  const showError = (message: string): void => {
+    errorBox.textContent = message;
+    errorBox.hidden = !message;
+  };
 
-  const buttons = container.querySelectorAll<HTMLButtonElement>("[data-set-editor-mode]");
-  buttons.forEach((btn) => {
-    const active = btn.dataset.setEditorMode === mode;
-    btn.classList.toggle("is-active", active);
-    btn.setAttribute("aria-pressed", active ? "true" : "false");
+  let live: LiveState | null = null;
+  // Set once this page saves or discards, which the stream also reports.
+  let leaving = false;
+  // What the stream reported meanwhile. Shown if the save or discard fails.
+  let closedMeanwhile: (() => void) | null = null;
+  let previewTimer: number | undefined;
+  const editable = new Compartment();
+
+  const initial = await request<DraftView>(`${base}/drafts/${root.dataset.draftId}`);
+
+  const connection = new DraftConnection(base, initial, {
+    status: (text) => {
+      status.textContent = text;
+    },
+    live: (state) => showLiveNote(state),
+    closed: (reason, savedId, unsent) => showClosed(reason, savedId, unsent),
+    refused: (message) => showError(message),
   });
 
-  const textarea = container.querySelector<HTMLTextAreaElement>("[data-editor-input]");
-  if (!textarea) {
-    return;
-  }
+  const draftUrl = (rest = ""): string => `${base}/drafts/${connection.draftId}${rest}`;
 
-  // Only refresh when switching into a mode with a visible preview pane.
-  if (refresh && mode !== "code" && prevMode !== mode) {
-    triggerPreviewRefresh(textarea);
-  }
-}
-
-function initEditorContainers(root: ParentNode): void {
-  const containers = root.querySelectorAll<HTMLElement>("[data-editor-workspace]");
-  containers.forEach((container) => {
-    if (container.dataset.editorInitialized === "true") {
+  const refreshPreview = async (): Promise<void> => {
+    if (root.dataset.editorMode === "code") {
       return;
     }
-    container.dataset.editorInitialized = "true";
-
-    const initialMode = getSavedEditorMode();
-    applyEditorMode(container, initialMode, false);
-
-    const textarea = container.querySelector<HTMLTextAreaElement>("[data-editor-input]");
-    if (textarea && initialMode !== "code") {
-      triggerPreviewRefresh(textarea);
-    }
-
-    container.querySelectorAll<HTMLButtonElement>("[data-set-editor-mode]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const next = btn.dataset.setEditorMode ?? null;
-        if (!isEditorMode(next)) {
-          return;
-        }
-        saveEditorMode(next);
-        applyEditorMode(container, next, true);
-      });
-    });
-
-    if (textarea) {
-      // Allow Tab indentation inside the Markdown editor textarea
-      textarea.addEventListener("keydown", (event: KeyboardEvent) => {
-        if (event.key === "Tab") {
-          event.preventDefault();
-          const start = textarea.selectionStart;
-          const end = textarea.selectionEnd;
-          const value = textarea.value;
-          textarea.value = `${value.slice(0, start)}  ${value.slice(end)}`;
-          textarea.selectionStart = start + 2;
-          textarea.selectionEnd = start + 2;
-          textarea.dispatchEvent(new Event("input", { bubbles: true }));
-        }
-      });
-
-      // Pause HTMX preview requests when in Code Only mode
-      textarea.addEventListener("htmx:beforeRequest", (event: Event) => {
-        if (container.dataset.editorMode === "code") {
-          event.preventDefault();
-        }
-      });
-    }
-  });
-}
-
-function initEditorShortcuts(): void {
-  document.addEventListener("keydown", (event: KeyboardEvent) => {
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
-      const form = document.querySelector<HTMLFormElement>("form[data-editor-form]");
-      if (form) {
-        event.preventDefault();
-        window.htmx.trigger(form, "submit");
+    const query = new URLSearchParams({ project_id: projectId, draft_id: connection.draftId });
+    try {
+      const response = await fetch(`/api/preview?${query}`, json("POST", { content: view.state.doc.toString() }));
+      if (response.ok) {
+        preview.innerHTML = await response.text();
       }
+    } catch {
+      // The next change tries again.
     }
+  };
+
+  const view = new EditorView({
+    parent: part("host")!,
+    state: EditorState.create({
+      doc: initial.content,
+      extensions: [
+        history(),
+        keymap.of([
+          {
+            key: "Tab",
+            run: (target) => {
+              target.dispatch(target.state.replaceSelection("  "), { userEvent: "input" });
+              return true;
+            },
+          },
+          ...defaultKeymap,
+          ...historyKeymap,
+        ]),
+        markdown(),
+        hideFrontmatter,
+        EditorView.lineWrapping,
+        EditorView.contentAttributes.of({ spellcheck: "false", "aria-label": "Markdown" }),
+        placeholder("# Document Title"),
+        editable.of([]),
+        connection.extension(),
+        uploads(() => draftUrl("/attachments"), showError),
+        EditorView.updateListener.of((update) => {
+          if (!update.docChanged) {
+            return;
+          }
+          // Called again once the view has finished this update.
+          queueMicrotask(() => connection.changed());
+          window.clearTimeout(previewTimer);
+          previewTimer = window.setTimeout(() => void refreshPreview(), PREVIEW_AFTER_MS);
+        }),
+      ],
+    }),
   });
-}
 
-function formValues(form: HTMLFormElement): string {
-  return JSON.stringify([...new FormData(form)]);
-}
+  view.dispatch({ selection: { anchor: firstVisible(view.state) } });
 
-// Repairs and Rescan reload the page, which would drop unsaved text without asking.
-function initUnsavedTextGuard(): void {
-  const form = document.querySelector<HTMLFormElement>("form[data-editor-form]");
-  if (!form) {
-    return;
+  const setReadOnly = (readOnly: boolean): void => {
+    view.dispatch({
+      effects: editable.reconfigure(readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : []),
+    });
+    saveButton.disabled = readOnly;
+    discardButton.disabled = readOnly;
+  };
+
+  const link = (href: string, text: string): HTMLAnchorElement => {
+    const anchor = document.createElement("a");
+    anchor.href = href;
+    anchor.textContent = text;
+    return anchor;
+  };
+
+  const actionButton = (text: string, action: () => void): HTMLButtonElement => {
+    const element = document.createElement("button");
+    element.type = "button";
+    element.className = "btn btn-sm";
+    element.textContent = text;
+    element.addEventListener("click", action);
+    return element;
+  };
+
+  const showNotice = (...parts: (string | Node)[]): void => {
+    notice.replaceChildren(...parts);
+    notice.hidden = parts.length === 0;
+  };
+
+  async function toggleDiff(): Promise<void> {
+    if (!diffBox.hidden) {
+      diffBox.hidden = true;
+      return;
+    }
+    type Cell = { number: number; text: string } | null;
+    try {
+      const { hunks } = await request<{ hunks: { old: Cell; new: Cell; changed: boolean }[][] }>(draftUrl("/diff"));
+      const tables = hunks.map((rows) => {
+        const table = document.createElement("table");
+        table.className = "diff-table";
+        for (const row of rows) {
+          const line = table.insertRow();
+          for (const [cell, changedClass] of [
+            [row.old, "diff-removed"],
+            [row.new, "diff-added"],
+          ] as const) {
+            const number = line.insertCell();
+            number.className = "diff-number";
+            number.textContent = cell ? String(cell.number) : "";
+            const text = line.insertCell();
+            text.className = !cell ? "diff-none" : row.changed ? changedClass : "diff-same";
+            text.textContent = cell?.text ?? "";
+          }
+        }
+        return table;
+      });
+      diffBox.replaceChildren(...(tables.length > 0 ? tables : ["The text is the same."]));
+      diffBox.hidden = false;
+    } catch (error) {
+      showError(errorMessage(error));
+    }
   }
 
-  let saved = formValues(form);
-  let submitted = saved;
+  function showLiveNote(state: LiveState): void {
+    live = state.live_hash ? state : null;
+    if (!live) {
+      showNotice();
+      diffBox.hidden = true;
+      return;
+    }
+    const when = live.changed_at ? new Date(live.changed_at).toLocaleString() : "";
+    const parts: (string | Node)[] = [
+      `The live document was changed outside the app${when ? ` on ${when}` : ""}. Save to Live replaces that version. It stays in the history. `,
+      actionButton("Show Changes", () => void toggleDiff()),
+    ];
+    if (live.commit_hash) {
+      parts.push(" ", link(`/projects/${projectId}/commits/${live.commit_hash}`, "Open Commit"));
+    }
+    showNotice(...parts);
+  }
 
-  // The preview requests of the textarea bubble through the form too.
-  form.addEventListener("htmx:beforeRequest", (event: Event) => {
-    if (event.target === form) {
-      submitted = formValues(form);
+  function showClosed(reason: ClosedReason, savedId: string | null, unsent: boolean): void {
+    if (leaving) {
+      closedMeanwhile = () => showClosed(reason, savedId, unsent);
+      return;
+    }
+    status.textContent = "";
+    if (reason === "deleted") {
+      setReadOnly(true);
+      showNotice("This document was deleted.");
+      return;
+    }
+    const target = savedId ? `/projects/${projectId}/doc/${savedId}` : `/projects/${projectId}`;
+    const text = {
+      saved: "This draft was saved elsewhere. ",
+      discarded: "This draft was discarded elsewhere. ",
+      gone: "This draft no longer exists. It was saved or discarded elsewhere, or its project was deleted. ",
+    }[reason];
+    const parts: (string | Node)[] = [text, link(target, savedId ? "Open the document" : "Open the project")];
+    if (unsent && savedId) {
+      parts.push(
+        " ",
+        actionButton("Start a New Draft", () => {
+          connection
+            .startNewDraft(savedId)
+            .then(() => {
+              setReadOnly(false);
+              window.history.replaceState(null, "", `/projects/${projectId}/doc/${savedId}/edit`);
+            })
+            .catch((error: unknown) => showError(errorMessage(error)));
+        }),
+      );
+    } else {
+      setReadOnly(true);
+    }
+    showNotice(...parts);
+  }
+
+  const stay = (): void => {
+    leaving = false;
+    closedMeanwhile?.();
+    closedMeanwhile = null;
+  };
+
+  const askSummary = (): void => {
+    if (saveButton.disabled || saveDialog.open) {
+      return;
+    }
+    // Escape closes without setting a value, so the last one must not remain.
+    saveDialog.returnValue = "";
+    saveDialog.showModal();
+  };
+
+  const saveToLive = async (): Promise<void> => {
+    if (saveButton.disabled) {
+      return;
+    }
+    saveButton.disabled = true;
+    showError("");
+    const location = part<HTMLSelectElement>("location")?.value;
+    try {
+      if (!(await connection.flush())) {
+        showError(connection.refused || "Not all changes are saved to the draft yet. Try again.");
+        return;
+      }
+      leaving = true;
+      const saved = await request<{ id: string }>(
+        draftUrl("/save"),
+        json("POST", {
+          expected_hash: connection.hash,
+          base_blob_hash: live?.live_hash,
+          summary: summaryInput.value,
+          subproject_id: location === "__keep__" ? undefined : location,
+          filename: part<HTMLInputElement>("filename")?.value,
+        }),
+      );
+      window.location.assign(`/projects/${projectId}/doc/${saved.id}`);
+    } catch (error) {
+      stay();
+      const reason = error instanceof ApiError ? error.failure.reason : undefined;
+      showError(reason === "draft_changed" ? "The draft changed while saving. Check it and save again." : errorMessage(error));
+    } finally {
+      saveButton.disabled = view.state.readOnly;
+    }
+  };
+
+  saveButton.addEventListener("click", askSummary);
+  saveDialog.addEventListener("close", () => {
+    if (saveDialog.returnValue === "ok") {
+      void saveToLive();
     }
   });
-  // Sent before htmx follows `HX-Redirect`.
-  form.addEventListener("htmx:beforeOnLoad", (event: Event) => {
-    const status = (event as CustomEvent<{ xhr?: XMLHttpRequest }>).detail?.xhr?.status ?? 0;
-    if (event.target === form && status >= 200 && status < 300) {
-      saved = submitted;
+  discardButton.addEventListener("click", () => {
+    if (!window.confirm("Discard this draft? It cannot be restored.")) {
+      return;
+    }
+    leaving = true;
+    request(draftUrl(), { method: "DELETE" })
+      .then(() => {
+        window.location.assign(documentId ? `/projects/${projectId}/doc/${documentId}` : `/projects/${projectId}`);
+      })
+      .catch((error: unknown) => {
+        stay();
+        showError(errorMessage(error));
+      });
+  });
+  document.addEventListener("keydown", (event: KeyboardEvent) => {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+      event.preventDefault();
+      askSummary();
+    }
+  });
+  // A browser allows few connections, so hidden tabs give theirs up.
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      void connection.flush();
+      connection.disconnect();
+    } else {
+      connection.connect();
     }
   });
   window.addEventListener("beforeunload", (event: BeforeUnloadEvent) => {
-    if (formValues(form) !== saved) {
+    if (!leaving && connection.unsent()) {
       event.preventDefault();
       event.returnValue = "";
     }
   });
+
+  const setMode = (mode: EditorMode): void => {
+    root.dataset.editorMode = mode;
+    root.querySelectorAll<HTMLButtonElement>("[data-set-editor-mode]").forEach((button) => {
+      const active = button.dataset.setEditorMode === mode;
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-pressed", String(active));
+    });
+  };
+  setMode(getSavedEditorMode());
+  root.querySelectorAll<HTMLButtonElement>("[data-set-editor-mode]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const next = button.dataset.setEditorMode;
+      if (isEditorMode(next)) {
+        saveEditorMode(next);
+        setMode(next);
+        void refreshPreview();
+      }
+    });
+  });
+
+  connection.attach(view);
+  showLiveNote(initial.live);
 }
 
 document.addEventListener("DOMContentLoaded", () => {
-  initUnsavedTextGuard();
-  initEditorShortcuts();
-  initEditorContainers(document);
-});
-
-document.body?.addEventListener("htmx:afterSwap", (event: Event) => {
-  const target = (event as CustomEvent<{ target?: ParentNode }>).detail?.target ?? document;
-  initEditorContainers(target);
+  const root = document.querySelector<HTMLElement>("[data-editor-workspace]");
+  if (root) {
+    initEditor(root).catch((error: unknown) => {
+      const status = document.querySelector<HTMLElement>("[data-editor-status]");
+      if (status) {
+        status.textContent = errorMessage(error);
+      }
+    });
+  }
 });

@@ -16,10 +16,14 @@ use crate::{
             HealthIssue, HealthIssueCode, IssueSeverity, ProjectHealth, RecoveryAction,
             SubprojectInfo,
         },
-        reconcile::reconcile_documents,
+        reconcile::reconcile_with,
     },
     error::{EngineError, Result},
-    path::{PROJECT_CONFIG_FILE, PROJECT_DB_FILE, RESERVED_ASSETS_DIR, RelPath, fs_rel_to_string},
+    history::CommitInfo,
+    path::{
+        PROJECT_CONFIG_FILE, PROJECT_DB_FILE, RESERVED_ASSETS_DIR, RelPath, fs_rel_to_string,
+        is_unreadable,
+    },
 };
 
 pub struct ProjectHandle {
@@ -283,6 +287,16 @@ pub fn discover_project(
     project_dir: &Path,
     slug: &str,
 ) -> DiscoveredProject {
+    discover_with(root_config, project_dir, slug, &CommitInfo::external())
+}
+
+/// Like [`discover_project`]. `info` describes the commit of the changes that the scan finds.
+pub fn discover_with(
+    root_config: &RootConfig,
+    project_dir: &Path,
+    slug: &str,
+    info: &CommitInfo,
+) -> DiscoveredProject {
     let config_path = project_dir.join(PROJECT_CONFIG_FILE);
     let rel_config = format!("{slug}/{PROJECT_CONFIG_FILE}");
 
@@ -368,7 +382,22 @@ pub fn discover_project(
     };
 
     // 5. Discover subprojects and sync subprojects table
-    let discovered_subs = walk_subprojects(project_dir);
+    let mut discovered_subs = walk_subprojects(project_dir);
+    // A folder that cannot be read is not deleted, and neither are the folders inside it.
+    match list_subprojects_from_db(&conn) {
+        Ok(known) => {
+            for sub in known {
+                if let Ok(rel) = RelPath::parse(&sub.relative_path)
+                    && !discovered_subs.contains(&rel)
+                    && is_unreadable(project_dir, &sub.relative_path)
+                {
+                    discovered_subs.push(rel);
+                }
+            }
+            discovered_subs.sort();
+        }
+        Err(err) => return locked(project_config.name, issues, err),
+    }
     if let Err(err) = sync_subprojects_table(&mut conn, &discovered_subs, &project_config) {
         return locked(project_config.name, issues, err);
     }
@@ -381,7 +410,7 @@ pub fn discover_project(
     }
 
     // 6. Reconcile working-tree .md files into documents table
-    if let Err(err) = reconcile_documents(project_dir, &mut conn) {
+    if let Err(err) = reconcile_with(project_dir, &mut conn, info) {
         return locked(project_config.name, issues, err);
     }
 
@@ -579,9 +608,9 @@ mod tests {
                 )
                 .unwrap();
         };
-        set_version("3");
+        set_version("99");
         let code = project.issue_code();
-        set_version("2");
+        set_version(&crate::db::CURRENT_SCHEMA_VERSION.to_string());
         project.assert_loads_with_the_same_data();
         assert_ne!(code, HealthIssueCode::CorruptedDatabase);
     }
@@ -633,13 +662,13 @@ mod tests {
         let newer = Project::new();
         newer
             .db()
-            .execute_batch("UPDATE project_parameters SET value = '3'")
+            .execute_batch("UPDATE project_parameters SET value = '99'")
             .unwrap();
         let issue = newer.discover().issues.remove(0);
         assert_eq!(issue.code, HealthIssueCode::DatabaseUnavailable);
         assert!(issue.actions.is_empty());
         assert_eq!(issue.hint.as_deref(), Some(UNAVAILABLE_HINT));
-        assert!(issue.message.contains("version 3"), "{}", issue.message);
+        assert!(issue.message.contains("version 99"), "{}", issue.message);
     }
 
     #[test]

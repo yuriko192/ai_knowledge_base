@@ -14,7 +14,7 @@ use crate::{
         server::AppState,
         views::{
             dashboard::render_dashboard,
-            document::{render_document_edit, render_document_view, render_new_document},
+            document::{render_document_view, render_new_document},
             error::{render_error_page, render_missing_document_page},
             layout::{Breadcrumb, WebpageContext},
             project::{
@@ -25,7 +25,7 @@ use crate::{
     },
 };
 
-async fn build_webpage(
+pub(super) async fn build_webpage(
     state: &AppState,
     active_project: Option<&str>,
     active_doc_id: Option<&str>,
@@ -44,7 +44,7 @@ async fn build_webpage(
     .await
 }
 
-async fn build_webpage_with_assets(
+pub(super) async fn build_webpage_with_assets(
     state: &AppState,
     active_project: Option<&str>,
     active_doc_id: Option<&str>,
@@ -84,8 +84,26 @@ async fn build_webpage_with_assets(
         active_subproject_id: None,
         active_doc_id: active_doc_id.map(ToString::to_string),
         project_docs,
+        project_drafts: BTreeMap::new(),
         confluence_profiles,
     }
+}
+
+/// Adds the drafts of one project to a page that lists them.
+async fn load_drafts(
+    state: &AppState,
+    webpage: &mut WebpageContext,
+    project: &DiscoveredProjectSummary,
+) {
+    let drafts = state
+        .engine
+        .list_draft_summaries(&project.slug)
+        .await
+        .unwrap_or_else(|err| {
+            tracing::warn!(project = %project.slug, error = %err, "could not list drafts");
+            Vec::new()
+        });
+    webpage.project_drafts.insert(project.id.clone(), drafts);
 }
 
 pub async fn dashboard(State(state): State<AppState>) -> Response {
@@ -118,7 +136,7 @@ fn project_display_path(state: &AppState, slug: &str) -> String {
 }
 
 /// Links to the project, then to the subproject and its ancestors, outermost first.
-fn project_breadcrumbs(
+pub(super) fn project_breadcrumbs(
     project: &DiscoveredProjectSummary,
     subproject_id: Option<&str>,
 ) -> Vec<Breadcrumb> {
@@ -172,7 +190,7 @@ pub async fn project_overview(
     };
 
     let breadcrumbs = vec![Breadcrumb::current(&summary.name)];
-    let webpage = build_webpage_with_assets(
+    let mut webpage = build_webpage_with_assets(
         &state,
         Some(&slug),
         None,
@@ -187,6 +205,7 @@ pub async fn project_overview(
         return render_project_error(&webpage, &summary).into_response();
     }
 
+    load_drafts(&state, &mut webpage, &summary).await;
     let project_path = project_display_path(&state, &slug);
 
     let docs = match state.engine.list_documents(&slug, None, false).await {
@@ -272,6 +291,7 @@ pub async fn subproject_overview(
     )
     .await;
     webpage.active_subproject_id = Some(subproject.id.clone());
+    load_drafts(&state, &mut webpage, &summary).await;
 
     let project_path = project_display_path(&state, &slug);
     let sub_path = &subproject.relative_path;
@@ -327,7 +347,7 @@ pub async fn project_settings(
         Breadcrumb::link(&summary.name, format!("/projects/{project_id}")),
         Breadcrumb::current("Settings"),
     ];
-    let webpage = build_webpage_with_assets(
+    let mut webpage = build_webpage_with_assets(
         &state,
         Some(&slug),
         None,
@@ -347,6 +367,7 @@ pub async fn project_settings(
         Err(err) => return (err.status_code(), render_error_page(&webpage, &err)).into_response(),
     };
 
+    load_drafts(&state, &mut webpage, &summary).await;
     let project_path = project_display_path(&state, &slug);
     let config_path = format!("{project_path}/config.yaml");
     render_project_settings(&webpage, &summary, &config, &config_path).into_response()
@@ -401,7 +422,7 @@ pub async fn new_document_page(
         breadcrumbs,
         &format!("New Document — {project_name}"),
         vec!["/static/pages/editor.css"],
-        vec!["/static/pages/editor.js"],
+        vec![],
     )
     .await;
 
@@ -410,6 +431,41 @@ pub async fn new_document_page(
     }
 
     render_new_document(&webpage, &summary, query.subproject.as_deref()).into_response()
+}
+
+/// The error of a document page. A document that is only missing on disk can be deleted there.
+pub(super) async fn document_error_page(
+    state: &AppState,
+    slug: &str,
+    summary: &DiscoveredProjectSummary,
+    id: &str,
+    err: &EngineError,
+) -> Response {
+    let project_id = &summary.id;
+    let title = if matches!(err, EngineError::DocumentNotFound(_)) {
+        "Document Not Found"
+    } else {
+        "Error"
+    };
+    let webpage = build_webpage(
+        state,
+        Some(slug),
+        None,
+        vec![
+            Breadcrumb::link(&summary.name, format!("/projects/{project_id}")),
+            Breadcrumb::current(title),
+        ],
+        title,
+    )
+    .await;
+    // The not-found error carries the path only when the index still has the row.
+    let page = match err {
+        EngineError::DocumentNotFound(rel_path) if rel_path != id => {
+            render_missing_document_page(&webpage, err, project_id, id, rel_path)
+        }
+        _ => render_error_page(&webpage, err),
+    };
+    (err.status_code(), page).into_response()
 }
 
 pub async fn document_view(
@@ -444,7 +500,6 @@ pub async fn document_view(
             return (err.status_code(), render_error_page(&webpage, &err)).into_response();
         }
     };
-    let project_id = &summary.id;
     let project_name = &summary.name;
 
     if summary.health == ProjectHealth::Error {
@@ -461,32 +516,7 @@ pub async fn document_view(
 
     let doc = match state.engine.read_document(&slug, &id).await {
         Ok(d) => d,
-        Err(err) => {
-            let title = if matches!(err, EngineError::DocumentNotFound(_)) {
-                "Document Not Found"
-            } else {
-                "Error"
-            };
-            let webpage = build_webpage(
-                &state,
-                Some(&slug),
-                None,
-                vec![
-                    Breadcrumb::link(&summary.name, format!("/projects/{project_id}")),
-                    Breadcrumb::current(title),
-                ],
-                title,
-            )
-            .await;
-            // The not-found error carries the path only when the index still has the row.
-            let page = match &err {
-                EngineError::DocumentNotFound(rel_path) if *rel_path != id => {
-                    render_missing_document_page(&webpage, &err, project_id, &id, rel_path)
-                }
-                _ => render_error_page(&webpage, &err),
-            };
-            return (err.status_code(), page).into_response();
-        }
+        Err(err) => return document_error_page(&state, &slug, &summary, &id, &err).await,
     };
     let doc_title = &doc.title;
 
@@ -505,108 +535,11 @@ pub async fn document_view(
     )
     .await;
 
-    let rendered = render_document_html(&state.engine, &summary, &doc.rel_path, &doc.content).await;
-    render_document_view(&webpage, &summary, &doc, &rendered).into_response()
-}
-
-pub async fn document_edit(
-    State(state): State<AppState>,
-    Path((project_id, id)): Path<(String, String)>,
-) -> Response {
-    let slug = match state.engine.resolve_project_slug(&project_id).await {
-        Ok(slug) => slug,
-        Err(err) => {
-            let webpage = build_webpage(
-                &state,
-                None,
-                None,
-                vec![Breadcrumb::current("Error")],
-                "Error",
-            )
-            .await;
-            return (err.status_code(), render_error_page(&webpage, &err)).into_response();
-        }
+    let rendered =
+        render_document_html(&state.engine, &summary, &doc.rel_path, &doc.content, None).await;
+    let draft = match state.engine.draft_of_document(&slug, &doc.id).await {
+        Ok(draft) => draft,
+        Err(err) => return (err.status_code(), render_error_page(&webpage, &err)).into_response(),
     };
-    let summary = match state.engine.get_project_summary(&slug).await {
-        Ok(s) => s,
-        Err(err) => {
-            let webpage = build_webpage(
-                &state,
-                None,
-                None,
-                vec![Breadcrumb::current("Error")],
-                "Error",
-            )
-            .await;
-            return (err.status_code(), render_error_page(&webpage, &err)).into_response();
-        }
-    };
-    let project_id = &summary.id;
-    let project_name = &summary.name;
-
-    if summary.health == ProjectHealth::Error {
-        let webpage = build_webpage(
-            &state,
-            Some(&slug),
-            None,
-            vec![Breadcrumb::current(&summary.name)],
-            &summary.name,
-        )
-        .await;
-        return render_project_error(&webpage, &summary).into_response();
-    }
-
-    let doc = match state.engine.read_document(&slug, &id).await {
-        Ok(d) => d,
-        Err(err) => {
-            let title = if matches!(err, EngineError::DocumentNotFound(_)) {
-                "Document Not Found"
-            } else {
-                "Error"
-            };
-            let webpage = build_webpage(
-                &state,
-                Some(&slug),
-                None,
-                vec![
-                    Breadcrumb::link(&summary.name, format!("/projects/{project_id}")),
-                    Breadcrumb::current(title),
-                ],
-                title,
-            )
-            .await;
-            // The not-found error carries the path only when the index still has the row.
-            let page = match &err {
-                EngineError::DocumentNotFound(rel_path) if *rel_path != id => {
-                    render_missing_document_page(&webpage, &err, project_id, &id, rel_path)
-                }
-                _ => render_error_page(&webpage, &err),
-            };
-            return (err.status_code(), page).into_response();
-        }
-    };
-    let doc_id = &doc.id;
-    let doc_title = &doc.title;
-
-    let file_name = doc.rel_path.rsplit('/').next().unwrap_or(&doc.rel_path);
-    let mut breadcrumbs = project_breadcrumbs(&summary, doc.subproject_id.as_deref());
-    breadcrumbs.push(Breadcrumb::link(
-        file_name,
-        format!("/projects/{project_id}/doc/{doc_id}"),
-    ));
-    breadcrumbs.push(Breadcrumb::current("Edit"));
-
-    let webpage = build_webpage_with_assets(
-        &state,
-        Some(&slug),
-        Some(&doc.id),
-        breadcrumbs,
-        &format!("Edit {doc_title} — {project_name}"),
-        vec!["/static/pages/editor.css"],
-        vec!["/static/pages/editor.js"],
-    )
-    .await;
-
-    let rendered = render_document_html(&state.engine, &summary, &doc.rel_path, &doc.content).await;
-    render_document_edit(&webpage, &summary, &doc, &rendered).into_response()
+    render_document_view(&webpage, &summary, &doc, &rendered, draft.as_ref()).into_response()
 }

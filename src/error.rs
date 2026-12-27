@@ -38,6 +38,34 @@ pub enum EngineError {
     #[error("Project '{slug}' is unhealthy and locked from loading: {reason}")]
     ProjectUnhealthy { slug: String, reason: String },
 
+    #[error("{message}")]
+    StaleVersion {
+        reason: StaleReason,
+        message: String,
+        current_hash: String,
+    },
+
+    #[error("Another change of this document is running. Try again.")]
+    WriteInProgress,
+
+    #[error("{0}")]
+    DraftExists(String),
+
+    #[error("Commit not found: {0}")]
+    CommitNotFound(String),
+
+    #[error("Draft not found: {0}")]
+    DraftNotFound(String),
+
+    #[error("Attachment not found: {0}")]
+    AttachmentNotFound(String),
+
+    #[error("The file is larger than {0} MB")]
+    AttachmentTooLarge(u64),
+
+    #[error("{0}")]
+    BlobIntegrityError(String),
+
     #[error("Already exists: {0}")]
     AlreadyExists(String),
 
@@ -74,7 +102,37 @@ pub enum EngineError {
     Database(#[from] rusqlite::Error),
 }
 
+/// Why a change was rejected as stale. The Web UI reacts differently to each one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StaleReason {
+    DocumentChanged,
+    DraftChanged,
+    LiveChanged,
+    ProjectChanged,
+}
+
 impl EngineError {
+    pub fn stale(reason: StaleReason, current_hash: impl Into<String>) -> Self {
+        let message = match reason {
+            StaleReason::DocumentChanged => {
+                "The document changed since it was loaded. Reload and try again."
+            }
+            StaleReason::DraftChanged => "The draft changed while saving. Check it and save again.",
+            StaleReason::LiveChanged => {
+                "The live document was changed outside the app. Check the note and save again."
+            }
+            StaleReason::ProjectChanged => {
+                "The project changed since the page was loaded. Reload and try again."
+            }
+        };
+        Self::StaleVersion {
+            reason,
+            message: message.to_string(),
+            current_hash: current_hash.into(),
+        }
+    }
+
     pub fn io_path(path: impl Into<String>, source: std::io::Error) -> Self {
         Self::IoPath {
             path: path.into(),
@@ -105,15 +163,22 @@ impl EngineError {
             Self::InvalidPath(_) | Self::InvalidConfig(_) | Self::InvalidFrontmatter { .. } => {
                 "INVALID_INPUT"
             }
-            Self::ProjectNotFound(_) | Self::SubprojectNotFound(_) | Self::DocumentNotFound(_) => {
-                "NOT_FOUND"
-            }
+            Self::ProjectNotFound(_)
+            | Self::SubprojectNotFound(_)
+            | Self::DocumentNotFound(_)
+            | Self::CommitNotFound(_)
+            | Self::DraftNotFound(_)
+            | Self::AttachmentNotFound(_) => "NOT_FOUND",
+            Self::StaleVersion { .. } => "STALE_VERSION",
+            Self::WriteInProgress => "WRITE_IN_PROGRESS",
+            Self::DraftExists(_) => "DRAFT_EXISTS",
+            Self::AttachmentTooLarge(_) => "PAYLOAD_TOO_LARGE",
             Self::UnsupportedContentType => "UNSUPPORTED_MEDIA_TYPE",
             Self::ProjectUnhealthy { .. } => "PROJECT_UNHEALTHY",
             Self::AlreadyExists(_) => "ALREADY_EXISTS",
-            Self::UnsupportedSchemaVersion { .. } | Self::DatabaseCorruption(_) => {
-                "STORAGE_CORRUPTION"
-            }
+            Self::UnsupportedSchemaVersion { .. }
+            | Self::DatabaseCorruption(_)
+            | Self::BlobIntegrityError(_) => "STORAGE_CORRUPTION",
             Self::DatabaseUnavailable(_) => "STORAGE_UNAVAILABLE",
             Self::RollbackFailed { .. } => "ROLLBACK_FAILED",
             Self::IoPath { .. } | Self::Io(_) | Self::Database(_) => "INTERNAL_ERROR",
@@ -125,9 +190,16 @@ impl EngineError {
             Self::InvalidPath(_) | Self::InvalidConfig(_) | Self::InvalidFrontmatter { .. } => {
                 StatusCode::BAD_REQUEST
             }
-            Self::ProjectNotFound(_) | Self::SubprojectNotFound(_) | Self::DocumentNotFound(_) => {
-                StatusCode::NOT_FOUND
+            Self::ProjectNotFound(_)
+            | Self::SubprojectNotFound(_)
+            | Self::DocumentNotFound(_)
+            | Self::CommitNotFound(_)
+            | Self::DraftNotFound(_)
+            | Self::AttachmentNotFound(_) => StatusCode::NOT_FOUND,
+            Self::StaleVersion { .. } | Self::WriteInProgress | Self::DraftExists(_) => {
+                StatusCode::CONFLICT
             }
+            Self::AttachmentTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             Self::UnsupportedContentType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::ProjectUnhealthy { .. } | Self::DatabaseUnavailable(_) => {
                 StatusCode::SERVICE_UNAVAILABLE
@@ -135,6 +207,7 @@ impl EngineError {
             Self::AlreadyExists(_) => StatusCode::CONFLICT,
             Self::UnsupportedSchemaVersion { .. }
             | Self::DatabaseCorruption(_)
+            | Self::BlobIntegrityError(_)
             | Self::IoPath { .. }
             | Self::Io(_)
             | Self::Database(_)
@@ -147,13 +220,23 @@ impl EngineError {
             Self::InvalidPath(_)
             | Self::InvalidConfig(_)
             | Self::InvalidFrontmatter { .. }
-            | Self::UnsupportedContentType => 2,
-            Self::ProjectNotFound(_) | Self::SubprojectNotFound(_) | Self::DocumentNotFound(_) => 3,
-            Self::AlreadyExists(_) => 4,
+            | Self::UnsupportedContentType
+            | Self::AttachmentTooLarge(_) => 2,
+            Self::ProjectNotFound(_)
+            | Self::SubprojectNotFound(_)
+            | Self::DocumentNotFound(_)
+            | Self::CommitNotFound(_)
+            | Self::DraftNotFound(_)
+            | Self::AttachmentNotFound(_) => 3,
+            Self::AlreadyExists(_)
+            | Self::StaleVersion { .. }
+            | Self::WriteInProgress
+            | Self::DraftExists(_) => 4,
             Self::ProjectUnhealthy { .. } => 5,
             Self::UnsupportedSchemaVersion { .. }
             | Self::DatabaseCorruption(_)
             | Self::DatabaseUnavailable(_)
+            | Self::BlobIntegrityError(_)
             | Self::RollbackFailed { .. } => 6,
             Self::IoPath { .. } | Self::Io(_) | Self::Database(_) => 1,
         }
@@ -169,15 +252,26 @@ pub struct ApiErrorBody {
 pub struct ApiErrorDetail {
     pub code: &'static str,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<serde_json::Value>,
 }
 
 impl IntoResponse for EngineError {
     fn into_response(self) -> Response {
         let status = self.status_code();
+        let details = match &self {
+            Self::StaleVersion {
+                reason,
+                current_hash,
+                ..
+            } => Some(serde_json::json!({ "reason": reason, "current_hash": current_hash })),
+            _ => None,
+        };
         let body = ApiErrorBody {
             error: ApiErrorDetail {
                 code: self.code(),
                 message: self.to_string(),
+                details,
             },
         };
         (status, Json(body)).into_response()

@@ -36,6 +36,24 @@
   border-color: var(--border);
 }
 
+.badge-ui {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.badge-agent {
+  color: #7c3aed;
+  background: #7c3aed1a;
+  border-color: #7c3aed66;
+}
+
+.badge-external {
+  color: var(--warn);
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+}
+
 .btn {
   display: inline-flex;
   align-items: center;
@@ -491,6 +509,46 @@
   }
 }
 
+.confirm-dialog {
+  padding: 0;
+  margin: auto;
+  color: var(--text-primary);
+
+  &:not([open]) {
+    display: none;
+  }
+
+  &::backdrop {
+    background: rgba(15, 23, 42, 0.42);
+  }
+
+  p {
+    margin: 0;
+  }
+
+  .form-error {
+    font-weight: 600;
+  }
+}
+
+.confirm-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  overflow-wrap: anywhere;
+}
+
+.confirm-warning {
+  border: 1px solid var(--err-border);
+  background: var(--err-bg);
+  color: var(--err);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+
+  a {
+    color: inherit;
+  }
+}
+
 /* Inline rename heading */
 .inline-title-row {
   display: inline-flex;
@@ -618,4 +676,66 @@
   font-size: 18px;
   line-height: 1;
   cursor: pointer;
+}
+
+.draft-banner,
+.draft-note {
+  padding: 10px 14px;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  border-radius: var(--radius-md);
+}
+
+.draft-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+[hidden].draft-note {
+  display: none;
+}
+
+.btn:disabled,
+.inline-rename-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.diff-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  margin-bottom: 12px;
+  border: 1px solid var(--border);
+
+  td {
+    vertical-align: top;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    padding: 1px 6px;
+  }
+
+  .diff-number {
+    width: 46px;
+    text-align: right;
+    color: var(--text-muted);
+    background: var(--bg-subtle);
+  }
+
+  .diff-removed {
+    background: var(--err-bg);
+  }
+
+  .diff-added {
+    background: var(--ok-bg);
+  }
+
+  .diff-none {
+    background: var(--bg-subtle);
+  }
 }

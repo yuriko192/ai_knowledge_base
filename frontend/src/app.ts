@@ -180,6 +180,18 @@ function initTocToggle(): void {
   });
 }
 
+// A jump to a file of a commit also opens it, if it was closed.
+function initFileJump(): void {
+  document.querySelectorAll<HTMLAnchorElement>("[data-file-jump]").forEach((link) => {
+    link.addEventListener("click", () => {
+      const details = document.querySelector<HTMLDetailsElement>(`${link.hash} details`);
+      if (details) {
+        details.open = true;
+      }
+    });
+  });
+}
+
 function initSidebarToggle(): void {
   const toggleBtn = document.querySelector<HTMLButtonElement>("[data-sidebar-toggle]");
   const initialCollapsed = document.documentElement.classList.contains("sidebar-collapsed");
@@ -374,8 +386,61 @@ function findFormErrorBox(elt: HTMLElement | undefined): HTMLElement | null {
   return elt?.closest("form")?.querySelector<HTMLElement>("[data-form-error]") ?? null;
 }
 
+// The button whose confirm dialog is open, so its errors are shown in that dialog.
+let confirmTrigger: HTMLElement | null = null;
+
+function initConfirmDialog(): void {
+  const dialog = document.querySelector<HTMLDialogElement>("[data-confirm-dialog]");
+  if (!dialog) {
+    return;
+  }
+  const part = <T extends HTMLElement>(name: string): T => dialog.querySelector<T>(`[data-${name}]`)!;
+  const accept = part<HTMLButtonElement>("confirm-accept");
+
+  dialog.addEventListener("close", () => {
+    confirmTrigger = null;
+  });
+
+  document.body.addEventListener("htmx:confirm", (event: Event) => {
+    const { elt, question, issueRequest } = (
+      event as CustomEvent<{ elt: HTMLElement; question?: string; issueRequest: (skip: boolean) => void }>
+    ).detail;
+    const title = elt.dataset.confirmTitle;
+    if (!question || !title) {
+      return;
+    }
+    event.preventDefault();
+
+    part("confirm-heading").textContent = title;
+    part("confirm-message").textContent = question;
+    part("form-error").hidden = true;
+    accept.textContent = elt.dataset.confirmOk ?? "OK";
+    accept.className = `btn ${"confirmDanger" in elt.dataset ? "btn-danger" : "btn-primary"}`;
+    accept.disabled = false;
+    accept.onclick = () => {
+      accept.disabled = true;
+      part("form-error").hidden = true;
+      issueRequest(true);
+    };
+    confirmTrigger = elt;
+    dialog.showModal();
+  });
+}
+
+function findConfirmErrorBox(elt: HTMLElement | undefined): HTMLElement | null {
+  if (!elt || elt !== confirmTrigger) {
+    return null;
+  }
+  const dialog = document.querySelector<HTMLDialogElement>("[data-confirm-dialog][open]");
+  const accept = dialog?.querySelector<HTMLButtonElement>("[data-confirm-accept]");
+  if (accept) {
+    accept.disabled = false;
+  }
+  return dialog?.querySelector<HTMLElement>("[data-form-error]") ?? null;
+}
+
 function showRequestError(elt: HTMLElement | undefined, message: string, sticky = false): void {
-  const box = findFormErrorBox(elt);
+  const box = findConfirmErrorBox(elt) ?? findFormErrorBox(elt);
   if (!box) {
     showToast(message, sticky);
     return;
@@ -743,6 +808,7 @@ function initInlineRename(root: ParentNode): void {
 document.addEventListener("DOMContentLoaded", () => {
   initSidebarToggle();
   initTocToggle();
+  initFileJump();
   initTreeToggles();
   initMenuControls();
   initModalControls();
@@ -750,6 +816,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initOrderDragging();
   initInlineRename(document);
   initHtmxErrorFeedback();
+  initConfirmDialog();
   updateRelativeTimestamps(document);
 });
 

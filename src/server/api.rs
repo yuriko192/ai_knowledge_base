@@ -19,14 +19,14 @@ use crate::{
     },
 };
 
-fn is_htmx(headers: &HeaderMap) -> bool {
+pub(super) fn is_htmx(headers: &HeaderMap) -> bool {
     headers
         .get("hx-request")
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.eq_ignore_ascii_case("true"))
 }
 
-fn hx_redirect(url: &str) -> Response {
+pub(super) fn hx_redirect(url: &str) -> Response {
     let mut resp = (StatusCode::OK, "").into_response();
     if let Ok(val) = HeaderValue::from_str(url) {
         resp.headers_mut().insert("HX-Redirect", val);
@@ -75,8 +75,31 @@ impl ContentType {
     }
 }
 
+/// Every change of a live document has to say which version it is based on.
+pub(super) fn required<'a>(value: Option<&'a str>, name: &str) -> Result<&'a str> {
+    value
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| EngineError::InvalidConfig(format!("'{name}' is required")))
+}
+
+/// Adds the current `HEAD`, which live reads and writes return.
+pub(super) async fn with_commit_hash(
+    state: &AppState,
+    slug: &str,
+    value: impl Serialize,
+) -> Result<serde_json::Value> {
+    let mut json = serde_json::to_value(value).map_err(std::io::Error::other)?;
+    if let Some(map) = json.as_object_mut() {
+        map.insert(
+            "commit_hash".to_string(),
+            state.engine.head(slug).await?.into(),
+        );
+    }
+    Ok(json)
+}
+
 /// Parses either `application/json` or `application/x-www-form-urlencoded` payloads cleanly.
-fn parse_payload<T: DeserializeOwned>(headers: &HeaderMap, body: &Bytes) -> Result<T> {
+pub(super) fn parse_payload<T: DeserializeOwned>(headers: &HeaderMap, body: &Bytes) -> Result<T> {
     match ContentType::from_headers(headers) {
         ContentType::Json => parse_json(body),
         ContentType::FormUrlEncoded => parse_form(body),
@@ -190,6 +213,7 @@ struct PreviewRequest {
 pub struct PreviewQuery {
     project_id: Option<String>,
     doc_id: Option<String>,
+    draft_id: Option<String>,
 }
 
 pub async fn preview_markdown(
@@ -205,12 +229,23 @@ pub async fn preview_markdown(
     } else {
         parse_payload(&headers, &body)?
     };
-    let rendered = match (query.project_id, query.doc_id) {
-        (Some(project_id), Some(doc_id)) => {
+    let rendered = match query.project_id {
+        Some(project_id) if query.doc_id.is_some() || query.draft_id.is_some() => {
             let slug = state.engine.resolve_project_slug(&project_id).await?;
             let project = state.engine.get_project_summary(&slug).await?;
-            let doc = state.engine.read_document(&slug, &doc_id).await?;
-            render_document_html(&state.engine, &project, &doc.rel_path, &req.content).await
+            let rel_path = match (query.draft_id, query.doc_id) {
+                (Some(draft_id), _) => {
+                    state
+                        .engine
+                        .get_draft(&slug, &draft_id)
+                        .await?
+                        .draft
+                        .rel_path
+                }
+                (None, Some(doc_id)) => state.engine.read_document(&slug, &doc_id).await?.rel_path,
+                (None, None) => String::new(),
+            };
+            render_document_html(&state.engine, &project, &rel_path, &req.content, None).await
         }
         _ => render_html(&req.content),
     };
@@ -431,7 +466,7 @@ struct CreateDocumentRequest {
     content: String,
 }
 
-async fn build_doc_rel_path(
+pub(super) async fn build_doc_rel_path(
     state: &AppState,
     slug: &str,
     rel_path: &str,
@@ -486,6 +521,7 @@ pub async fn create_document(
         let doc_id = &created.id;
         return Ok(hx_redirect(&format!("/projects/{project_id}/doc/{doc_id}")));
     }
+    let created = with_commit_hash(&state, &slug, created).await?;
     Ok((StatusCode::CREATED, Json(created)).into_response())
 }
 
@@ -495,12 +531,16 @@ pub async fn read_document(
 ) -> Result<Response> {
     let slug = state.engine.resolve_project_slug(&project_id).await?;
     let doc = state.engine.read_document(&slug, &id).await?;
-    Ok(Json(doc).into_response())
+    Ok(Json(with_commit_hash(&state, &slug, doc).await?).into_response())
 }
 
 #[derive(Deserialize)]
 struct UpdateDocumentRequest {
     content: String,
+    #[serde(default)]
+    expected_hash: Option<String>,
+    #[serde(default)]
+    summary: String,
 }
 
 pub async fn update_document(
@@ -511,21 +551,34 @@ pub async fn update_document(
 ) -> Result<Response> {
     let slug = state.engine.resolve_project_slug(&project_id).await?;
     let req: UpdateDocumentRequest = parse_payload(&headers, &body)?;
-    let updated = state
-        .engine
-        .update_document(&slug, &id, &req.content)
-        .await?;
+    let expected = required(req.expected_hash.as_deref(), "expected_hash")?.to_string();
+    let engine = Arc::clone(&state.engine);
+    let target = slug.clone();
+    let updated = run_to_end(async move {
+        engine
+            .update_document(
+                &target,
+                &id,
+                &req.content,
+                Some(&expected),
+                req.summary.trim(),
+            )
+            .await
+    })
+    .await?;
 
     if is_htmx(&headers) {
         let doc_id = &updated.id;
         return Ok(hx_redirect(&format!("/projects/{project_id}/doc/{doc_id}")));
     }
-    Ok(Json(updated).into_response())
+    Ok(Json(with_commit_hash(&state, &slug, updated).await?).into_response())
 }
 
 #[derive(Deserialize)]
 struct RenameDocumentRequest {
     name: String,
+    #[serde(default)]
+    expected_hash: Option<String>,
 }
 
 pub async fn rename_document(
@@ -536,13 +589,17 @@ pub async fn rename_document(
 ) -> Result<Response> {
     let slug = state.engine.resolve_project_slug(&project_id).await?;
     let req: RenameDocumentRequest = parse_payload(&headers, &body)?;
-    let renamed = state.engine.rename_document(&slug, &id, &req.name).await?;
+    let expected = required(req.expected_hash.as_deref(), "expected_hash")?;
+    let renamed = state
+        .engine
+        .rename_document(&slug, &id, &req.name, Some(expected))
+        .await?;
 
     if is_htmx(&headers) {
         let doc_id = &renamed.id;
         return Ok(hx_redirect(&format!("/projects/{project_id}/doc/{doc_id}")));
     }
-    Ok(Json(renamed).into_response())
+    Ok(Json(with_commit_hash(&state, &slug, renamed).await?).into_response())
 }
 
 #[derive(Deserialize)]
@@ -555,6 +612,8 @@ struct MoveDocumentRequest {
     subproject_id: Option<String>,
     #[serde(default)]
     filename: Option<String>,
+    #[serde(default)]
+    expected_hash: Option<String>,
 }
 
 pub async fn move_document(
@@ -582,17 +641,15 @@ pub async fn move_document(
     )
     .await?;
 
-    let moved = if target_slug == slug {
-        state
-            .engine
-            .move_document(&slug, &id, &new_rel_path)
-            .await?
-    } else {
-        state
-            .engine
-            .move_document_across_projects(&slug, &id, &target_slug, &new_rel_path)
-            .await?
-    };
+    let expected = required(req.expected_hash.as_deref(), "expected_hash")?.to_string();
+    let engine = Arc::clone(&state.engine);
+    let (source, target) = (slug.clone(), target_slug.clone());
+    let moved = run_to_end(async move {
+        engine
+            .move_document_across_projects(&source, &id, &target, &new_rel_path, Some(&expected))
+            .await
+    })
+    .await?;
 
     if is_htmx(&headers) {
         let doc_id = &moved.id;
@@ -600,11 +657,11 @@ pub async fn move_document(
             "/projects/{target_project_id}/doc/{doc_id}"
         )));
     }
-    Ok(Json(moved).into_response())
+    Ok(Json(with_commit_hash(&state, &target_slug, moved).await?).into_response())
 }
 
 /// Repairs and deletes run as their own task, so a closed connection cannot stop one halfway.
-async fn run_to_end<T: Send + 'static>(
+pub(super) async fn run_to_end<T: Send + 'static>(
     work: impl Future<Output = Result<T>> + Send + 'static,
 ) -> Result<T> {
     tokio::spawn(work)
@@ -666,15 +723,26 @@ pub async fn delete_subproject(
     Ok(Json(serde_json::json!({ "trash_path": trash_path })).into_response())
 }
 
+#[derive(Deserialize)]
+pub struct DeleteDocumentQuery {
+    expected_hash: Option<String>,
+}
+
 pub async fn delete_document(
     State(state): State<AppState>,
     Path((project_id, id)): Path<(String, String)>,
+    Query(query): Query<DeleteDocumentQuery>,
     headers: HeaderMap,
 ) -> Result<Response> {
     let slug = state.engine.resolve_project_slug(&project_id).await?;
-    let deleted = state.engine.delete_document(&slug, &id).await?;
+    let expected = required(query.expected_hash.as_deref(), "expected_hash")?;
+    let deleted = state
+        .engine
+        .delete_document(&slug, &id, Some(expected))
+        .await?;
     if is_htmx(&headers) {
         return Ok(hx_redirect(&format!("/projects/{project_id}")));
     }
-    Ok(Json(serde_json::json!({ "deleted": deleted })).into_response())
+    let body = serde_json::json!({ "deleted": deleted });
+    Ok(Json(with_commit_hash(&state, &slug, body).await?).into_response())
 }

@@ -18,7 +18,7 @@ Shipping the base Web UI in Phase 1 establishes the visual shell used to review 
 - **Per-project SQLite (`<project>/knowledge.db`)**: WAL-mode connection setup and an incremental versioned migration runner creating **Phase 1 tables only** (`schema_version = 2`: `project_parameters`, `subprojects`, `documents`).
 - **Global SQLite (`<data_dir>/global.db`)**: Maps each project folder to the stable UUID used in URLs and the API (section 5.4).
 - **Startup & rescan disk reconciliation**: Aligning `subprojects` and `documents` in `knowledge.db` with `.md` files on disk (including rename detection by frontmatter `id`, then by BLAKE3 `blob_hash`, to preserve `documents.id`).
-- **Live `.md` document CRUD & frontmatter**: Creating, reading, updating, moving/renaming within a project (preserving `documents.id`), moving documents across projects (via add-then-delete), and deleting live `.md` files on disk; parsing YAML frontmatter (`id`, `title`, `tags`, `created_at`, `updated_at`) with filename title fallback and no hidden comments. A save changes only the related frontmatter lines.
+- **Live `.md` document CRUD & frontmatter**: Creating, reading, updating, moving/renaming within a project (preserving `documents.id`), moving documents across projects (via add-then-delete), and deleting live `.md` files on disk; parsing YAML frontmatter (`id`, `title`, `tags`, `created_at`) with filename title fallback and no hidden comments. A save changes only the related frontmatter lines.
 - **Manual ordering**: `<project>/_index.md` stores the order of the sidebar and project pages (section 3.5).
 - **Standard GFM renderer (`pulldown-cmark`)**: Shared Rust Markdown-to-HTML renderer supporting standard GitHub Flavored Markdown with **all comment syntax HTML-escaped and rendered visibly** (no hidden comments) and XSS-safe link/HTML handling.
 - **Foundational Web UI (Maud + HTMX + TS/SCSS)**: Single Axum HTTP server rendering compile-time type-checked HTML in Rust via `maud` (`axum` feature) alongside `esbuild` + `sass`-compiled frontend bundles (`pnpm` toolchain, embedded into the Rust binary via `rust-embed` for zero runtime Node/CDN dependencies):
@@ -47,6 +47,8 @@ Shipping the base Web UI in Phase 1 establishes the visual shell used to review 
 ## 2. Crate Structure, Dependencies & CLI Entrypoint
 
 ### 2.1 Recommended Module Layout
+
+> Phase 3 adds `history/`, `draft/`, `attachment/` and more. See [Phase 3, section 12](../phase-3/spec.md).
 ```text
 ai_knowledge/
 ├── Cargo.toml
@@ -365,10 +367,10 @@ For each immediate child entry of `<data_dir>/`:
 
 ### 4.4 Startup & Manual-Rescan Working-Tree Reconciliation
 Runs for every healthy project during startup discovery and whenever the user triggers a manual **Rescan** (`POST /api/system/projects/refresh`), keeping `knowledge.db` aligned with `.md` files on disk:
-1. Recursively collect all valid `.md` files under `<project>/` (skipping hidden entries and `_assets/`), reading `content`, computing `blob_hash = hex(blake3(content))`, and extracting frontmatter (`id`, `title`, `tags`, `created_at`, `updated_at`).
+1. Recursively collect all valid `.md` files under `<project>/` (skipping hidden entries and `_assets/`), reading `content`, computing `blob_hash = hex(blake3(content))`, and extracting frontmatter (`id`, `title`, `tags`, `created_at`).
 2. Compare disk `.md` files against current `documents` rows inside a `BEGIN IMMEDIATE` transaction:
    - **Unchanged** (`rel_path` in both and `disk_blob_hash == db.blob_hash`): keep existing row (refreshing `subproject_id`, `title`, `tags_json`, and `created_at` if they differ).
-   - **Modified** (`rel_path` in both and `disk_blob_hash != db.blob_hash`): update `blob_hash`, `title`, `tags_json`, `created_at`, `updated_at`. The file's `updated_at` is used if it is newer than the stored one; otherwise the scan time is used.
+   - **Modified** (`rel_path` in both and `disk_blob_hash != db.blob_hash`): update `blob_hash`, `title`, `tags_json`, `created_at` and `updated_at` (the time of the scan).
    - **Changed `id`**: if the file holds a different UUID that no other document uses, `documents.id` follows it.
    - **Added** (`rel_path` on disk, absent in DB) and **Deleted** (`rel_path` in DB, absent on disk):
      - **Rename detection**: Pair deleted rows with added files that have the same frontmatter `id`, then with files sharing an identical `blob_hash` (1-to-1 greedy match sorted by path). For each matched pair, update `documents.rel_path`, `subproject_id`, `title`, `tags_json`, `updated_at` in place—**preserving `documents.id`**.
@@ -402,7 +404,7 @@ PRAGMA temp_store = MEMORY;
   - Apply DDL for version `m`.
   - Upsert `project_parameters(key='schema_version', value=m.to_string())`.
   - Commit transaction.
-- **Phase 1 sets `CURRENT_SCHEMA_VERSION = 2`**. Version 1 creates only `project_parameters`, `subprojects`, and `documents`. Version 2 replaces the path-based `subprojects.id` values with UUIDs and updates `parent_id` and `documents.subproject_id` to match. Later phases append migrations for Merkle DAG, drafts, and attachments (Phase 3), hybrid search (Phase 6), and Confluence sync (Phase 9).
+- **Phase 1 sets `CURRENT_SCHEMA_VERSION = 2`**. Version 1 creates only `project_parameters`, `subprojects`, and `documents`. Version 2 replaces the path-based `subprojects.id` values with UUIDs and updates `parent_id` and `documents.subproject_id` to match. Later phases append migrations for Merkle DAG, drafts, and attachments (Phase 3), hybrid search (Phase 6), and Confluence sync (Phase 9). Phase 3 sets it to `3`, and the table check only expects the tables of the stored version ([Phase 3, section 2](../phase-3/spec.md)).
 
 ### 5.3 Migration v1 DDL (Phase 1 Tables & Indexes Only)
 ```sql
@@ -471,10 +473,10 @@ When creating, updating, moving, or reconciling a live `.md` file:
   - Extract `tags` if present (YAML sequence of strings, trimmed and deduplicated preserving order; ignores non-string entries gracefully without failing document save).
   - **Unknown fields** (such as `confluence_url`, `confluence_page_id`, `confluence_profile`, `space_key`) are preserved verbatim.
   - **App-written fields**: the app edits single frontmatter lines and leaves all others unchanged (comments, key order, number formatting), except that CRLF becomes LF (section 3.6). It writes `title` only when the user renames the document. If the file has no frontmatter, create and update add a block.
-    - Create: adds `id` and `created_at` if missing, and sets `updated_at`. An `id` that is a UUID is replaced, because it was copied from another document; any other `id` is the user's own key and is kept.
-    - Update: sets only `updated_at`.
-    - Rename: sets `title` if the file already has one, or if the filename cannot hold the new title exactly. Otherwise only the filename changes. Sets `updated_at` only if the file already has it.
-    - Move: sets `updated_at` only if the file already has it. Never changes `title`.
+    - Create: adds `id` if missing. An `id` that is a UUID is replaced, because it was copied from another document; any other `id` is the user's own key and is kept.
+    - Update: changes no frontmatter line. `updated_at` is stored in the database only, and a line in a file is ignored.
+    - Rename: sets `title` if the file already has one, or if the filename cannot hold the new title exactly. Otherwise only the filename changes.
+    - Move: never changes `title`.
     - If the YAML is malformed or the line cannot be edited safely, the frontmatter is left unchanged.
   - **Stored fields**: `documents` keeps `id`, `title`, `tags`, `created_at` and `updated_at`. Changes made outside the app are synced from the file on startup and rescan, and when the document is opened (except `id`). Syncing never writes to the file.
   - Malformed YAML frontmatter does **not** block saving a document: fall back gracefully to the filename title and empty tags (`[]`).
@@ -575,6 +577,8 @@ pub struct AppState {
    - Action controls: **"Edit"** (links to `/projects/{project_id}/doc/{id}/edit`), **"Move"** (opens a **Move File** modal popup with a Project selector at the top, a navigable file-picker directory list with clickable breadcrumbs and subdirectory drill-down below, a live destination preview, and **Move File** / **Cancel** footer actions supporting both same-project moves preserving `id` and cross-project add-then-delete moves), and **"Delete"** (with confirmation).
    - **Script Warning Banner** (when `RenderedMarkdown.warnings` is non-empty): Prominent warning above the document body alerting the user that the Markdown contains script/unsafe markup (`<script>`, inline event handlers, or `javascript:` links) that has been escaped/neutralized and not executed.
    - Main body: standard GFM rendered HTML with local links rewritten (section 7).
+> **Replaced in Phase 3**: the editor is a CodeMirror editor that saves to a draft, and **Save to Live** writes the file. The three view modes stay. See [Phase 3, sections 6, 7 and 9](../phase-3/spec.md).
+
 6. **Basic Direct Live Markdown Editor (`GET /projects/{project_id}/doc/{id}/edit`)**:
    - **3-mode editor view switcher** (toolbar segmented control, handled client-side in `frontend/src/pages/editor.ts` + `styles/pages/editor.scss` and saved in `localStorage`):
      - **Code Only**: Full-width Markdown `<textarea name="content">` (hides `#preview-pane` and pauses live preview requests while hidden).
@@ -587,6 +591,8 @@ pub struct AppState {
    - Optional `?subproject=<id>` pre-selection, target subproject dropdown (root or any subproject), filename input (`.md` suffix appended automatically if omitted), the same 3-mode Markdown editor (**Code Only** / **Side by Side** / **Preview**) with HTMX live preview (`POST /api/preview`), and **"Create Document"** (`POST /api/projects/{project_id}/documents`).
 
 ### 8.4 HTTP Route Table
+
+> **Changed in Phase 3**: updating, renaming, moving and deleting a document need `expected_hash`, their responses add `commit_hash`, and `POST /api/preview` accepts `draft_id`. The new pages and routes for history, drafts and attachments are listed in [Phase 3, section 11](../phase-3/spec.md).
 
 #### Public & Static Routes
 | Method & Path | Purpose | Response |
@@ -648,7 +654,7 @@ pub struct AppState {
 | `RollbackFailed` | `ROLLBACK_FAILED` | `500` | A failed rebuild could not move the old database back (Phase 2, CLI exit code 6) |
 | `Io` / `Database` | `INTERNAL_ERROR` | `500` | Unexpected filesystem or SQLite failure |
 
-*(Phase 3 adds `CommitNotFound`, `StaleVersion`, `WriteInProgress`, and `BlobIntegrityError` when introducing the Merkle DAG and two-layer concurrency control.)*
+*(Phase 3 adds `StaleVersion`, `WriteInProgress`, `DraftExists`, `CommitNotFound`, `DraftNotFound`, `AttachmentNotFound`, `AttachmentTooLarge`, and `BlobIntegrityError`. Their codes and statuses are in [Phase 3, section 11.3](../phase-3/spec.md).)*
 
 ---
 
@@ -673,7 +679,7 @@ Phase 1 is complete when all criteria below are verified end-to-end:
    - A version 1 database is migrated on open: subprojects get UUIDs, nesting is kept, and documents keep their IDs and subprojects.
 4. **Live Document CRUD & Frontmatter**:
    - Creating, reading, updating, moving/renaming (within a project or across projects), and deleting live `.md` files via both the Web UI and `/api/*` keeps disk and `knowledge.db` strictly consistent.
-   - Frontmatter `title` and `tags` parse correctly with filename stem fallback; an update changes only the `updated_at` line and leaves every other frontmatter line (unknown keys, comments, formatting) unchanged; frontmatter edited outside the app is synced to `documents`; renaming a document changes its title and filename together, keeping the exact title in frontmatter when the filename cannot hold it; moving/renaming within a project preserves `documents.id`, while cross-project moves add the copy in the destination project first (leaving the source untouched on conflict/error) and delete the original.
+   - Frontmatter `title` and `tags` parse correctly with filename stem fallback; an update leaves every frontmatter line (unknown keys, comments, formatting) as sent; frontmatter edited outside the app is synced to `documents`; renaming a document changes its title and filename together, keeping the exact title in frontmatter when the filename cannot hold it; moving/renaming within a project preserves `documents.id`, while cross-project moves add the copy in the destination project first (leaving the source untouched on conflict/error) and delete the original.
 5. **IDs, Navigation & Ordering**:
    - Project, subproject, and document URLs use UUIDs. Renaming a project or subproject, including one with a non-ASCII folder name, reloads the same URL with the new name.
    - A recursive document listing returns only documents in the requested subproject and its nested subprojects (`a_b` does not match `a-b`).

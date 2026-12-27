@@ -1,16 +1,19 @@
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     path::Path,
 };
 
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
 
 use crate::{
+    attachment::{self, links, links::linked_assets},
     db::utc_now_rfc3339,
-    document::{compute_blob_hash, parse_frontmatter, updated_at_after_outside_edit},
+    document::{DocumentRecord, changes::delete_draft_of, compute_blob_hash, parse_frontmatter},
+    draft,
     error::Result,
-    path::{PROJECT_INDEX_FILE, RESERVED_ASSETS_DIR, RelPath, fs_rel_to_string},
+    history::{self, CommitInfo, blobs},
+    path::{PROJECT_INDEX_FILE, RESERVED_ASSETS_DIR, RelPath, fs_rel_to_string, is_unreadable},
 };
 
 #[derive(Debug, Clone, Default)]
@@ -30,7 +33,7 @@ struct DiskDoc {
     tags_json: String,
     file_id: Option<String>,
     created_at: Option<String>,
-    updated_at: Option<String>,
+    content: String,
 }
 
 #[derive(Debug)]
@@ -69,6 +72,7 @@ fn collect_markdown_files(
     dir: &Path,
     is_root: bool,
     out: &mut Vec<DiskDoc>,
+    unreadable: &mut BTreeSet<String>,
 ) -> Result<()> {
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
@@ -101,7 +105,7 @@ fn collect_markdown_files(
         }
 
         if file_type.is_dir() {
-            collect_markdown_files(project_root, &path, false, out)?;
+            collect_markdown_files(project_root, &path, false, out, unreadable)?;
         } else if is_root && name.eq_ignore_ascii_case(PROJECT_INDEX_FILE) {
             continue;
         } else if file_type.is_file() && name.to_ascii_lowercase().ends_with(".md") {
@@ -111,9 +115,13 @@ fn collect_markdown_files(
             let Ok(rel_path) = RelPath::parse(&rel_str) else {
                 continue;
             };
-            let Ok(content) = std::fs::read_to_string(&path) else {
-                tracing::warn!(path = %path.display(), "skipping unreadable markdown file during reconcile");
-                continue;
+            let content = match std::fs::read_to_string(&path) {
+                Ok(content) => content,
+                Err(e) => {
+                    tracing::warn!(path = %path.display(), error = %e, "keeping an unreadable markdown file");
+                    unreadable.insert(rel_path.into_string());
+                    continue;
+                }
             };
             let blob_hash = compute_blob_hash(&content);
             let fm = parse_frontmatter(&content, &rel_path);
@@ -126,7 +134,7 @@ fn collect_markdown_files(
                 tags_json,
                 file_id: fm.id,
                 created_at: fm.created_at,
-                updated_at: fm.updated_at,
+                content,
             });
         }
     }
@@ -134,12 +142,80 @@ fn collect_markdown_files(
     Ok(())
 }
 
+/// Adds back the rows of the documents in a commit, so that the scan after a rebuild treats them as
+/// known documents and keeps their IDs. Rows that are already there win, and so do IDs that files
+/// declare.
+pub(super) fn restore_rows_from_commit(
+    project_root: &Path,
+    conn: &Connection,
+    commit: &history::Commit,
+) -> Result<()> {
+    let mut disk_docs = Vec::new();
+    collect_markdown_files(
+        project_root,
+        project_root,
+        true,
+        &mut disk_docs,
+        &mut BTreeSet::new(),
+    )?;
+    let with_id: HashSet<&str> = disk_docs
+        .iter()
+        .filter(|d| d.file_id.is_some())
+        .map(|d| d.rel_path.as_str())
+        .collect();
+    let declared: HashSet<&str> = disk_docs
+        .iter()
+        .filter_map(|d| d.file_id.as_deref())
+        .collect();
+
+    let files = history::trees::flatten(conn, &commit.root_tree)?;
+    let paths: Vec<&str> = files.keys().map(String::as_str).collect();
+    let now = utc_now_rfc3339();
+    // Deleted documents are not in the tree, so their IDs are not used again.
+    for (path, id) in history::ids_at(conn, &commit.hash, &paths)? {
+        if with_id.contains(path.as_str())
+            || declared.contains(id.as_str())
+            || Uuid::parse_str(&id).is_err()
+            || RelPath::parse(&path).is_err()
+        {
+            continue;
+        }
+        conn.execute(
+            "INSERT OR IGNORE INTO documents
+             (id, subproject_id, rel_path, title, blob_hash, tags_json, created_at, updated_at)
+             VALUES (?1, NULL, ?2, '', ?3, '[]', ?4, ?4)",
+            params![id, path, files[&path], now],
+        )?;
+    }
+    Ok(())
+}
+
 /// Reconciles live `.md` files on disk into the `documents` table,
 /// detecting renames by matching frontmatter `id` or BLAKE3 `blob_hash` (1-to-1 sorted greedy match)
 /// so `documents.id` is preserved across offline moves/renames.
 pub fn reconcile_documents(project_root: &Path, conn: &mut Connection) -> Result<ReconcileStats> {
+    reconcile_with(project_root, conn, &CommitInfo::external())
+}
+
+/// Like [`reconcile_documents`], for changes that the app made itself.
+pub fn reconcile_with(
+    project_root: &Path,
+    conn: &mut Connection,
+    info: &CommitInfo,
+) -> Result<ReconcileStats> {
+    // The transaction starts before the files are read. A save writes its file inside its own
+    // transaction, so the scan sees all of it or nothing.
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
     let mut disk_docs = Vec::new();
-    collect_markdown_files(project_root, project_root, true, &mut disk_docs)?;
+    let mut unreadable = BTreeSet::new();
+    collect_markdown_files(
+        project_root,
+        project_root,
+        true,
+        &mut disk_docs,
+        &mut unreadable,
+    )?;
     disk_docs.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
 
     let disk_map: BTreeMap<String, DiskDoc> = disk_docs
@@ -147,7 +223,9 @@ pub fn reconcile_documents(project_root: &Path, conn: &mut Connection) -> Result
         .map(|d| (d.rel_path.as_str().to_string(), d))
         .collect();
 
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut old_ids = history::document_ids(&tx)?;
+    let mut released = BTreeSet::new();
+    let mut asset_links: BTreeMap<String, String> = BTreeMap::new();
 
     let subproject_ids = tx
         .prepare("SELECT relative_path, id FROM subprojects")?
@@ -197,7 +275,10 @@ pub fn reconcile_documents(project_root: &Path, conn: &mut Connection) -> Result
         }
     }
     for (rel_str, db) in &db_map {
-        if !disk_map.contains_key(rel_str) {
+        if !disk_map.contains_key(rel_str)
+            && !unreadable.contains(rel_str)
+            && !is_unreadable(project_root, rel_str)
+        {
             deleted.insert(rel_str, db);
         }
     }
@@ -223,14 +304,16 @@ pub fn reconcile_documents(project_root: &Path, conn: &mut Connection) -> Result
     }
 
     for db in deleted.values() {
+        released.extend(delete_draft_of(&tx, &db.id)?);
         tx.execute("DELETE FROM documents WHERE id = ?1", params![db.id])?;
         stats.deleted += 1;
     }
 
-    let mut used_ids: HashSet<String> = existing
-        .iter()
-        .chain(&renamed)
-        .map(|(_, db)| db.id.clone())
+    // Unreadable documents keep their rows, so their IDs stay taken.
+    let mut used_ids: HashSet<String> = db_map
+        .values()
+        .filter(|db| !deleted.contains_key(db.rel_path.as_str()))
+        .map(|db| db.id.clone())
         .collect();
 
     let kept = existing
@@ -242,9 +325,7 @@ pub fn reconcile_documents(project_root: &Path, conn: &mut Connection) -> Result
         let subproject_id = subproject_id_of(&disk.rel_path);
         let created_at = disk.created_at.as_ref().unwrap_or(&db.created_at);
         let is_modified = db.blob_hash != disk.blob_hash;
-        let updated_at = if is_modified {
-            updated_at_after_outside_edit(disk.updated_at.as_deref(), &db.updated_at, &now)
-        } else if is_renamed {
+        let updated_at = if is_modified || is_renamed {
             now.clone()
         } else {
             db.updated_at.clone()
@@ -265,6 +346,15 @@ pub fn reconcile_documents(project_root: &Path, conn: &mut Connection) -> Result
             && db.title == disk.title
             && db.tags_json == disk.tags_json
             && &db.created_at == created_at;
+
+        if is_modified {
+            blobs::put_text(&tx, &disk.content, Some(&db.blob_hash))?;
+        } else {
+            blobs::put_text(&tx, &disk.content, None)?;
+        }
+        for link in linked_assets(&disk.content, disk.rel_path.as_str()) {
+            asset_links.insert(link, id.clone());
+        }
         if is_current {
             continue;
         }
@@ -285,6 +375,29 @@ pub fn reconcile_documents(project_root: &Path, conn: &mut Connection) -> Result
                 db.id
             ],
         )?;
+        if db.id != id {
+            // Before the draft is looked up by the new ID below.
+            follow_id(&tx, &db.id, &id)?;
+            for old in old_ids.values_mut().filter(|old| **old == db.id) {
+                old.clone_from(&id);
+            }
+        }
+        if is_renamed {
+            move_draft(&tx, &id, &disk.rel_path, subproject_id.as_deref())?;
+        }
+        if is_modified || is_renamed {
+            let record = DocumentRecord {
+                id,
+                subproject_id,
+                rel_path: disk.rel_path.as_str().to_string(),
+                title: disk.title.clone(),
+                tags: Vec::new(),
+                hash: disk.blob_hash.clone(),
+                created_at: created_at.clone(),
+                updated_at,
+            };
+            draft::refresh_unchanged(&tx, &record, &disk.content)?;
+        }
     }
 
     for disk in added {
@@ -301,14 +414,110 @@ pub fn reconcile_documents(project_root: &Path, conn: &mut Connection) -> Result
                 disk.blob_hash,
                 disk.tags_json,
                 disk.created_at.as_ref().unwrap_or(&now),
-                disk.updated_at.as_ref().unwrap_or(&now)
+                &now
             ],
         )?;
+        blobs::put_text(&tx, &disk.content, None)?;
+        for link in linked_assets(&disk.content, disk.rel_path.as_str()) {
+            asset_links.insert(link, id.clone());
+        }
         stats.added += 1;
     }
 
+    check_attachments(project_root, &tx)?;
+    attachment::adopt(project_root, &tx, &asset_links)?;
+    // A scan never deletes live files, only those of drafts whose document is gone.
+    released.retain(|path| {
+        attachment::find(&tx, path)
+            .ok()
+            .flatten()
+            .is_some_and(|a| a.draft_id.is_some())
+    });
+    let released = attachment::release(project_root, &tx, &released)?;
+    history::record(&tx, info, &old_ids)?;
+
     tx.commit()?;
+    attachment::remove_files(project_root, &released);
     Ok(stats)
+}
+
+/// Records changed and missing files of live attachments.
+fn check_attachments(project_root: &Path, tx: &Transaction<'_>) -> Result<()> {
+    for mut file in attachment::list(tx)? {
+        if file.draft_id.is_some() {
+            continue;
+        }
+        let Ok(path) = attachment::asset_path(project_root, &file.rel_path) else {
+            continue;
+        };
+        match std::fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if !is_unreadable(project_root, &file.rel_path) {
+                    attachment::delete_row(tx, &file.id)?;
+                }
+            }
+            _ => {
+                let Some(bytes) = attachment::read_asset(project_root, &file.rel_path) else {
+                    continue;
+                };
+                let hash = blobs::hash_bytes(&bytes);
+                if hash != file.blob_hash || !blobs::exists(tx, &hash)? {
+                    file.blob_hash = blobs::put_file(tx, &bytes)?;
+                    file.size_bytes = bytes.len() as i64;
+                    attachment::insert(tx, &file)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Keeps the history, the draft and the files of a document whose `id` was changed in the file.
+fn follow_id(tx: &Transaction<'_>, old: &str, new: &str) -> Result<()> {
+    for table in ["commit_changes", "document_drafts", "attachments"] {
+        tx.execute(
+            &format!("UPDATE OR IGNORE {table} SET document_id = ?1 WHERE document_id = ?2"),
+            params![new, old],
+        )?;
+    }
+    Ok(())
+}
+
+/// The draft follows a document that was moved outside the app. Its links are adjusted if the
+/// level changed.
+fn move_draft(
+    tx: &Transaction<'_>,
+    document_id: &str,
+    new_rel: &RelPath,
+    subproject_id: Option<&str>,
+) -> Result<()> {
+    let Some(found) = draft::of_document(tx, document_id)? else {
+        return Ok(());
+    };
+    if found.version == 0 {
+        return Ok(());
+    }
+    let content = links::rewrite(
+        &found.content,
+        &found.rel_path,
+        new_rel.as_str(),
+        &BTreeMap::new(),
+    );
+    let version = found.version + i64::from(content != found.content);
+    tx.execute(
+        "UPDATE OR IGNORE document_drafts
+         SET rel_path = ?1, subproject_id = ?2, content = ?3, draft_hash = ?4, version = ?5
+         WHERE draft_id = ?6",
+        params![
+            new_rel.as_str(),
+            subproject_id,
+            content,
+            compute_blob_hash(&content),
+            version,
+            found.draft_id
+        ],
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -515,23 +724,61 @@ mod tests {
     }
 
     #[test]
-    fn updated_at_comes_from_the_file_only_if_it_is_newer() {
-        let dated = |date: &str, body: &str| {
-            format!("---\ncreated_at: 2020-01-01T00:00:00.001Z\nupdated_at: {date}\n---\n{body}")
+    fn updated_at_is_not_taken_from_the_file() {
+        let dated = |body: &str| {
+            format!(
+                "---\ncreated_at: 2020-01-01T00:00:00.001Z\nupdated_at: 2099-01-01T00:00:00.001Z\n---\n{body}"
+            )
         };
-        let mut project = Project::new(&[("a.md", &dated("2021-01-01T00:00:00.001Z", "1"))]);
-        assert_eq!(project.doc("a.md").created_at, "2020-01-01T00:00:00.001Z");
-        assert_eq!(project.doc("a.md").updated_at, "2021-01-01T00:00:00.001Z");
-
-        project.write("a.md", &dated("2022-01-01T00:00:00.001Z", "2"));
-        project.scan();
-        assert_eq!(project.doc("a.md").updated_at, "2022-01-01T00:00:00.001Z");
-
         let before = utc_now_rfc3339();
-        project.write("a.md", &dated("2022-01-01T00:00:00.001Z", "3"));
+        let mut project = Project::new(&[("a.md", &dated("1"))]);
+        assert_eq!(project.doc("a.md").created_at, "2020-01-01T00:00:00.001Z");
+        let added = project.doc("a.md").updated_at;
+
+        project.write("a.md", &dated("2"));
         project.scan();
         let scanned = project.doc("a.md").updated_at;
         let at = |s: &str| s.parse::<jiff::Timestamp>().unwrap();
-        assert!(at(&scanned) >= at(&before), "{scanned}");
+        for stored in [added, scanned] {
+            assert!(at(&stored) >= at(&before), "{stored}");
+            assert!(!stored.starts_with("2099"), "{stored}");
+        }
+    }
+
+    #[test]
+    fn a_changed_id_takes_the_history_and_the_draft_with_it() {
+        for typed in [false, true] {
+            let mut project = Project::new(&[("a.md", "old")]);
+            let doc = project.doc("a.md");
+            let (draft, _) = draft::open_for_document(&mut project.conn, &doc, "old").unwrap();
+            if typed {
+                let change = serde_json::json!([3, [0, "!"]]);
+                draft::apply_changes(&mut project.conn, &draft.draft_id, 0, &[change]).unwrap();
+            }
+            let text = with_id(ID_A, "new");
+            project.write("a.md", &text);
+            project.scan();
+
+            assert_eq!(project.doc("a.md").id, ID_A);
+            let commits = history::list_commits(
+                &project.conn,
+                &history::CommitFilter {
+                    document_id: Some(ID_A.to_string()),
+                    ..Default::default()
+                },
+                50,
+                None,
+            )
+            .unwrap();
+            assert_eq!(commits.commits.len(), 2);
+
+            let kept = draft::get(&project.conn, &draft.draft_id).unwrap();
+            assert_eq!(kept.document_id.as_deref(), Some(ID_A));
+            // Only a draft without changes takes over the new text.
+            let expected = if typed { "old!" } else { text.as_str() };
+            assert_eq!(kept.content, expected);
+            let follows = kept.base_blob_hash == Some(compute_blob_hash(&text));
+            assert_eq!(follows, !typed);
+        }
     }
 }

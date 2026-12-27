@@ -4,6 +4,7 @@ use crate::{
     config::ProjectConfig,
     discovery::{DiscoveredProjectSummary, SubprojectInfo},
     document::DocumentRecord,
+    draft::DraftSummary,
     ordering::{ProjectEntry, ordered_children},
     server::views::{
         components::{delete_folder_button, health_issue, inline_rename_name_heading},
@@ -54,6 +55,7 @@ pub fn render_project_error(
                 &format!("/api/projects/{}", summary.id),
                 &format!("project '{}'", summary.name),
                 None,
+                0,
             ))
         }
     };
@@ -166,6 +168,44 @@ fn render_contents_section(
     }
 }
 
+fn drafts_of<'a>(webpage: &'a WebpageContext, project_id: &str) -> &'a [DraftSummary] {
+    webpage
+        .project_drafts
+        .get(project_id)
+        .map_or(&[], Vec::as_slice)
+}
+
+/// Drafts of new documents have no file yet, so this is the only way back to them.
+fn render_unpublished_drafts(
+    project_id: &str,
+    drafts: &[DraftSummary],
+    folder: Option<&str>,
+) -> Markup {
+    let unpublished: Vec<&DraftSummary> = drafts
+        .iter()
+        .filter(|d| d.document_id.is_none())
+        .filter(|d| folder.is_none_or(|folder| d.rel_path.starts_with(&format!("{folder}/"))))
+        .collect();
+    html! {
+        @if !unpublished.is_empty() {
+            section class="card" {
+                h2 class="section-title" { "Unpublished Drafts" }
+                ul class="draft-list" {
+                    @for draft in unpublished {
+                        li {
+                            a href=(format!("/projects/{project_id}/drafts/{}/edit", draft.draft_id)) {
+                                code class="mono" { (draft.rel_path) }
+                            }
+                            " "
+                            time data-relative-time datetime=(draft.updated_at) { (draft.updated_at) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn render_project_overview(
     webpage: &WebpageContext,
     summary: &DiscoveredProjectSummary,
@@ -183,6 +223,7 @@ pub fn render_project_overview(
                     "changing name from",
                     "Rename project",
                     &format!("/api/projects/{project_id}/rename"),
+                    &[],
                     None,
                 ))
                 p class="page-subtitle" {
@@ -190,6 +231,7 @@ pub fn render_project_overview(
                 }
             }
             div class="page-actions" {
+                a href=(format!("/projects/{project_id}/history")) class="btn" { "History" }
                 a href=(format!("/projects/{project_id}/settings")) class="btn" { "Settings" }
                 div class="menu-anchor" {
                     button
@@ -230,6 +272,7 @@ pub fn render_project_overview(
         }
 
         (render_contents_section(summary, None, docs, &new_doc_href))
+        (render_unpublished_drafts(project_id, drafts_of(webpage, project_id), None))
     };
 
     render_webpage(webpage, content)
@@ -273,7 +316,8 @@ pub fn render_subproject_overview(
                     "changing name from",
                     "Rename subproject",
                     &format!("/api/projects/{project_id}/subprojects/rename"),
-                    Some(("subproject_id", subproject.id.as_str())),
+                    &[("subproject_id", subproject.id.as_str())],
+                    None,
                 ))
                 p class="page-subtitle" {
                     code class="mono" { (subproject_path) }
@@ -281,16 +325,22 @@ pub fn render_subproject_overview(
             }
             div class="page-actions" {
                 a href=(new_doc_href) class="btn btn-primary" { "+ New Document" }
+                a href=(format!("/projects/{project_id}/history?subproject={subproject_id}")) class="btn" { "History" }
                 (delete_folder_button(
                     "Delete subproject",
                     &format!("/api/projects/{project_id}/subprojects/{subproject_id}"),
                     &format!("subproject '{}'", subproject.name),
                     Some(nested_counts(webpage, summary, &subproject.relative_path)),
+                    drafts_of(webpage, project_id)
+                        .iter()
+                        .filter(|d| d.rel_path.starts_with(&format!("{}/", subproject.relative_path)))
+                        .count(),
                 ))
             }
         }
 
         (render_contents_section(summary, Some(&subproject.id), docs, &new_doc_href))
+        (render_unpublished_drafts(project_id, drafts_of(webpage, project_id), Some(&subproject.relative_path)))
     };
 
     render_webpage(webpage, content)
@@ -404,6 +454,7 @@ pub fn render_project_settings(
                 &format!("/api/projects/{project_id}"),
                 &format!("project '{}'", summary.name),
                 Some((summary.document_count, summary.subprojects.len())),
+                drafts_of(webpage, project_id).len(),
             ))
         }
     };

@@ -1,5 +1,7 @@
 mod api;
 mod assets;
+mod draft_api;
+mod history_pages;
 mod links;
 mod pages;
 mod server;

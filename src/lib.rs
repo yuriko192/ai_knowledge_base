@@ -1,9 +1,12 @@
+pub mod attachment;
 pub mod config;
 pub mod db;
 pub mod discovery;
 pub mod document;
+pub mod draft;
 pub mod engine;
 pub mod error;
+pub mod history;
 pub mod markdown;
 pub mod ordering;
 pub mod path;
