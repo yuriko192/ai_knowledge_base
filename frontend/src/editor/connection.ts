@@ -203,15 +203,19 @@ export class DraftConnection {
         return;
       }
       const status = error instanceof ApiError ? error.failure.status : 0;
-      // These say that the same request can work later.
-      if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
+      // These say that the same request can work later, the first two after a login or with a
+      // corrected clock.
+      const loggedOut = status === 401 || (error instanceof ApiError && error.failure.code === "CLOCK_SKEW");
+      if (status >= 400 && status < 500 && !loggedOut && status !== 408 && status !== 429) {
         const why = status === 413 ? "The change is too large." : errorMessage(error);
         this.refused = `The server refused your changes, so they are not saved. ${why} Copy your text before you leave or reload this page.`;
         this.events.status("Not saved.");
         this.events.refused(this.refused);
         return;
       }
-      this.events.status(`Not saved. Trying again... ${errorMessage(error)}`);
+      this.events.status(
+        loggedOut ? "Not saved. Log in to continue." : `Not saved. Trying again... ${errorMessage(error)}`,
+      );
       await new Promise((resolve) => window.setTimeout(resolve, RETRY_MS[1]));
     }
   }

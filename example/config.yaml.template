@@ -1,5 +1,7 @@
 # Copy to config.yaml and adjust. If config.yaml is missing, the app creates it with these defaults.
-# Never commit config.yaml: it will hold the encrypted vault key and Confluence credentials.
+# Never commit config.yaml: it holds the encrypted vault key and Confluence credentials.
+# The app adds the auth block when you choose a password, and you edit profiles under Settings.
+# To reset a forgotten password, stop the server and remove the auth block.
 server:
   host: 0.0.0.0
   port: 6900

@@ -7,6 +7,7 @@ use crate::{
     document::DocumentRecord,
     draft::DraftSummary,
     server::views::{
+        auth::{lock_dialog, login_dialog},
         components::{health_banner, sidebar_entry_tree},
         icons,
     },
@@ -44,8 +45,7 @@ pub struct WebpageContext {
     pub active_subproject_id: Option<String>,
     pub active_doc_id: Option<String>,
     pub project_docs: BTreeMap<String, Vec<DocumentRecord>>,
-    /// The drafts that are shown, by project ID. Only the pages that list them fill this, and only
-    /// for their own project, with `load_drafts`.
+    /// The drafts that are shown, by project ID.
     pub project_drafts: BTreeMap<String, Vec<DraftSummary>>,
     pub confluence_profiles: Vec<String>,
     /// The revision from before the data of this page was read.
@@ -55,6 +55,9 @@ pub struct WebpageContext {
     /// For old versions and commits, whose content never changes.
     pub fixed_content: bool,
 }
+
+/// The only script inside a page. The content security policy allows it by its hash.
+pub const INLINE_SCRIPT: &str = r#"try{if(localStorage.getItem("ai_knowledge_sidebar_collapsed")==="true"){document.documentElement.classList.add("sidebar-collapsed","sidebar-initializing")}}catch(e){}try{if(localStorage.getItem("ai_knowledge_toc_collapsed")==="true"){document.documentElement.classList.add("toc-collapsed")}}catch(e){}try{var t=JSON.parse(localStorage.getItem("ai_knowledge_sidebar_tree_collapsed")||"[]");if(Array.isArray(t)&&t.length){document.documentElement.classList.add("tree-initializing");var c=t.map(function(k){var s=String(k).replace(/\\/g,"\\\\").replace(/"/g,'\\"');return '[data-tree-panel="'+s+'"]:not(:has(.is-active)){grid-template-rows:0fr}[data-tree-panel="'+s+'"]:not(:has(.is-active))>.tree-children-inner{opacity:0}[data-tree-panel="'+s+'"]:has(.is-active) li:not(:has(.is-active))>.tree-item-slot{grid-template-rows:0fr;opacity:0}[data-tree-toggle="'+s+'"] .tree-chevron-icon{transform:rotate(-90deg)}'}).join("");var e=document.createElement("style");e.id="tree-initial-state";e.textContent=c;document.head.appendChild(e)}}catch(e){}"#;
 
 /// A part that an open page replaces by itself once its hash differs.
 fn live_part(name: &str, content: Markup) -> Markup {
@@ -99,7 +102,8 @@ fn render_sidebar_projects(ctx: &WebpageContext) -> Markup {
                         @let is_project_active = is_active && ctx.active_subproject_id.is_none() && ctx.active_doc_id.is_none();
                         @let node_key = format!("proj:{project_id}");
                         @let p_docs = ctx.project_docs.get(&p.id).map(Vec::as_slice).unwrap_or(&[]);
-                        @let has_tree = p.health != ProjectHealth::Error && (!p.subprojects.is_empty() || !p_docs.is_empty());
+                        @let p_drafts = ctx.project_drafts.get(&p.id).map(Vec::as_slice).unwrap_or(&[]);
+                        @let has_tree = p.health != ProjectHealth::Error && (!p.subprojects.is_empty() || !p_docs.is_empty() || p_drafts.iter().any(|d| d.document_id.is_none()));
                         li class="sidebar-project-node" {
                             div class=(if is_project_active { "sidebar-item is-active" } else { "sidebar-item" }) {
                                 @if p.health != ProjectHealth::Error {
@@ -188,6 +192,7 @@ fn render_sidebar_projects(ctx: &WebpageContext) -> Markup {
                                         (sidebar_entry_tree(
                                             p,
                                             p_docs,
+                                            p_drafts,
                                             None,
                                             if is_active { ctx.active_subproject_id.as_deref() } else { None },
                                             if is_active { ctx.active_doc_id.as_deref() } else { None },
@@ -240,6 +245,7 @@ fn render_topbar(error_count: usize, warning_count: usize, has_toc: bool) -> Mar
                 {
                     "Rescan"
                 }
+                (render_account_menu())
                 @if has_toc {
                     button
                         type="button"
@@ -252,6 +258,32 @@ fn render_topbar(error_count: usize, warning_count: usize, has_toc: bool) -> Mar
                     {
                         (icons::toc_toggle())
                     }
+                }
+            }
+        }
+    }
+}
+
+fn render_account_menu() -> Markup {
+    html! {
+        div class="menu-anchor" {
+            button
+                type="button"
+                class="btn btn-sm"
+                data-menu-toggle="account-menu"
+                aria-haspopup="menu"
+                aria-expanded="false"
+                aria-controls="account-menu"
+            {
+                "Menu"
+            }
+            div id="account-menu" class="dropdown-menu" role="menu" hidden {
+                a href="/settings" class="dropdown-menu-item" role="menuitem" { "Settings" }
+                button type="button" class="dropdown-menu-item" role="menuitem" data-lock-vault data-menu-close {
+                    "Lock Vault"
+                }
+                button type="button" class="dropdown-menu-item" role="menuitem" data-logout data-menu-close {
+                    "Log Out"
                 }
             }
         }
@@ -461,9 +493,7 @@ fn render_document(
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { (ctx.page_title) " — AI Knowledge" }
-                script {
-                    (PreEscaped(r#"try{if(localStorage.getItem("ai_knowledge_sidebar_collapsed")==="true"){document.documentElement.classList.add("sidebar-collapsed","sidebar-initializing")}}catch(e){}try{if(localStorage.getItem("ai_knowledge_toc_collapsed")==="true"){document.documentElement.classList.add("toc-collapsed")}}catch(e){}try{var t=JSON.parse(localStorage.getItem("ai_knowledge_sidebar_tree_collapsed")||"[]");if(Array.isArray(t)&&t.length){document.documentElement.classList.add("tree-initializing");var c=t.map(function(k){var s=String(k).replace(/\\/g,"\\\\").replace(/"/g,'\\"');return '[data-tree-panel="'+s+'"]:not(:has(.is-active)){grid-template-rows:0fr}[data-tree-panel="'+s+'"]:not(:has(.is-active))>.tree-children-inner{opacity:0}[data-tree-panel="'+s+'"]:has(.is-active) li:not(:has(.is-active))>.tree-item-slot{grid-template-rows:0fr;opacity:0}[data-tree-toggle="'+s+'"] .tree-chevron-icon{transform:rotate(-90deg)}'}).join("");var e=document.createElement("style");e.id="tree-initial-state";e.textContent=c;document.head.appendChild(e)}}catch(e){}"#))
-                }
+                script { (PreEscaped(INLINE_SCRIPT)) }
                 link rel="stylesheet" href="/static/app.css";
                 @for href in &ctx.page_styles {
                     link rel="stylesheet" href=(href);
@@ -494,6 +524,8 @@ fn render_document(
                     }
 
                     (render_new_project_modal(ctx))
+                    (login_dialog())
+                    (lock_dialog())
                     // In the page from the start, so screen readers announce new messages.
                     div class="toast-container" role="alert" data-toasts {}
 

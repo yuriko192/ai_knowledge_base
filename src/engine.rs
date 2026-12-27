@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
-    sync::{Arc, PoisonError, Weak},
+    sync::{Arc, OnceLock, PoisonError, Weak},
     time::Duration,
 };
 
@@ -19,6 +19,7 @@ use crate::{
         self,
         links::{self, linked_assets},
     },
+    auth::Auth,
     config::{
         ProjectConfig, RootConfig, SubprojectConfig, load_or_create_root_config,
         load_project_config, load_root_config, save_project_config,
@@ -56,10 +57,12 @@ use crate::{
 mod drafts;
 mod history_ops;
 mod live;
+mod settings;
 
 pub use drafts::{DraftView, SaveRequest, SavedDraft};
 pub use history_ops::{CommitDetail, FileChange, RevertDraft, RevertFile, RevertPreview};
 pub use live::ScanOutcome;
+pub use settings::{Credentials, ProfileView};
 
 /// How long a rebuild or delete waits for running requests to close the old database.
 const HANDLE_WAIT: Duration = Duration::from_secs(5);
@@ -91,6 +94,9 @@ pub struct KnowledgeEngine {
     file_locks: std::sync::Mutex<FileLocks>,
     pub(crate) sessions: Sessions,
     live: live::Live,
+    auth: Auth,
+    /// Where the server listens, for messages that name a page.
+    address: OnceLock<String>,
 }
 
 fn sync_project_registry(
@@ -132,6 +138,8 @@ impl KnowledgeEngine {
             Self {
                 data_dir: abs_dir,
                 global_db: Mutex::new(global_conn),
+                auth: Auth::new(root_config.auth.clone()),
+                address: OnceLock::new(),
                 root_config: RwLock::new(root_config),
                 projects: RwLock::new(projects),
                 slug_to_id: RwLock::new(slug_to_id),
@@ -185,6 +193,10 @@ impl KnowledgeEngine {
 
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
+    }
+
+    pub fn auth(&self) -> &Auth {
+        &self.auth
     }
 
     pub async fn root_config(&self) -> RootConfig {
@@ -242,9 +254,7 @@ impl KnowledgeEngine {
             let global_conn = self.global_db.lock().await;
             sync_project_registry(&global_conn, &self.data_dir, &new_projects)?
         };
-        {
-            *self.root_config.write().await = new_root_cfg;
-        }
+        self.take_root_config(new_root_cfg).await;
         let gone: Vec<String> = {
             let mut projects = self.projects.write().await;
             let gone = projects

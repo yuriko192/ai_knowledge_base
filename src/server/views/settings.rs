@@ -1,0 +1,91 @@
+use maud::{Markup, html};
+
+use crate::engine::{Credentials, ProfileView};
+
+fn field(id: &str, label: &str, kind: &str, autocomplete: &str, required: bool) -> Markup {
+    html! {
+        div class="form-field" {
+            label for=(id) { (label) }
+            input id=(id) name=(id) type=(kind) autocomplete=(autocomplete) required[required];
+        }
+    }
+}
+
+fn profile_row(profile: &ProfileView) -> Markup {
+    let state = match profile.credentials {
+        Credentials::Saved => "Saved",
+        Credentials::Missing => "Missing",
+        Credentials::Unreadable => "Unreadable, enter them again",
+    };
+    html! {
+        tr {
+            td { (profile.name) }
+            td {
+                (profile.base_url)
+                @if profile.insecure {
+                    " " span class="badge badge-warning" { "not https" }
+                }
+            }
+            td { (profile.email.as_deref().unwrap_or_default()) }
+            td { (state) }
+            td {
+                button
+                    type="button"
+                    class="btn btn-sm"
+                    data-profile-edit=(profile.name)
+                    data-base-url=(profile.base_url)
+                    data-email=(profile.email.as_deref().unwrap_or_default())
+                { "Edit" }
+                " "
+                button type="button" class="btn btn-sm btn-danger" data-profile-delete=(profile.name) {
+                    "Delete"
+                }
+            }
+        }
+    }
+}
+
+pub fn render_settings(profiles: &[ProfileView]) -> Markup {
+    html! {
+        h1 { "Settings" }
+        section class="card settings-card" {
+            h2 { "Change Password" }
+            form class="form-stack" method="post" data-password-form {
+                div class="form-error" data-settings-error role="alert" hidden {}
+                p data-password-done hidden { "The password was changed." }
+                (field("current_password", "Current password", "password", "current-password", true))
+                (field("new_password", "New password", "password", "new-password", true))
+                (field("repeat_password", "Repeat new password", "password", "new-password", true))
+                button type="submit" class="btn btn-primary" { "Change Password" }
+            }
+        }
+        section class="card settings-card" {
+            h2 { "Confluence Profiles" }
+            @if profiles.is_empty() {
+                p { "No profiles yet." }
+            } @else {
+                table class="profile-table" {
+                    thead {
+                        tr {
+                            th { "Name" } th { "Base URL" } th { "Email" } th { "Credentials" } th {}
+                        }
+                    }
+                    tbody {
+                        @for profile in profiles {
+                            (profile_row(profile))
+                        }
+                    }
+                }
+            }
+            form class="form-stack" method="post" data-profile-form {
+                div class="form-error" data-settings-error role="alert" hidden {}
+                (field("name", "Name", "text", "off", true))
+                (field("base_url", "Base URL", "url", "off", true))
+                (field("email", "Email", "email", "off", true))
+                (field("api_token", "API token", "password", "new-password", false))
+                small { "Leave the token empty to keep the saved one while the base URL stays the same." }
+                button type="submit" class="btn btn-primary" { "Save Profile" }
+            }
+        }
+    }
+}

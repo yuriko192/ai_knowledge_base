@@ -2,7 +2,7 @@
 
 > **Source design**: [`notes.md`](../notes.md) (Section 4, and Section 10 — *Phase 5: Auth, Request Signing & Vault Encryption*)
 > **Builds on**: [`phase-1/spec.md`](../phase-1/spec.md) to [`phase-4/spec.md`](../phase-4/spec.md)
-> **Status**: Planned.
+> **Status**: Implemented.
 
 ---
 

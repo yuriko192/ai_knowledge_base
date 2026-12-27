@@ -28,6 +28,32 @@ fn icon(
     }
 }
 
+pub fn eye() -> Markup {
+    icon(
+        16,
+        Some("icon-eye"),
+        "2",
+        None,
+        html! {
+            path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z" {}
+            circle cx="12" cy="12" r="3" {}
+        },
+    )
+}
+
+pub fn eye_off() -> Markup {
+    icon(
+        16,
+        Some("icon-eye-off"),
+        "2",
+        None,
+        html! {
+            path d="M10.6 5.1A10.7 10.7 0 0 1 12 5c6.5 0 10 7 10 7a18 18 0 0 1-2.4 3.3M6.6 6.6C3.7 8.5 2 12 2 12s3.5 7 10 7a10.6 10.6 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2" {}
+            line x1="3" y1="3" x2="21" y2="21" {}
+        },
+    )
+}
+
 pub fn close() -> Markup {
     icon(
         16,

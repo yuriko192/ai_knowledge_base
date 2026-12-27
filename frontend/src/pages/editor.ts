@@ -3,6 +3,7 @@ import { markdown } from "@codemirror/lang-markdown";
 import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, keymap, placeholder } from "@codemirror/view";
 
+import { apiFetch } from "../auth/request";
 import { errorMessage, json, request, ApiError, type DraftView, type LiveState } from "../editor/api";
 import { DraftConnection, type ClosedReason } from "../editor/connection";
 import { firstVisible, hideFrontmatter } from "../editor/frontmatter";
@@ -66,13 +67,15 @@ async function initEditor(root: HTMLElement): Promise<void> {
   let closedMeanwhile: (() => void) | null = null;
   let previewTimer: number | undefined;
   const editable = new Compartment();
+  let loggedOut = false;
+  const showStatus = (text: string): void => {
+    status.textContent = loggedOut && text && text !== "Draft saved" ? "Not saved. Log in to continue." : text;
+  };
 
   const initial = await request<DraftView>(`${base}/drafts/${root.dataset.draftId}`);
 
   const connection = new DraftConnection(base, initial, {
-    status: (text) => {
-      status.textContent = text;
-    },
+    status: showStatus,
     live: (state) => showLiveNote(state),
     closed: (reason, savedId, unsent) => showClosed(reason, savedId, unsent),
     refused: (message) => showError(message),
@@ -86,7 +89,7 @@ async function initEditor(root: HTMLElement): Promise<void> {
     }
     const query = new URLSearchParams({ project_id: projectId, draft_id: connection.draftId });
     try {
-      const response = await fetch(`/api/preview?${query}`, json("POST", { content: view.state.doc.toString() }));
+      const response = await apiFetch(`/api/preview?${query}`, json("POST", { content: view.state.doc.toString() }));
       if (response.ok) {
         preview.innerHTML = await response.text();
       }
@@ -361,6 +364,22 @@ async function initEditor(root: HTMLElement): Promise<void> {
         void refreshPreview();
       }
     });
+  });
+
+  window.addEventListener("ak:logged-out", () => {
+    loggedOut = true;
+    if (connection.unsent()) {
+      showStatus("Not saved.");
+    }
+  });
+  window.addEventListener("ak:logged-in", () => {
+    loggedOut = false;
+    void connection.send();
+    connection.connect();
+    void refreshPreview();
+  });
+  window.addEventListener("ak:before-logout", (event: Event) => {
+    (event as CustomEvent<Promise<unknown>[]>).detail.push(connection.flush());
   });
 
   connection.attach(view);

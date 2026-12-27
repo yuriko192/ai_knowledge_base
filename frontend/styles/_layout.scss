@@ -373,6 +373,10 @@ html.tree-initializing {
   color: var(--text-primary);
 }
 
+.tree-doc-link.is-draft:not(.is-active) {
+  color: var(--text-muted);
+}
+
 .tree-folder-label {
   flex: 1;
   min-width: 0;

@@ -1,6 +1,7 @@
 // Keeps an open page up to date: after a new revision, the page loads its own address again and
 // replaces the parts that changed.
 
+import { requireLogin } from "./auth/dialog";
 import { LineStream } from "./stream";
 
 const RELOAD_AGAIN_MS = 5000;
@@ -166,7 +167,16 @@ export function initLive(replaced: (part: HTMLElement) => void): void {
 
   const load = async (): Promise<boolean> => {
     try {
-      const response = await fetch(window.location.href, { headers: { Accept: "text/html" }, cache: "no-store" });
+      const response = await fetch(window.location.href, {
+        headers: { Accept: "text/html" },
+        cache: "no-store",
+        redirect: "manual",
+      });
+      // A page without a session redirects to the login.
+      if (response.type === "opaqueredirect") {
+        await requireLogin();
+        return false;
+      }
       if (!response.ok && response.status !== 404) {
         return false;
       }

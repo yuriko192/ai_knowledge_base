@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, path::Path};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    config::io::{write_yaml_atomic, yaml_error_message},
+    config::io::{to_yaml, write_in_existing_dir, write_yaml_atomic, yaml_error_message},
     error::{EngineError, Result},
     path::PROJECT_CONFIG_FILE,
 };
@@ -68,7 +68,7 @@ fn default_mcp_path() -> String {
     "/mcp".to_string()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AuthConfig {
     pub kdf: String,
     pub kdf_salt_b64: String,
@@ -76,7 +76,7 @@ pub struct AuthConfig {
     pub vault_key_enc: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AuthKdfParams {
     pub m_cost_kib: u32,
     pub t_cost: u32,
@@ -122,7 +122,7 @@ pub struct ConfluenceConfig {
     #[serde(default = "default_poll_interval_seconds")]
     pub poll_interval_seconds: u64,
 
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub profiles: BTreeMap<String, ConfluenceProfileConfig>,
 }
 
@@ -215,6 +215,98 @@ pub fn save_root_config(data_dir: &Path, config: &RootConfig) -> Result<()> {
     let config_path = data_dir.join(PROJECT_CONFIG_FILE);
     config.validate(&config_path)?;
     write_yaml_atomic(&config_path, config)
+}
+
+/// The top-level blocks of the root `config.yaml` that the app is allowed to change.
+#[derive(Debug, Clone, Copy)]
+pub enum RootBlock<'a> {
+    Auth(&'a AuthConfig),
+    Confluence(&'a ConfluenceConfig),
+}
+
+impl RootBlock<'_> {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Auth(_) => "auth",
+            Self::Confluence(_) => "confluence",
+        }
+    }
+
+    fn value(self) -> serde_json::Result<serde_json::Value> {
+        match self {
+            Self::Auth(auth) => serde_json::to_value(auth),
+            Self::Confluence(confluence) => serde_json::to_value(confluence),
+        }
+    }
+}
+
+/// Edits the text of one block instead of saving the whole file, so that comments and settings
+/// unknown to this version stay.
+pub fn write_root_block(data_dir: &Path, block: RootBlock) -> Result<RootConfig> {
+    load_root_config(data_dir)?;
+    let config_path = data_dir.join(PROJECT_CONFIG_FILE);
+    let raw = std::fs::read_to_string(&config_path)
+        .map_err(|e| EngineError::io_path(config_path.display().to_string(), e))?;
+    let key = block.key();
+    let failed = || {
+        EngineError::InvalidConfig(format!(
+            "{}: could not replace the '{key}' block without changing other settings",
+            config_path.display()
+        ))
+    };
+
+    let value = block.value().map_err(|_| failed())?;
+    let text = to_yaml(&config_path, &BTreeMap::from([(key, &value)]))?;
+    let updated = replace_block(&raw, key, &text);
+
+    let mut before = settings_of(&raw).ok_or_else(failed)?;
+    let mut after = settings_of(&updated).ok_or_else(failed)?;
+    before.remove(key);
+    if after.remove(key) != Some(value) || before != after {
+        return Err(failed());
+    }
+    let config: RootConfig = serde_saphyr::from_str(&updated).map_err(|_| failed())?;
+    config.validate(&config_path)?;
+    write_in_existing_dir(&config_path, updated.as_bytes())?;
+    Ok(config)
+}
+
+fn settings_of(yaml: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
+    if yaml.lines().all(|line| {
+        let line = line.trim();
+        line.is_empty() || line.starts_with('#')
+    }) {
+        return Some(serde_json::Map::new());
+    }
+    serde_saphyr::from_str(yaml).ok()
+}
+
+fn replace_block(raw: &str, key: &str, block: &str) -> String {
+    let lines: Vec<&str> = raw.split_inclusive('\n').collect();
+    let header = format!("{key}:");
+    let Some(start) = lines.iter().position(|line| line.starts_with(&header)) else {
+        let separator = if raw.is_empty() || raw.ends_with('\n') {
+            ""
+        } else {
+            "\n"
+        };
+        return format!("{raw}{separator}{block}");
+    };
+    // Comments and blank lines after the last indented line belong to what follows.
+    let mut end = start + 1;
+    for (index, line) in lines.iter().enumerate().skip(start + 1) {
+        let content = line.trim();
+        if line.starts_with([' ', '\t']) && !content.is_empty() {
+            end = index + 1;
+        } else if !content.is_empty() && !content.starts_with('#') {
+            break;
+        }
+    }
+    format!(
+        "{}{block}{}",
+        lines[..start].concat(),
+        lines[end..].concat()
+    )
 }
 
 pub fn load_or_create_root_config(data_dir: &Path) -> Result<(RootConfig, bool)> {
@@ -334,5 +426,95 @@ confluence:
             assert!(message.contains("/config.yaml: "), "{message}");
             assert!(message.contains(reason), "{message}");
         }
+    }
+
+    fn auth_config() -> AuthConfig {
+        AuthConfig {
+            kdf: "argon2id".to_string(),
+            kdf_salt_b64: "c2FsdA==".to_string(),
+            kdf_params: AuthKdfParams {
+                m_cost_kib: 65_536,
+                t_cost: 3,
+                p_cost: 1,
+            },
+            vault_key_enc: "enc:v1:n:c".to_string(),
+        }
+    }
+
+    /// Writes the `auth` block into `yaml` and returns the file, which an error must not change.
+    fn write_auth(yaml: &str) -> Result<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(PROJECT_CONFIG_FILE);
+        std::fs::write(&file, yaml).unwrap();
+        let written = write_root_block(dir.path(), RootBlock::Auth(&auth_config()));
+        let text = std::fs::read_to_string(&file).unwrap();
+        match written {
+            Ok(config) => {
+                assert_eq!(config.auth, Some(auth_config()));
+                assert_eq!(load(&text).unwrap().auth, Some(auth_config()));
+                Ok(text)
+            }
+            Err(err) => {
+                assert_eq!(text, yaml);
+                Err(err)
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_block_is_added_at_the_end() {
+        for before in [
+            "",
+            "# only a comment\n",
+            "server:\n  port: 7000 # mine\nui:\n  theme: dark\n",
+        ] {
+            let text = write_auth(before).unwrap();
+            assert!(text.starts_with(&format!("{before}auth:\n")), "{text}");
+        }
+        let text = write_auth("server:\n  port: 7000").unwrap();
+        assert!(text.starts_with("server:\n  port: 7000\nauth:\n"), "{text}");
+    }
+
+    #[test]
+    fn only_the_replaced_block_changes() {
+        let before = "# top\nui: { theme: dark }\n";
+        let after = "\n# about the server\nserver:\n  port: 7000 # mine\n";
+        let block = "auth:\n  # lost\n  kdf: old\n\n  kdf_salt_b64: a\n  \
+                     kdf_params: { m_cost_kib: 1, t_cost: 1, p_cost: 1 }\n  vault_key_enc: b\n";
+        for block in [block, "auth: null\n"] {
+            let text = write_auth(&format!("{before}{block}{after}")).unwrap();
+            assert!(text.starts_with(&format!("{before}auth:\n")), "{text}");
+            assert!(text.ends_with(after), "{text}");
+            assert!(!text.contains("lost") && !text.contains("old"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_edited_safely_stays_as_it_is() {
+        for yaml in [
+            "server: [unclosed\n",
+            "server:\n  port: 0\n",
+            // The block is not found under this name, so a second one would be added.
+            "\"auth\": null\n",
+            "{ server: { port: 7000 } }\n",
+        ] {
+            assert!(
+                matches!(write_auth(yaml), Err(EngineError::InvalidConfig(_))),
+                "{yaml}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_user_can_read_a_written_config() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(PROJECT_CONFIG_FILE);
+        std::fs::write(&file, "server: {}\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_root_block(dir.path(), RootBlock::Auth(&auth_config())).unwrap();
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 }

@@ -7,7 +7,9 @@ use crate::{
     draft::DraftSummary,
     ordering::{ProjectEntry, ordered_children},
     server::views::{
-        components::{delete_folder_button, health_issue, inline_rename_name_heading},
+        components::{
+            delete_folder_button, health_issue, inline_rename_name_heading, new_drafts_in,
+        },
         icons,
         layout::{WebpageContext, render_webpage, render_webpage_without_banner_for},
     },
@@ -74,13 +76,15 @@ fn render_contents_section(
     summary: &DiscoveredProjectSummary,
     parent: Option<&str>,
     docs: &[DocumentRecord],
+    drafts: &[DraftSummary],
     new_doc_href: &str,
 ) -> Markup {
     let project_id = &summary.id;
     let entries = ordered_children(parent, &summary.subprojects, docs, &summary.order);
+    let new_drafts = new_drafts_in(summary, drafts, parent);
     html! {
         section class="card" {
-            @if entries.is_empty() {
+            @if entries.is_empty() && new_drafts.is_empty() {
                 div class="empty-state" {
                     h2 { "Nothing here yet" }
                     p { "Create a live Markdown document to get started." }
@@ -161,6 +165,36 @@ fn render_contents_section(
                                 }
                             }
                         }
+                        @for draft in &new_drafts {
+                            @let href = format!("/projects/{project_id}/drafts/{}/edit", draft.draft_id);
+                            tr class="clickable-row is-draft" data-href=(href) {
+                                td {
+                                    div class="entry-cell" {
+                                        span class="entry-drag-handle is-placeholder" aria-hidden="true" { "⠿" }
+                                        (icons::document())
+                                        div class="doc-title-cell" {
+                                            span {
+                                                a href=(href) { strong { (draft.file_name()) } }
+                                                " "
+                                                span class="badge badge-neutral" { "Draft" }
+                                            }
+                                            span class="doc-path mono" { (draft.rel_path) }
+                                        }
+                                    }
+                                }
+                                td {}
+                                td {
+                                    time
+                                        class="doc-updated"
+                                        data-relative-time
+                                        datetime=(draft.updated_at)
+                                        title=(draft.updated_at)
+                                    {
+                                        (draft.updated_at)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -173,37 +207,6 @@ fn drafts_of<'a>(webpage: &'a WebpageContext, project_id: &str) -> &'a [DraftSum
         .project_drafts
         .get(project_id)
         .map_or(&[], Vec::as_slice)
-}
-
-/// Drafts of new documents have no file yet, so this is the only way back to them.
-fn render_unpublished_drafts(
-    project_id: &str,
-    drafts: &[DraftSummary],
-    folder: Option<&str>,
-) -> Markup {
-    let unpublished: Vec<&DraftSummary> = drafts
-        .iter()
-        .filter(|d| d.document_id.is_none())
-        .filter(|d| folder.is_none_or(|folder| d.rel_path.starts_with(&format!("{folder}/"))))
-        .collect();
-    html! {
-        @if !unpublished.is_empty() {
-            section class="card" {
-                h2 class="section-title" { "Unpublished Drafts" }
-                ul class="draft-list" {
-                    @for draft in unpublished {
-                        li {
-                            a href=(format!("/projects/{project_id}/drafts/{}/edit", draft.draft_id)) {
-                                code class="mono" { (draft.rel_path) }
-                            }
-                            " "
-                            time data-relative-time datetime=(draft.updated_at) { (draft.updated_at) }
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 pub fn render_project_overview(
@@ -271,8 +274,7 @@ pub fn render_project_overview(
             }
         }
 
-        (render_contents_section(summary, None, docs, &new_doc_href))
-        (render_unpublished_drafts(project_id, drafts_of(webpage, project_id), None))
+        (render_contents_section(summary, None, docs, drafts_of(webpage, project_id), &new_doc_href))
     };
 
     render_webpage(webpage, content)
@@ -339,8 +341,7 @@ pub fn render_subproject_overview(
             }
         }
 
-        (render_contents_section(summary, Some(&subproject.id), docs, &new_doc_href))
-        (render_unpublished_drafts(project_id, drafts_of(webpage, project_id), Some(&subproject.relative_path)))
+        (render_contents_section(summary, Some(&subproject.id), docs, drafts_of(webpage, project_id), &new_doc_href))
     };
 
     render_webpage(webpage, content)

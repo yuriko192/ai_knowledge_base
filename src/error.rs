@@ -2,7 +2,7 @@ use std::path::Path;
 
 use axum::{
     Json,
-    http::StatusCode,
+    http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde::Serialize;
@@ -68,6 +68,30 @@ pub enum EngineError {
 
     #[error("Already exists: {0}")]
     AlreadyExists(String),
+
+    #[error("Log in to continue")]
+    LoginRequired,
+
+    #[error("The vault is locked")]
+    VaultLocked,
+
+    #[error("Wrong password")]
+    WrongPassword,
+
+    #[error("The request signature is invalid")]
+    InvalidSignature,
+
+    #[error("The clock of this device differs too much from the server")]
+    ClockSkew { server_time: i64 },
+
+    #[error("No password is set")]
+    SetupRequired,
+
+    #[error("The profile is used by these projects: {}", .0.join(", "))]
+    ProfileInUse(Vec<String>),
+
+    #[error("Too many wrong passwords. Try again in {retry_after_secs} seconds.")]
+    TooManyAttempts { retry_after_secs: u64 },
 
     #[error("Unsupported database schema version {found} (supported up to {supported})")]
     UnsupportedSchemaVersion { found: i64, supported: i64 },
@@ -176,6 +200,13 @@ impl EngineError {
             Self::UnsupportedContentType => "UNSUPPORTED_MEDIA_TYPE",
             Self::ProjectUnhealthy { .. } => "PROJECT_UNHEALTHY",
             Self::AlreadyExists(_) => "ALREADY_EXISTS",
+            Self::LoginRequired | Self::VaultLocked => "LOGIN_REQUIRED",
+            Self::WrongPassword => "WRONG_PASSWORD",
+            Self::InvalidSignature => "INVALID_SIGNATURE",
+            Self::ClockSkew { .. } => "CLOCK_SKEW",
+            Self::SetupRequired => "SETUP_REQUIRED",
+            Self::ProfileInUse(_) => "PROFILE_IN_USE",
+            Self::TooManyAttempts { .. } => "TOO_MANY_ATTEMPTS",
             Self::UnsupportedSchemaVersion { .. }
             | Self::DatabaseCorruption(_)
             | Self::BlobIntegrityError(_) => "STORAGE_CORRUPTION",
@@ -204,7 +235,14 @@ impl EngineError {
             Self::ProjectUnhealthy { .. } | Self::DatabaseUnavailable(_) => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
-            Self::AlreadyExists(_) => StatusCode::CONFLICT,
+            Self::AlreadyExists(_) | Self::SetupRequired | Self::ProfileInUse(_) => {
+                StatusCode::CONFLICT
+            }
+            Self::LoginRequired | Self::VaultLocked | Self::WrongPassword => {
+                StatusCode::UNAUTHORIZED
+            }
+            Self::InvalidSignature | Self::ClockSkew { .. } => StatusCode::FORBIDDEN,
+            Self::TooManyAttempts { .. } => StatusCode::TOO_MANY_REQUESTS,
             Self::UnsupportedSchemaVersion { .. }
             | Self::DatabaseCorruption(_)
             | Self::BlobIntegrityError(_)
@@ -231,7 +269,15 @@ impl EngineError {
             Self::AlreadyExists(_)
             | Self::StaleVersion { .. }
             | Self::WriteInProgress
-            | Self::DraftExists(_) => 4,
+            | Self::DraftExists(_)
+            | Self::SetupRequired
+            | Self::ProfileInUse(_) => 4,
+            Self::LoginRequired
+            | Self::VaultLocked
+            | Self::WrongPassword
+            | Self::InvalidSignature
+            | Self::ClockSkew { .. }
+            | Self::TooManyAttempts { .. } => 1,
             Self::ProjectUnhealthy { .. } => 5,
             Self::UnsupportedSchemaVersion { .. }
             | Self::DatabaseCorruption(_)
@@ -265,6 +311,13 @@ impl IntoResponse for EngineError {
                 current_hash,
                 ..
             } => Some(serde_json::json!({ "reason": reason, "current_hash": current_hash })),
+            Self::ClockSkew { server_time } => {
+                Some(serde_json::json!({ "server_time": server_time }))
+            }
+            _ => None,
+        };
+        let retry_after = match &self {
+            Self::TooManyAttempts { retry_after_secs } => Some(*retry_after_secs),
             _ => None,
         };
         let body = ApiErrorBody {
@@ -274,7 +327,13 @@ impl IntoResponse for EngineError {
                 details,
             },
         };
-        (status, Json(body)).into_response()
+        let mut response = (status, Json(body)).into_response();
+        if let Some(seconds) = retry_after {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, seconds.into());
+        }
+        response
     }
 }
 
@@ -314,6 +373,24 @@ mod tests {
                 503,
             ),
             (EngineError::AlreadyExists(text()), "ALREADY_EXISTS", 409),
+            (EngineError::LoginRequired, "LOGIN_REQUIRED", 401),
+            (EngineError::VaultLocked, "LOGIN_REQUIRED", 401),
+            (EngineError::WrongPassword, "WRONG_PASSWORD", 401),
+            (EngineError::InvalidSignature, "INVALID_SIGNATURE", 403),
+            (EngineError::ClockSkew { server_time: 1 }, "CLOCK_SKEW", 403),
+            (EngineError::SetupRequired, "SETUP_REQUIRED", 409),
+            (
+                EngineError::ProfileInUse(vec![text()]),
+                "PROFILE_IN_USE",
+                409,
+            ),
+            (
+                EngineError::TooManyAttempts {
+                    retry_after_secs: 1,
+                },
+                "TOO_MANY_ATTEMPTS",
+                429,
+            ),
             (
                 EngineError::UnsupportedSchemaVersion {
                     found: 3,

@@ -3,6 +3,7 @@ use maud::{Markup, PreEscaped, html};
 use crate::{
     discovery::{DiscoveredProjectSummary, HealthIssue, IssueSeverity, RecoveryAction},
     document::DocumentRecord,
+    draft::DraftSummary,
     markdown::{RenderWarning, RenderedMarkdown},
     ordering::{ProjectEntry, ordered_children},
     server::views::icons,
@@ -165,11 +166,37 @@ pub fn render_preview_fragment(rendered: &RenderedMarkdown) -> Markup {
     }
 }
 
+/// The drafts of new documents directly inside `parent`. A draft whose folder does not exist yet
+/// belongs to the nearest folder that does, so it is never hidden.
+pub fn new_drafts_in<'a>(
+    project: &DiscoveredProjectSummary,
+    drafts: &'a [DraftSummary],
+    parent: Option<&str>,
+) -> Vec<&'a DraftSummary> {
+    drafts
+        .iter()
+        .filter(|d| d.document_id.is_none())
+        .filter(|d| {
+            let folder = project
+                .subprojects
+                .iter()
+                .filter(|s| {
+                    d.rel_path
+                        .strip_prefix(&s.relative_path)
+                        .is_some_and(|rest| rest.starts_with('/'))
+                })
+                .max_by_key(|s| s.relative_path.len());
+            folder.map(|s| s.id.as_str()) == parent
+        })
+        .collect()
+}
+
 /// Renders the entries directly inside `parent` (`None` for the project root), recursing into
 /// subprojects.
 pub fn sidebar_entry_tree(
     project: &DiscoveredProjectSummary,
     docs: &[DocumentRecord],
+    drafts: &[DraftSummary],
     parent: Option<&str>,
     active_subproject_id: Option<&str>,
     active_doc_id: Option<&str>,
@@ -224,10 +251,26 @@ pub fn sidebar_entry_tree(
                                     }
                                     div class="tree-children" data-tree-panel=(node_key) {
                                         div class="tree-children-inner" {
-                                            (sidebar_entry_tree(project, docs, Some(&sub.id), active_subproject_id, active_doc_id))
+                                            (sidebar_entry_tree(project, docs, drafts, Some(&sub.id), active_subproject_id, active_doc_id))
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+            @for draft in new_drafts_in(project, drafts, parent) {
+                li {
+                    div class="tree-item-slot" {
+                        div class="tree-item-slot-inner" {
+                            a
+                                href=(format!("/projects/{project_id}/drafts/{}/edit", draft.draft_id))
+                                class=(if active_doc_id == Some(draft.draft_id.as_str()) { "tree-doc-link is-draft is-active" } else { "tree-doc-link is-draft" })
+                                title=(format!("{} (draft)", draft.rel_path))
+                                draggable="false"
+                            {
+                                span class="tree-item-label" { (draft.file_name()) }
                             }
                         }
                     }

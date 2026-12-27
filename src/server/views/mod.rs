@@ -1,3 +1,4 @@
+pub mod auth;
 pub mod components;
 pub mod dashboard;
 pub mod document;
@@ -6,3 +7,4 @@ pub mod history;
 pub mod icons;
 pub mod layout;
 pub mod project;
+pub mod settings;

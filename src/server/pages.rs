@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use axum::{
     extract::{Path, Query, Request, State},
     middleware::Next,
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Redirect, Response},
 };
 use serde::Deserialize;
 
@@ -14,14 +14,16 @@ use crate::{
         links::render_document_html,
         server::AppState,
         views::{
+            auth::{render_login, render_setup},
             dashboard::render_dashboard,
             document::{render_document_view, render_new_document},
             error::{render_error_page, render_missing_document_page},
-            layout::{Breadcrumb, WebpageContext},
+            layout::{Breadcrumb, WebpageContext, render_webpage},
             project::{
                 render_project_error, render_project_overview, render_project_settings,
                 render_subproject_overview,
             },
+            settings::render_settings,
         },
     },
 };
@@ -75,6 +77,7 @@ pub(super) async fn build_webpage_with_assets(
         .unwrap_or_else(|_| state.engine.revision());
     let projects = state.engine.list_project_summaries().await;
     let mut project_docs = BTreeMap::new();
+    let mut project_drafts = BTreeMap::new();
     for p in &projects {
         if p.health != ProjectHealth::Error {
             // The sidebar of every page lists every project, so one failure must not break it.
@@ -87,6 +90,15 @@ pub(super) async fn build_webpage_with_assets(
                     Vec::new()
                 });
             project_docs.insert(p.id.clone(), docs);
+            let drafts = state
+                .engine
+                .list_draft_summaries(&p.slug)
+                .await
+                .unwrap_or_else(|err| {
+                    tracing::warn!(project = %p.slug, error = %err, "could not list drafts");
+                    Vec::new()
+                });
+            project_drafts.insert(p.id.clone(), drafts);
         }
     }
     let active_project_id = active_project
@@ -104,29 +116,12 @@ pub(super) async fn build_webpage_with_assets(
         active_subproject_id: None,
         active_doc_id: active_doc_id.map(ToString::to_string),
         project_docs,
-        project_drafts: BTreeMap::new(),
+        project_drafts,
         confluence_profiles,
         revision,
         notices: state.engine.notices(),
         fixed_content: false,
     }
-}
-
-/// Adds the drafts of one project to a page that lists them.
-async fn load_drafts(
-    state: &AppState,
-    webpage: &mut WebpageContext,
-    project: &DiscoveredProjectSummary,
-) {
-    let drafts = state
-        .engine
-        .list_draft_summaries(&project.slug)
-        .await
-        .unwrap_or_else(|err| {
-            tracing::warn!(project = %project.slug, error = %err, "could not list drafts");
-            Vec::new()
-        });
-    webpage.project_drafts.insert(project.id.clone(), drafts);
 }
 
 pub async fn dashboard(State(state): State<AppState>) -> Response {
@@ -213,7 +208,7 @@ pub async fn project_overview(
     };
 
     let breadcrumbs = vec![Breadcrumb::current(&summary.name)];
-    let mut webpage = build_webpage_with_assets(
+    let webpage = build_webpage_with_assets(
         &state,
         Some(&slug),
         None,
@@ -228,7 +223,6 @@ pub async fn project_overview(
         return render_project_error(&webpage, &summary).into_response();
     }
 
-    load_drafts(&state, &mut webpage, &summary).await;
     let project_path = project_display_path(&state, &slug);
 
     let docs = match state.engine.list_documents(&slug, None, false).await {
@@ -314,7 +308,6 @@ pub async fn subproject_overview(
     )
     .await;
     webpage.active_subproject_id = Some(subproject.id.clone());
-    load_drafts(&state, &mut webpage, &summary).await;
 
     let project_path = project_display_path(&state, &slug);
     let sub_path = &subproject.relative_path;
@@ -370,7 +363,7 @@ pub async fn project_settings(
         Breadcrumb::link(&summary.name, format!("/projects/{project_id}")),
         Breadcrumb::current("Settings"),
     ];
-    let mut webpage = build_webpage_with_assets(
+    let webpage = build_webpage_with_assets(
         &state,
         Some(&slug),
         None,
@@ -390,7 +383,6 @@ pub async fn project_settings(
         Err(err) => return (err.status_code(), render_error_page(&webpage, &err)).into_response(),
     };
 
-    load_drafts(&state, &mut webpage, &summary).await;
     let project_path = project_display_path(&state, &slug);
     let config_path = format!("{project_path}/config.yaml");
     render_project_settings(&webpage, &summary, &config, &config_path).into_response()
@@ -565,4 +557,80 @@ pub async fn document_view(
         Err(err) => return (err.status_code(), render_error_page(&webpage, &err)).into_response(),
     };
     render_document_view(&webpage, &summary, &doc, &rendered, draft.as_ref()).into_response()
+}
+
+pub async fn setup_page(State(state): State<AppState>) -> Response {
+    if state.engine.auth().has_password() {
+        return Redirect::to("/login").into_response();
+    }
+    render_setup().into_response()
+}
+
+#[derive(Deserialize)]
+pub struct LoginQuery {
+    next: Option<String>,
+}
+
+/// Only an address inside the app, so that a link cannot lead to another website.
+fn local_next(next: Option<&str>) -> &str {
+    next.filter(|next| {
+        next.starts_with('/')
+            && !next[1..].starts_with(['/', '\\'])
+            // A browser drops tabs and line breaks, which would bring two slashes together.
+            && !next.contains(char::is_control)
+    })
+    .unwrap_or("/")
+}
+
+pub async fn login_page(
+    State(state): State<AppState>,
+    Query(query): Query<LoginQuery>,
+) -> Response {
+    if !state.engine.auth().has_password() {
+        return Redirect::to("/setup").into_response();
+    }
+    render_login(local_next(query.next.as_deref())).into_response()
+}
+
+pub async fn settings_page(State(state): State<AppState>) -> Result<Response, EngineError> {
+    // Locked between the check of the session and here.
+    let profiles = state.engine.confluence_profiles().await?;
+    let webpage = build_webpage_with_assets(
+        &state,
+        None,
+        None,
+        vec![
+            Breadcrumb::link("Projects", "/"),
+            Breadcrumb::current("Settings"),
+        ],
+        "Settings",
+        vec!["/static/pages/settings.css"],
+        vec!["/static/pages/settings.js"],
+    )
+    .await;
+    Ok(render_webpage(&webpage, render_settings(&profiles)).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::local_next;
+
+    #[test]
+    fn the_login_leads_only_to_a_page_of_the_app() {
+        for local in ["/", "/projects/a/doc/b?x=1", "/a//b"] {
+            assert_eq!(local_next(Some(local)), local);
+        }
+        for foreign in [
+            "",
+            "//example.com",
+            "/\\example.com",
+            "/\t/example.com",
+            "/\n/example.com",
+            "https://example.com",
+            "javascript:alert(1)",
+        ] {
+            assert_eq!(local_next(Some(foreign)), "/", "{foreign:?}");
+        }
+        assert_eq!(local_next(None), "/");
+    }
 }

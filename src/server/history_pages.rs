@@ -139,7 +139,7 @@ async fn editor(state: &AppState, project: &Project, view: DraftView) -> Markup 
     let webpage = page(
         state,
         project,
-        draft.document_id.as_deref(),
+        Some(draft.document_id.as_deref().unwrap_or(&draft.draft_id)),
         breadcrumbs,
         &format!("Edit {name}"),
         true,

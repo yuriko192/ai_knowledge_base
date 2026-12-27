@@ -315,6 +315,37 @@
   }
 }
 
+.password-input {
+  position: relative;
+
+  input {
+    padding-right: 36px;
+  }
+}
+
+.password-reveal {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  display: inline-flex;
+  padding: 5px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transform: translateY(-50%);
+
+  &:hover {
+    color: var(--text-primary);
+  }
+
+  &[aria-pressed="false"] .icon-eye-off,
+  &[aria-pressed="true"] .icon-eye {
+    display: none;
+  }
+}
+
 .form-actions {
   display: flex;
   align-items: center;

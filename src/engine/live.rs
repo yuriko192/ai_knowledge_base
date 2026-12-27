@@ -105,7 +105,17 @@ impl KnowledgeEngine {
         };
         // A project that is not loaded has no history to read.
         let head = self.head(slug).await.unwrap_or_default();
+        // Only what a page lists, so that typing in a draft does not refresh every page.
+        let new_drafts: Vec<(String, String)> = self
+            .list_draft_summaries(slug)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|draft| draft.document_id.is_none())
+            .map(|draft| (draft.draft_id, draft.rel_path))
+            .collect();
         let shown = (
+            new_drafts,
             head,
             summary.name,
             summary.health,
@@ -211,7 +221,7 @@ impl KnowledgeEngine {
         let _recovery_guard = self.recovery_lock.lock().await;
         match load_root_config(self.data_dir()) {
             Ok(config) => {
-                *self.root_config.write().await = config;
+                self.take_root_config(config).await;
                 self.set_config_problem(None);
                 Ok(())
             }
@@ -583,6 +593,25 @@ mod tests {
         f.type_text(&draft, "?").await;
         let discard = async || drop(f.engine.discard_draft("proj", &draft).await.unwrap());
         assert!(!f.publishes(discard()).await);
+    }
+
+    #[tokio::test]
+    async fn a_draft_of_a_new_document_publishes_when_it_appears_and_goes() {
+        let f = Fixture::new().await;
+        let create = async || {
+            let view = f.engine.create_new_draft("proj", "new.md").await.unwrap();
+            view.draft.draft_id
+        };
+        assert!(f.publishes(async { drop(create().await) }).await);
+        let draft = f.engine.list_draft_summaries("proj").await.unwrap()[0]
+            .draft_id
+            .clone();
+        assert!(
+            !f.publishes(async { drop(f.type_text(&draft, "!").await) })
+                .await
+        );
+        let discard = async || drop(f.engine.discard_draft("proj", &draft).await.unwrap());
+        assert!(f.publishes(discard()).await);
     }
 
     #[tokio::test]

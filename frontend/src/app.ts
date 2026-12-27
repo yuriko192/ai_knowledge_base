@@ -1,8 +1,15 @@
 import htmx from "htmx.org";
 
+import { initLoginDialog } from "./auth/dialog";
+import { signedFetch } from "./auth/fetch";
+import { initHtmxSigning } from "./auth/htmx";
+import { initAccountMenu } from "./auth/menu";
 import { initLive } from "./live";
 
 window.htmx = htmx;
+// Page scripts run after this file, and HTMX can send a request before `DOMContentLoaded` ends.
+window.akFetch = signedFetch;
+initHtmxSigning();
 
 const SIDEBAR_COLLAPSED_KEY = "ai_knowledge_sidebar_collapsed";
 const SIDEBAR_TREE_COLLAPSED_KEY = "ai_knowledge_sidebar_tree_collapsed";
@@ -627,7 +634,7 @@ async function saveOrder(project: string, parent: string, paths: string[]): Prom
   const key = `${project}/${parent}`;
   let failure: string;
   try {
-    const response = await fetch(`/api/projects/${encodeURIComponent(project)}/order`, {
+    const response = await signedFetch(`/api/projects/${encodeURIComponent(project)}/order`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ parent, paths }),
@@ -847,6 +854,8 @@ document.addEventListener("DOMContentLoaded", () => {
   initInlineRename(document);
   initHtmxErrorFeedback();
   initConfirmDialog();
+  initLoginDialog();
+  initAccountMenu(showToast);
   updateRelativeTimestamps(document);
   initLive(initReplaced);
 });

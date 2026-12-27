@@ -111,6 +111,12 @@ pub struct DraftSummary {
     pub updated_at: String,
 }
 
+impl DraftSummary {
+    pub fn file_name(&self) -> &str {
+        self.rel_path.rsplit('/').next().unwrap_or(&self.rel_path)
+    }
+}
+
 /// The same drafts as `list_visible`, in the same order.
 pub fn list_visible_summaries(conn: &Connection) -> Result<Vec<DraftSummary>> {
     let drafts = conn

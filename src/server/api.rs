@@ -178,14 +178,12 @@ fn hex_val(b: u8) -> Option<u8> {
 pub struct HealthResponse {
     pub status: &'static str,
     pub version: &'static str,
-    pub data_dir: String,
 }
 
-pub async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
+pub async fn health() -> Json<HealthResponse> {
     Json(HealthResponse {
         status: "ok",
         version: env!("CARGO_PKG_VERSION"),
-        data_dir: state.engine.data_dir().display().to_string(),
     })
 }
 

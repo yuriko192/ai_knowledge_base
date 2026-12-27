@@ -1,3 +1,5 @@
+import { apiFetch } from "../auth/request";
+
 export interface ApiFailure {
   status: number;
   message: string;
@@ -32,7 +34,7 @@ export interface DraftView {
 }
 
 export async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
-  const response = await fetch(url, init);
+  const response = await apiFetch(url, init);
   const text = await response.text();
   if (!response.ok) {
     let failure: ApiFailure = { status: response.status, message: `Request failed (${response.status})` };

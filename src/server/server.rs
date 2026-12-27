@@ -3,6 +3,7 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 use axum::{
     Router,
     extract::DefaultBodyLimit,
+    http::StatusCode,
     middleware,
     routing::{delete, get, post, put},
 };
@@ -13,7 +14,7 @@ use crate::{
     attachment::MAX_ATTACHMENT_BYTES,
     engine::KnowledgeEngine,
     error::{EngineError, Result},
-    server::{api, assets, draft_api, history_pages, pages},
+    server::{api, assets, auth_api, draft_api, guard, history_pages, pages, settings_api},
     trash,
     watcher::watch_data_dir,
 };
@@ -24,6 +25,8 @@ const MAX_BODY_BYTES: usize = MAX_ATTACHMENT_BYTES as usize;
 #[derive(Clone)]
 pub struct AppState {
     pub engine: Arc<KnowledgeEngine>,
+    /// The port that the server listens on. It is part of the name of the session cookie.
+    pub port: u16,
 }
 
 pub fn build_router(state: AppState) -> Router {
@@ -32,14 +35,25 @@ pub fn build_router(state: AppState) -> Router {
         .route("/health", get(api::health))
         .route("/static/{*path}", get(assets::serve_static))
         .merge(page_router(state.clone()))
-        .merge(api_router())
+        .merge(api_router(state.clone()))
         .with_state(state)
 }
 
 // Server-rendered HTML pages (Maud)
 fn page_router(state: AppState) -> Router<AppState> {
-    Router::new()
+    let open = Router::new()
+        .route("/setup", get(pages::setup_page))
+        .route("/login", get(pages::login_page))
+        .route_layer(middleware::from_fn(guard::page_headers));
+    let files = Router::new()
+        .route(
+            "/projects/{project_id}/assets/{*path}",
+            get(assets::serve_attachment),
+        )
+        .route_layer(middleware::from_fn_with_state(state.clone(), guard::file));
+    let pages = Router::new()
         .route("/", get(pages::dashboard))
+        .route("/settings", get(pages::settings_page))
         .nest(
             "/projects/{project_id}",
             Router::new()
@@ -63,25 +77,45 @@ fn page_router(state: AppState) -> Router<AppState> {
                 .route(
                     "/commits/{commit_hash}/revert",
                     get(history_pages::revert_preview),
-                )
-                .route("/assets/{*path}", get(assets::serve_attachment)),
+                ),
         )
-        .route_layer(middleware::from_fn_with_state(state, pages::with_revision))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            pages::with_revision,
+        ))
+        .route_layer(middleware::from_fn_with_state(state, guard::page));
+    open.merge(files).merge(pages)
 }
 
-// API & HTMX endpoints (Phase 5 wraps /api/* with Cookie + Ed25519 signing)
-fn api_router() -> Router<AppState> {
-    Router::new().nest(
-        "/api",
-        Router::new()
-            .route("/system/projects", get(api::list_projects))
-            .route("/system/projects/refresh", post(api::refresh_projects))
-            .route("/events", get(api::events))
-            .route("/preview", post(api::preview_markdown))
-            .route("/projects", post(api::create_project))
-            .merge(project_router())
-            .layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
-    )
+// API & HTMX endpoints. A new route belongs in `signed`, which also covers unknown addresses.
+fn api_router(state: AppState) -> Router<AppState> {
+    let unsigned = Router::new()
+        .route("/auth/setup", post(auth_api::setup))
+        .route("/auth/login", post(auth_api::login))
+        .route("/auth/session-key", post(auth_api::session_key))
+        .layer(middleware::from_fn(guard::unsigned));
+    let signed = Router::new()
+        .route("/auth/logout", post(auth_api::logout))
+        .route("/auth/lock", post(auth_api::lock))
+        .route("/auth/password", put(auth_api::change_password))
+        .route(
+            "/settings/confluence/profiles",
+            get(settings_api::list_profiles),
+        )
+        .route(
+            "/settings/confluence/profiles/{name}",
+            put(settings_api::save_profile).delete(settings_api::delete_profile),
+        )
+        .route("/system/projects", get(api::list_projects))
+        .route("/system/projects/refresh", post(api::refresh_projects))
+        .route("/events", get(api::events))
+        .route("/preview", post(api::preview_markdown))
+        .route("/projects", post(api::create_project))
+        .merge(project_router())
+        .fallback(|| async { StatusCode::NOT_FOUND })
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(middleware::from_fn_with_state(state, guard::signed));
+    Router::new().nest("/api", signed.merge(unsigned))
 }
 
 fn project_router() -> Router<AppState> {
@@ -151,13 +185,19 @@ pub async fn run_server(engine: Arc<KnowledgeEngine>, host: &str, port: u16) -> 
     tokio::spawn(erase_old_trash_daily(engine.data_dir().to_path_buf()));
     tokio::spawn(watch_data_dir(Arc::clone(&engine)));
     let streams = Arc::clone(&engine);
-    let app = build_router(AppState { engine });
     let listener = TcpListener::bind(addr).await?;
     let local_addr = listener.local_addr()?;
+    engine.set_address(local_addr.to_string());
+    engine.warn_if_no_password();
+    let app = build_router(AppState {
+        engine,
+        port: local_addr.port(),
+    });
 
     tracing::info!(url = %format!("http://{local_addr}"), "ai_knowledge server listening");
     println!("ai_knowledge listening on http://{local_addr}");
 
+    let app = app.into_make_service_with_connect_info::<SocketAddr>();
     axum::serve(listener, app)
         // An open stream would keep the server from shutting down.
         .with_graceful_shutdown(async move {
@@ -212,9 +252,13 @@ async fn shutdown_signal() {
 mod tests {
     use std::io::{Read, Write};
 
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use ed25519_dalek::{Signer, SigningKey};
     use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
 
     use super::*;
+    use crate::auth::vault;
 
     struct Reply {
         status: u16,
@@ -244,6 +288,12 @@ mod tests {
         engine: Arc<KnowledgeEngine>,
         addr: SocketAddr,
         project: String,
+        cookie: String,
+        key_id: String,
+    }
+
+    fn signing_key() -> SigningKey {
+        SigningKey::from_bytes(&[7; 32])
     }
 
     impl TestServer {
@@ -256,21 +306,62 @@ mod tests {
                 .unwrap()
                 .id;
             let engine = Arc::new(engine);
-            let app = build_router(AppState {
-                engine: Arc::clone(&engine),
-            });
+            let public_key = STANDARD.encode(signing_key().verifying_key().to_bytes());
+            let session = engine
+                .setup_password("correct horse battery".to_string().into(), &public_key)
+                .await
+                .unwrap();
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
+            let app = build_router(AppState {
+                engine: Arc::clone(&engine),
+                port: addr.port(),
+            })
+            .into_make_service_with_connect_info::<SocketAddr>();
             tokio::spawn(async move { axum::serve(listener, app).await });
             Self {
                 dir,
                 engine,
                 addr,
                 project,
+                cookie: session.cookie,
+                key_id: session.key.key_id,
             }
         }
 
+        /// The headers that a logged-in browser adds.
+        fn signed(&self, method: &str, path: &str, body: &str) -> String {
+            let timestamp = Timestamp::now().as_millisecond();
+            let nonce = STANDARD.encode(vault::random::<16>().unwrap());
+            let hash: String = Sha256::digest(body.as_bytes())
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            let text = format!("ak-v1\n{method}\n{path}\n{timestamp}\n{nonce}\n{hash}");
+            let signature = STANDARD.encode(signing_key().sign(text.as_bytes()).to_bytes());
+            format!(
+                "Origin: http://x\r\nCookie: ak_session_{}={}\r\nX-Key-Id: {}\r\nX-Timestamp: {timestamp}\r\n\
+                 X-Nonce: {nonce}\r\nX-Content-SHA256: {hash}\r\nX-Signature: {signature}\r\n",
+                self.addr.port(),
+                self.cookie,
+                self.key_id,
+            )
+        }
+
         async fn send(&self, method: &str, path: &str, headers: &str, body: &str) -> Reply {
+            let signed = self.signed(method, path, body);
+            self.send_unsigned(method, path, &format!("{signed}{headers}"), body)
+                .await
+        }
+
+        /// Sends only the given headers.
+        async fn send_unsigned(
+            &self,
+            method: &str,
+            path: &str,
+            headers: &str,
+            body: &str,
+        ) -> Reply {
             let addr = self.addr;
             let length = body.len();
             let request = format!(
@@ -295,6 +386,23 @@ mod tests {
 
         async fn get(&self, path: &str) -> Reply {
             self.send("GET", path, "", "").await
+        }
+
+        fn cookie_header(&self) -> String {
+            format!(
+                "Cookie: ak_session_{}={}\r\n",
+                self.addr.port(),
+                self.cookie
+            )
+        }
+
+        /// Setup or login with the key of `signing_key`.
+        async fn authenticate(&self, action: &str, password: &str) -> Reply {
+            let public_key = STANDARD.encode(signing_key().verifying_key().to_bytes());
+            let body = json!({ "password": password, "public_key": public_key }).to_string();
+            let headers = "Origin: http://x\r\nContent-Type: application/json\r\n";
+            self.send_unsigned("POST", &format!("/api/auth/{action}"), headers, &body)
+                .await
         }
 
         async fn json(&self, method: &str, path: &str, body: Value) -> Reply {
@@ -324,14 +432,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn health_reports_the_version_and_data_dir() {
+    async fn health_reports_the_version() {
         let s = TestServer::start().await;
         let reply = s.get("/health").await;
         assert_eq!(reply.status, 200);
-        let data_dir = s.dir.path().canonicalize().unwrap();
         assert_eq!(
             reply.json(),
-            json!({ "status": "ok", "version": env!("CARGO_PKG_VERSION"), "data_dir": data_dir })
+            json!({ "status": "ok", "version": env!("CARGO_PKG_VERSION") })
         );
         assert_eq!(s.get("/static/missing.js").await.status, 404);
     }
@@ -1053,7 +1160,7 @@ mod tests {
         let new = s.htmx("POST", &s.api("/drafts"), form).await;
         let editor = new.header("hx-redirect").unwrap().to_string();
         assert!(s.get(&editor).await.body.contains("data-editor-filename"));
-        assert!(s.get(&s.page("")).await.body.contains("Unpublished Drafts"));
+        assert!(s.get(&s.page("")).await.body.contains(">Draft</span>"));
 
         let commit = doc["commit_hash"].as_str().unwrap();
         for (path, text) in [
@@ -1317,9 +1424,10 @@ mod tests {
         let s = TestServer::start().await;
         let open = async |revision: &str| {
             let mut socket = tokio::net::TcpStream::connect(s.addr).await.unwrap();
-            let request = format!(
-                "GET /api/events?revision={revision} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
-            );
+            let path = format!("/api/events?revision={revision}");
+            let signed = s.signed("GET", &path, "");
+            let request =
+                format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{signed}\r\n");
             socket.write_all(request.as_bytes()).await.unwrap();
             BufReader::new(socket)
         };
@@ -1467,5 +1575,344 @@ mod tests {
         assert_eq!(page.status, 404);
         live_hash(&page.body, "sidebar");
         assert!(!page.body.contains(&link));
+    }
+
+    #[tokio::test]
+    async fn every_api_route_needs_a_session_and_a_signature() {
+        let s = TestServer::start().await;
+        let project = |rest: &str| format!("/api/projects/p{rest}");
+        let routes = [
+            ("POST", "/api/auth/logout".to_string()),
+            ("POST", "/api/auth/lock".to_string()),
+            ("PUT", "/api/auth/password".to_string()),
+            ("GET", "/api/settings/confluence/profiles".to_string()),
+            ("PUT", "/api/settings/confluence/profiles/a".to_string()),
+            ("DELETE", "/api/settings/confluence/profiles/a".to_string()),
+            ("GET", "/api/system/projects".to_string()),
+            ("POST", "/api/system/projects/refresh".to_string()),
+            ("GET", "/api/events".to_string()),
+            ("POST", "/api/preview".to_string()),
+            ("POST", "/api/projects".to_string()),
+            ("DELETE", project("")),
+            ("POST", project("/recover")),
+            ("DELETE", project("/subprojects/s")),
+            ("PUT", project("/config")),
+            ("POST", project("/rename")),
+            ("POST", project("/subprojects")),
+            ("POST", project("/subprojects/rename")),
+            ("PUT", project("/order")),
+            ("GET", project("/documents")),
+            ("POST", project("/documents")),
+            ("GET", project("/documents/d")),
+            ("PUT", project("/documents/d")),
+            ("DELETE", project("/documents/d")),
+            ("POST", project("/documents/d/rename")),
+            ("POST", project("/documents/d/move")),
+            ("GET", project("/documents/d/history")),
+            ("POST", project("/documents/d/restore")),
+            ("GET", project("/commits")),
+            ("GET", project("/commits/c")),
+            ("POST", project("/commits/c/revert")),
+            ("GET", project("/drafts")),
+            ("POST", project("/drafts")),
+            ("GET", project("/drafts/d")),
+            ("DELETE", project("/drafts/d")),
+            ("GET", project("/drafts/d/diff")),
+            ("POST", project("/drafts/d/changes")),
+            ("GET", project("/drafts/d/stream")),
+            ("POST", project("/drafts/d/save")),
+            ("GET", project("/drafts/d/attachments")),
+            ("POST", project("/drafts/d/attachments")),
+            ("DELETE", project("/drafts/d/attachments/a")),
+            ("GET", "/api/unknown".to_string()),
+        ];
+        let origin = "Origin: http://x\r\n";
+        let with_cookie = format!("{origin}{}", s.cookie_header());
+        for (method, path) in &routes {
+            let reply = s.send_unsigned(method, path, origin, "").await;
+            assert_eq!(reply.status, 401, "{method} {path}");
+            assert_eq!(reply.error_code(), "LOGIN_REQUIRED", "{method} {path}");
+            let reply = s.send_unsigned(method, path, &with_cookie, "").await;
+            assert_eq!(reply.status, 403, "{method} {path}");
+            assert_eq!(reply.error_code(), "INVALID_SIGNATURE", "{method} {path}");
+        }
+        assert_eq!(s.get("/api/unknown").await.status, 404);
+    }
+
+    #[tokio::test]
+    async fn a_recorded_request_cannot_be_sent_again_or_changed() {
+        let s = TestServer::start().await;
+        let path = s.api("/documents");
+        let body = json!({ "rel_path": "a.md", "content": "one" }).to_string();
+        let json = "Content-Type: application/json\r\n";
+        let sign = || format!("{}{json}", s.signed("POST", &path, &body));
+
+        let changed_body = body.replace("one", "two");
+        let changed_path = format!("{path}?x=1");
+        for (path, body) in [(&path, &changed_body), (&changed_path, &body)] {
+            let reply = s.send_unsigned("POST", path, &sign(), body).await;
+            assert_eq!(reply.status, 403, "{path} {body}");
+        }
+        let foreign = sign().replace("Origin: http://x", "Origin: http://evil");
+        let reply = s.send_unsigned("POST", &path, &foreign, &body).await;
+        assert_eq!(reply.status, 403);
+        assert!(s.get(&path).await.json()["documents"] == json!([]));
+
+        let recorded = sign();
+        let first = s.send_unsigned("POST", &path, &recorded, &body).await;
+        assert_eq!(first.status, 201, "{}", first.body);
+        let again = s.send_unsigned("POST", &path, &recorded, &body).await;
+        assert_eq!(
+            (again.status, again.error_code().as_str()),
+            (403, "INVALID_SIGNATURE")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_address_is_signed_exactly_as_it_was_sent() {
+        let s = TestServer::start().await;
+        for query in ["a%20b", "%C3%BC", "a|b", "a+b", "a%2Fb"] {
+            let path = format!("/api/system/projects?x={query}");
+            assert_eq!(s.get(&path).await.status, 200, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn routes_without_a_signature_refuse_other_websites() {
+        let s = TestServer::start().await;
+        for action in ["setup", "login", "session-key"] {
+            let path = format!("/api/auth/{action}");
+            for origin in ["", "Origin: http://evil\r\n"] {
+                let headers = format!("{origin}{}", s.cookie_header());
+                let reply = s.send_unsigned("POST", &path, &headers, "{}").await;
+                assert_eq!(reply.status, 403, "{path} {origin}");
+                assert_eq!(reply.header("cache-control"), Some("no-store"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_session_key_needs_only_the_cookie() {
+        let s = TestServer::start().await;
+        let origin = "Origin: http://x\r\n";
+        let path = "/api/auth/session-key";
+        let reply = s.send_unsigned("POST", path, origin, "").await;
+        assert_eq!(reply.error_code(), "LOGIN_REQUIRED");
+
+        let headers = format!("{origin}{}", s.cookie_header());
+        let reply = s.send_unsigned("POST", path, &headers, "").await;
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.header("cache-control"), Some("no-store"));
+        let key = reply.json();
+        assert_eq!(key["key_id"], json!(s.key_id));
+        let wrap_key = STANDARD.decode(key["wrap_key"].as_str().unwrap()).unwrap();
+        assert_eq!(wrap_key.len(), 32);
+        assert!(key["server_time"].is_i64());
+    }
+
+    #[tokio::test]
+    async fn a_login_sets_the_cookie_and_wrong_passwords_have_to_wait() {
+        let s = TestServer::start().await;
+        let reply = s.authenticate("login", "correct horse battery").await;
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        let cookie = reply.header("set-cookie").unwrap();
+        let name = format!("ak_session_{}=", s.addr.port());
+        assert!(cookie.starts_with(&name), "{cookie}");
+        assert!(
+            cookie.ends_with("; HttpOnly; SameSite=Strict; Path=/; Max-Age=34560000"),
+            "{cookie}"
+        );
+        let setup = s.authenticate("setup", "correct horse battery").await;
+        assert_eq!(
+            (setup.status, setup.error_code().as_str()),
+            (409, "ALREADY_EXISTS")
+        );
+
+        for _ in 0..5 {
+            let reply = s.authenticate("login", "a wrong password").await;
+            assert_eq!(
+                (reply.status, reply.error_code().as_str()),
+                (401, "WRONG_PASSWORD")
+            );
+        }
+        let reply = s.authenticate("login", "correct horse battery").await;
+        assert_eq!(
+            (reply.status, reply.error_code().as_str()),
+            (429, "TOO_MANY_ATTEMPTS")
+        );
+        assert_eq!(reply.header("retry-after"), Some("1"));
+    }
+
+    #[tokio::test]
+    async fn pages_and_files_need_a_session() {
+        let s = TestServer::start().await;
+        let page = s.page("/doc/a?x=1");
+        let reply = s.send_unsigned("GET", &page, "", "").await;
+        assert_eq!(reply.status, 303);
+        let next = page.replace('?', "%3F").replace('=', "%3D");
+        assert_eq!(
+            reply.header("location"),
+            Some(format!("/login?next={next}").as_str())
+        );
+        assert_eq!(reply.header("cache-control"), Some("no-store"));
+        for path in ["/", "/settings", &s.page(""), &s.page("/history")] {
+            let reply = s.send_unsigned("GET", path, "", "").await;
+            assert_eq!(reply.status, 303, "{path}");
+            assert!(!reply.body.contains("Proj"), "{path}");
+        }
+
+        let assets = s.dir.path().join("proj/_assets/a");
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::write(assets.join("x.txt"), "file").unwrap();
+        let file = s.page("/assets/a/x.txt");
+        assert_eq!(s.send_unsigned("GET", &file, "", "").await.status, 401);
+        let served = s.send_unsigned("GET", &file, &s.cookie_header(), "").await;
+        assert_eq!((served.status, served.body.as_str()), (200, "file"));
+        assert_eq!(served.header("cache-control"), Some("private, no-cache"));
+    }
+
+    #[tokio::test]
+    async fn the_policy_of_a_page_allows_its_one_inline_script() {
+        let s = TestServer::start().await;
+        let doc = s.create("a.md", "# One").await;
+        let doc = s.page(&format!("/doc/{}", doc["id"].as_str().unwrap()));
+        for path in ["/", "/settings", &s.page(""), &doc, "/login"] {
+            let reply = s.get(path).await;
+            assert_eq!(reply.status, 200, "{path}");
+            assert_eq!(reply.header("cache-control"), Some("no-store"), "{path}");
+            let policy = reply.header("content-security-policy").unwrap();
+            let inline: Vec<&str> = reply
+                .body
+                .split("<script>")
+                .skip(1)
+                .map(|rest| rest.split("</script>").next().unwrap())
+                .collect();
+            assert_eq!(inline.len(), usize::from(path != "/login"), "{path}");
+            for script in inline {
+                let hash = STANDARD.encode(Sha256::digest(script.as_bytes()));
+                assert!(policy.contains(&format!("'sha256-{hash}'")), "{path}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn without_a_password_every_page_leads_to_the_setup() {
+        let s = TestServer::start().await;
+        assert_eq!(s.get("/setup").await.header("location"), Some("/login"));
+
+        let file = s.dir.path().join("config.yaml");
+        let config = std::fs::read_to_string(&file).unwrap();
+        let (without, _) = config.split_once("auth:").unwrap();
+        std::fs::write(&file, without).unwrap();
+        s.engine.reload_root_config().await.unwrap();
+
+        for path in ["/", "/settings", "/login"] {
+            assert_eq!(s.get(path).await.header("location"), Some("/setup"));
+        }
+        assert_eq!(s.get("/api/system/projects").await.status, 401);
+        let login = s.authenticate("login", "correct horse battery").await;
+        assert_eq!(
+            (login.status, login.error_code().as_str()),
+            (409, "SETUP_REQUIRED")
+        );
+        assert_eq!(s.get("/setup").await.status, 200);
+        let setup = s.authenticate("setup", "another long password").await;
+        assert_eq!(setup.status, 200, "{}", setup.body);
+        assert!(setup.header("set-cookie").is_some());
+    }
+
+    #[tokio::test]
+    async fn the_end_of_a_session_ends_its_streams() {
+        use tokio::io::{AsyncWriteExt, BufReader};
+        for action in ["logout", "lock"] {
+            let s = TestServer::start().await;
+            let mut socket = tokio::net::TcpStream::connect(s.addr).await.unwrap();
+            let path = "/api/events?revision=other-1";
+            let signed = s.signed("GET", path, "");
+            let request =
+                format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{signed}\r\n");
+            socket.write_all(request.as_bytes()).await.unwrap();
+            let mut lines = BufReader::new(socket);
+            assert!(next_line(&mut lines).await.is_some());
+
+            let path = format!("/api/auth/{action}");
+            let reply = s.send("POST", &path, "", "").await;
+            assert_eq!(reply.status, 200, "{}", reply.body);
+            assert!(reply.header("set-cookie").unwrap().contains("Max-Age=0"));
+            assert_eq!(next_line(&mut lines).await, None);
+            assert_eq!(s.get("/api/system/projects").await.status, 401);
+            assert_eq!(s.get("/").await.status, 303);
+            assert_eq!(s.engine.auth().vault_key().is_ok(), action == "logout");
+        }
+    }
+
+    #[tokio::test]
+    async fn profiles_are_managed_without_showing_the_token() {
+        let s = TestServer::start().await;
+        let list = "/api/settings/confluence/profiles";
+        let work = format!("{list}/work");
+        let profile = json!({
+            "base_url": "https://example.atlassian.net/wiki",
+            "email": "me@example.com",
+            "api_token": "token-1234",
+        });
+        let saved = s.json("PUT", &work, profile).await;
+        assert_eq!(saved.status, 200, "{}", saved.body);
+        let listed = s.get(list).await;
+        assert_eq!(
+            listed.json(),
+            json!({ "profiles": [{
+                "name": "work",
+                "base_url": "https://example.atlassian.net/wiki",
+                "email": "me@example.com",
+                "credentials": "saved",
+                "insecure": false,
+            }] })
+        );
+        let page = s.get("/settings").await.body;
+        assert!(page.contains("me@example.com"));
+        assert!(!page.contains("token-1234") && !page.contains("enc:v1:"));
+
+        let config = "name=Proj&default_confluence_profile=work";
+        let used = s.htmx("PUT", &s.api("/config"), config).await;
+        assert_eq!(used.status, 200, "{}", used.body);
+        let refused = s.send("DELETE", &work, "", "").await;
+        assert_eq!(
+            (refused.status, refused.error_code().as_str()),
+            (409, "PROFILE_IN_USE")
+        );
+        assert!(refused.body.contains("proj"), "{}", refused.body);
+    }
+
+    #[tokio::test]
+    async fn drafts_of_new_documents_are_listed_in_their_folder() {
+        let s = TestServer::start().await;
+        s.create("sub/a.md", "x").await;
+        let mut hrefs = Vec::new();
+        for path in ["sub/new.md", "missing/deep.md"] {
+            let draft = s.engine.create_new_draft("proj", path).await.unwrap();
+            let id = draft.draft.draft_id;
+            hrefs.push(format!(
+                "data-href=\"{}\"",
+                s.page(&format!("/drafts/{id}/edit"))
+            ));
+        }
+        let summary = s.engine.get_project_summary("proj").await.unwrap();
+        let sub = s.page(&format!("/subprojects/{}", summary.subprojects[0].id));
+
+        let shown = async |path: &str| {
+            let page = s.get(path).await.body;
+            // The sidebar of every page lists both.
+            assert!(
+                page.contains("sub/new.md (draft)") && page.contains("missing/deep.md (draft)")
+            );
+            hrefs
+                .iter()
+                .map(|href| page.contains(href))
+                .collect::<Vec<_>>()
+        };
+        // A folder that does not exist yet hides no draft.
+        assert_eq!(shown(&s.page("")).await, [false, true]);
+        assert_eq!(shown(&sub).await, [true, false]);
     }
 }

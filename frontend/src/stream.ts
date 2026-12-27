@@ -1,5 +1,7 @@
 // A response that stays open and sends one line at a time, and is opened again when it ends.
 
+import { apiFetch } from "./auth/request";
+
 const SILENCE_MS = 40000;
 export const RETRY_MS = [1000, 2000, 5000, 10000];
 
@@ -55,7 +57,7 @@ export class LineStream {
     };
     try {
       alive();
-      const response = await fetch(this.url(), { signal: controller.signal });
+      const response = await apiFetch(this.url(), { signal: controller.signal });
       if (this.controller === controller) {
         this.events.response(response.status);
       }

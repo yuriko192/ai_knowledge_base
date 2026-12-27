@@ -1,0 +1,57 @@
+//! Confluence profiles. No response contains a token.
+
+use axum::{
+    Json,
+    body::Bytes,
+    extract::{Path, State},
+    http::HeaderMap,
+    response::{IntoResponse, Response},
+};
+use serde::Deserialize;
+use serde_json::json;
+use zeroize::Zeroizing;
+
+use crate::{
+    error::Result,
+    server::{api::parse_payload, server::AppState},
+};
+
+#[derive(Deserialize)]
+struct ProfileRequest {
+    base_url: String,
+    email: String,
+    #[serde(default)]
+    api_token: String,
+}
+
+pub async fn list_profiles(State(state): State<AppState>) -> Result<Response> {
+    let profiles = state.engine.confluence_profiles().await?;
+    Ok(Json(json!({ "profiles": profiles })).into_response())
+}
+
+pub async fn save_profile(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response> {
+    let request: ProfileRequest = parse_payload(&headers, &body)?;
+    state
+        .engine
+        .save_confluence_profile(
+            &name,
+            &request.base_url,
+            &request.email,
+            Zeroizing::new(request.api_token),
+        )
+        .await?;
+    Ok(Json(json!({})).into_response())
+}
+
+pub async fn delete_profile(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+) -> Result<Response> {
+    state.engine.delete_confluence_profile(&name).await?;
+    Ok(Json(json!({})).into_response())
+}

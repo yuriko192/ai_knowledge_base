@@ -228,6 +228,7 @@ impl KnowledgeEngine {
             Ok(draft::create_new(&handle.root_dir, &handle.config, conn, &rel)?.draft_id)
         })
         .await?;
+        self.publish(slug).await;
         self.view(slug, &handle, &id).await
     }
 
