@@ -2,7 +2,7 @@
 
 > **Source design**: [`notes.md`](../notes.md) (Section 10 — *Phase 2: Automated Project Health Recovery*)
 > **Builds on**: [`phase-1/spec.md`](../phase-1/spec.md)
-> **Status**: Planned. The first version of section 2.1 (step 1 of the implementation order) is implemented; its stricter rules (step 2) are not.
+> **Status**: Implemented.
 
 ---
 
@@ -39,7 +39,7 @@ Phase 1 reports broken projects and leaves the repair to the user. Phase 2 adds 
 ## 2. Issues & Recovery Actions
 
 ### 2.1 Fix First: Unavailable Databases Are Reported as Corrupted
-**The first version is implemented.** Before that, every failure to open `knowledge.db` was reported as `CorruptedDatabase`:
+**Implemented.** Before the first version, every failure to open `knowledge.db` was reported as `CorruptedDatabase`:
 
 | Cause | Reported before | Would a rebuild be right? |
 | --- | --- | --- |
@@ -55,7 +55,7 @@ Phase 1 reports broken projects and leaves the repair to the user. Phase 2 adds 
 - **Unavailable**: the SQLite error code is `DatabaseBusy`, `DatabaseLocked`, `PermissionDenied`, `CannotOpen`, `ReadOnly`, `DiskFull` or `SystemIoFailure`, the file can only be opened read-only, or the schema version is not supported.
 - **Corrupted**: every other failure to open, check, migrate or sync the database.
 
-**Still to do (step 2)**: the last rule also covers errors that say nothing about damage, such as out of memory. Replace both rules with these, so that every error names its cause and only known damage offers a rebuild:
+The last rule of that version also covered errors that say nothing about damage, such as out of memory. Both rules are replaced with these, so that every error names its cause and only known damage offers a rebuild:
 
 | Cause | Issue | Message |
 | --- | --- | --- |
@@ -149,7 +149,7 @@ If something is in the way, the issue keeps the code `missing_subproject_path`. 
 - Every scan of a single project goes through one function, `scan_project(slug)`. This includes the scan after a failure, `delete_project` and `delete_subproject` (section 3.6), and the existing `rescan_project`.
 - It first checks that `<data_dir>/<slug>` is still a folder, with the same rule as `discover_all`. If the folder is gone, it removes the project from the registry and returns `ProjectNotFound`. Otherwise it runs `discover_project`, and the caller registers the result.
 - Without this check, `discover_project` reports a deleted folder as `MissingProjectConfig` and would offer to create it again.
-- The row in `global.db` stays, as after a **Rescan**, so a folder that comes back keeps its UUID.
+- The row in `global.db` is removed. A folder that comes back keeps the UUID stored in its `config.yaml`.
 
 **Failures**
 - If the action fails in step 5, still run `scan_project`, register the result, and then return the error of the action. The registry then always matches the disk. If the folder is gone, return `ProjectNotFound` instead.
@@ -170,7 +170,7 @@ pub struct RecoveryOutcome {
 The project keeps its UUID, because `global.db` already has a row for projects in `Error` state.
 
 ### 3.2 `InitProjectConfig`
-- Write `<project>/config.yaml` with `name` set to the folder name. All other fields are omitted. The user can change the name later with the existing rename.
+- Write `<project>/config.yaml` with `name` set to the folder name and `id` set to the project UUID. All other fields are omitted. The user can change the name later with the existing rename.
 - Never overwrite: use the temp-file write from Phase 1 with `persist_noclobber`. If the file appeared in the meantime, return `AlreadyExists`.
 - Never create the project folder: unlike `write_bytes_atomic`, this write does not call `create_dir_all`. If the folder is deleted after step 3, the write fails with an I/O error.
 - An existing `knowledge.db` and all `.md` files stay as they are.
@@ -270,7 +270,7 @@ Until Phase 4 there is no history, so a wrong click could not be undone. Therefo
 3. Move the folder to the trash.
 4. If step 2 or 3 fails, run `scan_project`, register the project again and return the error. A database that is still in use gives `DatabaseUnavailable`.
 
-The row in `global.db` stays, so a restored project keeps its UUID and links. A new project with the same folder name also gets this UUID.
+A delete removes the row in `global.db`. A restored project keeps its UUID and links, because `config.yaml` holds the UUID. A new project with the same folder name gets a new UUID.
 
 **`delete_subproject(slug, subproject_id)`** needs a loaded project:
 1. Take `recovery_lock` and the `write_lock`, and find the path by ID. Check it with `ensure_within_root`, and check that it is still a folder.
@@ -330,7 +330,7 @@ All other failures use existing variants: `ProjectNotFound`, `ProjectUnhealthy`,
 Already exists: '<name>' already exists in the directory '<directory>'
 ```
 
-- `<name>` is only the file or folder name. `<directory>` is the path relative to `<data_dir>`, for example `Already exists: 'invoices' already exists in the directory 'big-project/billing'`. For a new project it is `the data directory` without quotes.
+- `<name>` is only the file or folder name. `<directory>` is the path relative to `<data_dir>`, for example `Already exists: 'invoices' already exists in the directory 'big-project/billing'`. A new project has no directory path to show, so the message is `Already exists: '<name>' already exists in the data directory`.
 - A document can also exist only in the database, when its file was deleted outside the app. Then add: `The file is no longer on disk. Click Rescan and try again.`
 
 ### 4.4 Unsaved Editor Text
@@ -368,7 +368,7 @@ A failed request that has no form shows its error message as a toast. This appli
 
 ## 5. Implementation Order
 
-Each step is one commit and leaves the app working. No new crate and no schema migration is needed (`schema_version` stays `2`).
+Each step leaves the app working. Commit only when the user asks, not after each step. No new crate and no schema migration is needed (`schema_version` stays `2`).
 
 1. **Classify database errors** (done): `error.rs`, `db/database.rs`, `discovery/health.rs`, `discovery/discovery.rs`, and the `walk_subprojects` call in `engine.rs`.
 2. **Report the exact database error** (section 2.1): the new rules and the table check in `db/database.rs`, and the matching text in the Phase 1 spec.
@@ -392,7 +392,7 @@ Check these against a running server with a throwaway data directory. Following 
 
 1. **Initialize config**
    - A folder with `.md` files and no `config.yaml` loads after one click. Its name is the folder name, its documents are listed, and its URL is unchanged.
-   - If `config.yaml` is created on disk after the page was opened, a click loads the project and does not change the file.
+   - If `config.yaml` is created on disk after the page was opened, a click loads the project and only adds the project `id` to the file.
 2. **Rebuild database**
    - A `knowledge.db` filled with random bytes, and one without the `documents` table, each load after one confirmed click.
    - The old files exist under the backup name with the same data. They can differ in bytes, because opening the old database for the scan can merge its `-wal` file. A file with random bytes stays identical. All `.md` files, `config.yaml` and `_index.md` are byte-for-byte unchanged.

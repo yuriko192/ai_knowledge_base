@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
-use rusqlite::{Connection, ErrorCode, MAIN_DB, OpenFlags};
+use rusqlite::{Connection, ErrorCode, MAIN_DB, OpenFlags, OptionalExtension};
 
 use crate::{
     db::migrations::run_migrations,
@@ -33,26 +33,178 @@ pub fn normalize_timestamp(raw: &str) -> Option<String> {
     Some(format_timestamp(ts))
 }
 
+/// The cause of an error that says the database is out of reach, not damaged.
+fn unavailable_cause(code: ErrorCode) -> Option<&'static str> {
+    Some(match code {
+        ErrorCode::DatabaseBusy
+        | ErrorCode::DatabaseLocked
+        | ErrorCode::FileLockingProtocolFailed => "locked by another connection or program",
+        ErrorCode::PermissionDenied => "no permission to access the database",
+        ErrorCode::CannotOpen => "the database file cannot be opened",
+        ErrorCode::ReadOnly => "the database is read-only",
+        ErrorCode::DiskFull => "the disk is full",
+        ErrorCode::SystemIoFailure => "a disk I/O error occurred",
+        _ => return None,
+    })
+}
+
+fn is_wrong_type(err: &rusqlite::Error) -> bool {
+    matches!(
+        err,
+        rusqlite::Error::InvalidColumnType(..)
+            | rusqlite::Error::FromSqlConversionFailure(..)
+            | rusqlite::Error::IntegralValueOutOfRange(..)
+            | rusqlite::Error::Utf8Error(..)
+    )
+}
+
 /// Separates a database that is only out of reach (locked, no permission, disk full) from a damaged
-/// one, because a healthy file must never be offered for removal. Other errors stay as they are.
+/// one. Only known damage counts as corrupted, because a healthy file must never be offered for
+/// removal.
 pub fn classify_db_error(db_path: &Path, err: EngineError) -> EngineError {
     let EngineError::Database(source) = err else {
         return err;
     };
     let db_file = db_path.display();
-    let message = format!("{db_file}: {source}");
-    match source.sqlite_error_code() {
-        Some(
-            ErrorCode::DatabaseBusy
-            | ErrorCode::DatabaseLocked
-            | ErrorCode::PermissionDenied
-            | ErrorCode::CannotOpen
-            | ErrorCode::ReadOnly
-            | ErrorCode::DiskFull
-            | ErrorCode::SystemIoFailure,
-        ) => EngineError::DatabaseUnavailable(message),
-        _ => EngineError::DatabaseCorruption(message),
+    let code = source.sqlite_error_code();
+    if let Some(cause) = code.and_then(unavailable_cause) {
+        return EngineError::DatabaseUnavailable(format!("{db_file}: {cause}: {source}"));
     }
+    if matches!(
+        code,
+        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+    ) || is_wrong_type(&source)
+    {
+        return EngineError::DatabaseCorruption(format!(
+            "Database corruption detected: {db_file}: {source}"
+        ));
+    }
+    EngineError::DatabaseUnavailable(format!("{db_file}: Failed to read database: {source}"))
+}
+
+/// Classifies an error of a project that is already loaded. It only reports: the next scan decides
+/// whether a rebuild is offered.
+pub fn loaded_db_error(slug: &str, err: EngineError) -> EngineError {
+    let EngineError::Database(source) = err else {
+        return err;
+    };
+    match source.sqlite_error_code().and_then(unavailable_cause) {
+        Some(cause) => EngineError::DatabaseUnavailable(format!(
+            "the database of '{slug}' cannot be used: {cause}: {source}"
+        )),
+        None => EngineError::DatabaseCorruption(format!(
+            "The database of '{slug}' is corrupted. Click Rescan to check it. ({source})"
+        )),
+    }
+}
+
+const SCHEMA_TABLES: &[(&str, &[&str])] = &[
+    (
+        "project_parameters",
+        &["key", "value", "created_at", "updated_at"],
+    ),
+    (
+        "subprojects",
+        &[
+            "id",
+            "parent_id",
+            "name",
+            "relative_path",
+            "created_at",
+            "updated_at",
+        ],
+    ),
+    (
+        "documents",
+        &[
+            "id",
+            "subproject_id",
+            "rel_path",
+            "title",
+            "blob_hash",
+            "tags_json",
+            "created_at",
+            "updated_at",
+        ],
+    ),
+];
+
+fn column_names(conn: &Connection, table: &str) -> Result<Vec<String>> {
+    let names = conn
+        .prepare("SELECT name FROM pragma_table_info(?1)")?
+        .query_map([table], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    Ok(names)
+}
+
+/// Checks that the tables and columns of the stored schema version exist. Without this, the
+/// migrations would run again on a damaged database and give every subproject a new ID.
+fn check_schema(conn: &Connection, db_path: &Path) -> Result<()> {
+    let damaged = |reason: String| {
+        let db_file = db_path.display();
+        Err(EngineError::DatabaseCorruption(format!(
+            "Database corruption detected: {db_file}: {reason}"
+        )))
+    };
+
+    let version: Option<String> = if column_names(conn, "project_parameters")?.is_empty() {
+        None
+    } else {
+        let stored = conn
+            .query_row(
+                "SELECT value FROM project_parameters WHERE key = 'schema_version'",
+                [],
+                |row| row.get(0),
+            )
+            .optional();
+        match stored {
+            Ok(version) => version,
+            Err(err) if is_wrong_type(&err) => {
+                return damaged(format!("invalid schema_version: {err}"));
+            }
+            // A missing column is reported by name below.
+            Err(err) => {
+                let columns = column_names(conn, "project_parameters")?;
+                match ["key", "value"]
+                    .iter()
+                    .find(|c| !columns.iter().any(|have| have == *c))
+                {
+                    Some(column) => {
+                        return damaged(format!("missing column 'project_parameters.{column}'"));
+                    }
+                    None => return Err(err.into()),
+                }
+            }
+        }
+    };
+
+    let Some(version) = version else {
+        let has_tables = !column_names(conn, "subprojects")?.is_empty()
+            || !column_names(conn, "documents")?.is_empty();
+        return if has_tables {
+            damaged("schema_version is missing, but the database already has tables".to_string())
+        } else {
+            Ok(())
+        };
+    };
+
+    match version.parse::<i64>() {
+        // `run_migrations` refuses a newer version.
+        Ok(v) if v > CURRENT_SCHEMA_VERSION => return Ok(()),
+        Ok(v) if v >= 1 => {}
+        _ => return damaged(format!("invalid schema_version value '{version}'")),
+    }
+
+    for (table, columns) in SCHEMA_TABLES {
+        let have = column_names(conn, table)?;
+        if have.is_empty() {
+            return damaged(format!("missing table '{table}'"));
+        }
+        if let Some(column) = columns.iter().find(|c| !have.iter().any(|h| h == *c)) {
+            return damaged(format!("missing column '{table}.{column}'"));
+        }
+    }
+    Ok(())
 }
 
 /// Opens (or creates) `<project_dir>/knowledge.db`, applies required PRAGMAs,
@@ -82,7 +234,7 @@ fn open_and_migrate(db_path: &Path) -> Result<Connection> {
     let check: String = conn.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
     if check != "ok" {
         return Err(EngineError::DatabaseCorruption(format!(
-            "{db_file}: quick_check failed: {check}"
+            "Database corruption detected: {db_file}: quick_check failed: {check}"
         )));
     }
 
@@ -93,6 +245,7 @@ fn open_and_migrate(db_path: &Path) -> Result<Connection> {
         )));
     }
 
+    check_schema(&conn, db_path)?;
     run_migrations(&mut conn)?;
     Ok(conn)
 }
@@ -273,5 +426,119 @@ mod tests {
         ] {
             assert_eq!(normalize_timestamp(raw).as_deref(), Some(stored));
         }
+    }
+
+    fn sqlite_error(code: i32) -> EngineError {
+        EngineError::Database(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(code),
+            None,
+        ))
+    }
+
+    #[test]
+    fn only_known_damage_counts_as_corrupted() {
+        use rusqlite::ffi;
+
+        let path = Path::new("p/knowledge.db");
+        for (code, corrupted, cause) in [
+            (ffi::SQLITE_CORRUPT, true, ""),
+            (ffi::SQLITE_NOTADB, true, ""),
+            (ffi::SQLITE_BUSY, false, "locked by another"),
+            (ffi::SQLITE_LOCKED, false, "locked by another"),
+            (ffi::SQLITE_PROTOCOL, false, "locked by another"),
+            (ffi::SQLITE_PERM, false, "no permission"),
+            (ffi::SQLITE_CANTOPEN, false, "cannot be opened"),
+            (ffi::SQLITE_READONLY, false, "read-only"),
+            (ffi::SQLITE_FULL, false, "disk is full"),
+            (ffi::SQLITE_IOERR, false, "disk I/O error"),
+            (ffi::SQLITE_NOMEM, false, "Failed to read database"),
+            (ffi::SQLITE_ERROR, false, "Failed to read database"),
+        ] {
+            let err = classify_db_error(path, sqlite_error(code));
+            let message = err.to_string();
+            assert_eq!(
+                matches!(err, EngineError::DatabaseCorruption(_)),
+                corrupted,
+                "{message}"
+            );
+            assert_eq!(
+                matches!(err, EngineError::DatabaseUnavailable(_)),
+                !corrupted,
+                "{message}"
+            );
+            assert!(message.contains("p/knowledge.db"), "{message}");
+            assert!(message.contains(cause), "{message}");
+        }
+        let other = classify_db_error(path, EngineError::ProjectNotFound("x".to_string()));
+        assert!(matches!(other, EngineError::ProjectNotFound(_)));
+    }
+
+    #[test]
+    fn a_loaded_project_reports_every_unknown_error_as_damage() {
+        use rusqlite::ffi;
+
+        let locked = loaded_db_error("proj", sqlite_error(ffi::SQLITE_BUSY));
+        assert!(matches!(locked, EngineError::DatabaseUnavailable(_)));
+        assert!(locked.to_string().contains("'proj'"), "{locked}");
+        for code in [ffi::SQLITE_CORRUPT, ffi::SQLITE_ERROR] {
+            let err = loaded_db_error("proj", sqlite_error(code));
+            assert!(matches!(err, EngineError::DatabaseCorruption(_)));
+            let expected = "The database of 'proj' is corrupted. Click Rescan to check it. (";
+            assert!(err.to_string().contains(expected), "{err}");
+        }
+    }
+
+    #[test]
+    fn damaged_schemas_are_named_and_not_migrated() {
+        for (damage, reason) in [
+            ("DROP TABLE documents", "missing table 'documents'"),
+            ("DROP TABLE subprojects", "missing table 'subprojects'"),
+            (
+                "ALTER TABLE documents DROP COLUMN tags_json",
+                "missing column 'documents.tags_json'",
+            ),
+            (
+                "ALTER TABLE project_parameters RENAME COLUMN value TO v",
+                "missing column 'project_parameters.value'",
+            ),
+            (
+                "DROP TABLE project_parameters",
+                "schema_version is missing, but the database already has tables",
+            ),
+            (
+                "DELETE FROM project_parameters; DROP TABLE documents",
+                "schema_version is missing, but the database already has tables",
+            ),
+            (
+                "UPDATE project_parameters SET value = 'two'",
+                "invalid schema_version value 'two'",
+            ),
+            (
+                "UPDATE project_parameters SET value = '0'",
+                "invalid schema_version value '0'",
+            ),
+            (
+                "UPDATE project_parameters SET value = X'FF'",
+                "invalid schema_version",
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let conn = open_project_db(dir.path()).unwrap();
+            conn.execute_batch(damage).unwrap();
+            drop(conn);
+            for _ in 0..2 {
+                let err = open_project_db(dir.path()).unwrap_err();
+                assert!(matches!(err, EngineError::DatabaseCorruption(_)), "{err}");
+                assert!(err.to_string().contains(reason), "{damage}: {err}");
+                assert!(err.to_string().contains(PROJECT_DB_FILE), "{err}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_database_file_is_new() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(PROJECT_DB_FILE), "").unwrap();
+        assert_eq!(schema_version(&open_project_db(dir.path()).unwrap()), "2");
     }
 }

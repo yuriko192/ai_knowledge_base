@@ -134,7 +134,9 @@ async fn run_status(data_dir: PathBuf, as_json: bool) -> ai_knowledge::Result<()
                 issue.target_path,
                 issue.message
             );
-            println!("    Hint: {}", issue.manual_hint);
+            if let Some(hint) = &issue.hint {
+                println!("    Hint: {hint}");
+            }
         }
     }
 

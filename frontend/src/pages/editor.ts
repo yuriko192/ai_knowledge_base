@@ -116,7 +116,43 @@ function initEditorShortcuts(): void {
   });
 }
 
+function formValues(form: HTMLFormElement): string {
+  return JSON.stringify([...new FormData(form)]);
+}
+
+// Repairs and Rescan reload the page, which would drop unsaved text without asking.
+function initUnsavedTextGuard(): void {
+  const form = document.querySelector<HTMLFormElement>("form[data-editor-form]");
+  if (!form) {
+    return;
+  }
+
+  let saved = formValues(form);
+  let submitted = saved;
+
+  // The preview requests of the textarea bubble through the form too.
+  form.addEventListener("htmx:beforeRequest", (event: Event) => {
+    if (event.target === form) {
+      submitted = formValues(form);
+    }
+  });
+  // Sent before htmx follows `HX-Redirect`.
+  form.addEventListener("htmx:beforeOnLoad", (event: Event) => {
+    const status = (event as CustomEvent<{ xhr?: XMLHttpRequest }>).detail?.xhr?.status ?? 0;
+    if (event.target === form && status >= 200 && status < 300) {
+      saved = submitted;
+    }
+  });
+  window.addEventListener("beforeunload", (event: BeforeUnloadEvent) => {
+    if (formValues(form) !== saved) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+  });
+}
+
 document.addEventListener("DOMContentLoaded", () => {
+  initUnsavedTextGuard();
   initEditorShortcuts();
   initEditorContainers(document);
 });

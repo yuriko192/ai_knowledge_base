@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -58,13 +58,26 @@ impl HealthIssueCode {
     }
 }
 
+/// A repair that the app can run for an issue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum RecoveryAction {
+    InitProjectConfig,
+    RebuildProjectDb,
+    RestoreSubproject { relative_path: String },
+    RemoveSubproject { relative_path: String },
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct HealthIssue {
     pub code: HealthIssueCode,
     pub severity: IssueSeverity,
     pub target_path: String,
     pub message: String,
-    pub manual_hint: String,
+    /// Only for `DatabaseUnavailable`, which has no action.
+    pub hint: Option<String>,
+    /// Empty when the app cannot fix the problem.
+    pub actions: Vec<RecoveryAction>,
 }
 
 #[derive(Debug, Clone, Serialize)]

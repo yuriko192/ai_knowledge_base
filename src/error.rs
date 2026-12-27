@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use axum::{
     Json,
     http::StatusCode,
@@ -42,11 +44,21 @@ pub enum EngineError {
     #[error("Unsupported database schema version {found} (supported up to {supported})")]
     UnsupportedSchemaVersion { found: i64, supported: i64 },
 
-    #[error("Database corruption detected: {0}")]
+    #[error("{0}")]
     DatabaseCorruption(String),
 
     #[error("Database unavailable: {0}")]
     DatabaseUnavailable(String),
+
+    #[error(
+        "The rebuild failed: {original}. The old database could not be moved back: {rollback}. It is kept as {backup_path}"
+    )]
+    RollbackFailed {
+        original: String,
+        rollback: String,
+        /// Relative to the data directory.
+        backup_path: String,
+    },
 
     #[error("I/O error at {path}: {source}")]
     IoPath {
@@ -70,6 +82,24 @@ impl EngineError {
         }
     }
 
+    /// `relative_path` is relative to the data directory.
+    pub fn already_exists(relative_path: &str) -> Self {
+        let (name, directory) = match relative_path.rsplit_once('/') {
+            Some((directory, name)) => (name, format!("the directory '{directory}'")),
+            None => (relative_path, "the data directory".to_string()),
+        };
+        Self::AlreadyExists(format!("'{name}' already exists in {directory}"))
+    }
+
+    /// Like `already_exists`, for a path inside the folder of a project.
+    pub fn already_exists_in(project_root: &Path, relative_path: &str) -> Self {
+        let slug = project_root
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy();
+        Self::already_exists(&format!("{slug}/{relative_path}"))
+    }
+
     pub fn code(&self) -> &'static str {
         match self {
             Self::InvalidPath(_) | Self::InvalidConfig(_) | Self::InvalidFrontmatter { .. } => {
@@ -85,6 +115,7 @@ impl EngineError {
                 "STORAGE_CORRUPTION"
             }
             Self::DatabaseUnavailable(_) => "STORAGE_UNAVAILABLE",
+            Self::RollbackFailed { .. } => "ROLLBACK_FAILED",
             Self::IoPath { .. } | Self::Io(_) | Self::Database(_) => "INTERNAL_ERROR",
         }
     }
@@ -106,7 +137,8 @@ impl EngineError {
             | Self::DatabaseCorruption(_)
             | Self::IoPath { .. }
             | Self::Io(_)
-            | Self::Database(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            | Self::Database(_)
+            | Self::RollbackFailed { .. } => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
 
@@ -121,7 +153,8 @@ impl EngineError {
             Self::ProjectUnhealthy { .. } => 5,
             Self::UnsupportedSchemaVersion { .. }
             | Self::DatabaseCorruption(_)
-            | Self::DatabaseUnavailable(_) => 6,
+            | Self::DatabaseUnavailable(_)
+            | Self::RollbackFailed { .. } => 6,
             Self::IoPath { .. } | Self::Io(_) | Self::Database(_) => 1,
         }
     }
@@ -205,6 +238,15 @@ mod tests {
                 "STORAGE_UNAVAILABLE",
                 503,
             ),
+            (
+                EngineError::RollbackFailed {
+                    original: text(),
+                    rollback: text(),
+                    backup_path: text(),
+                },
+                "ROLLBACK_FAILED",
+                500,
+            ),
             (EngineError::Io(io()), "INTERNAL_ERROR", 500),
             (EngineError::io_path("x", io()), "INTERNAL_ERROR", 500),
             (
@@ -215,6 +257,56 @@ mod tests {
         ] {
             assert_eq!(err.code(), code, "{err}");
             assert_eq!(err.status_code().as_u16(), status, "{err}");
+        }
+    }
+
+    #[test]
+    fn storage_errors_have_their_own_exit_code() {
+        let text = || "x".to_string();
+        for err in [
+            EngineError::DatabaseCorruption(text()),
+            EngineError::DatabaseUnavailable(text()),
+            EngineError::RollbackFailed {
+                original: text(),
+                rollback: text(),
+                backup_path: text(),
+            },
+        ] {
+            assert_eq!(err.exit_code(), 6, "{err}");
+        }
+    }
+
+    #[test]
+    fn a_taken_name_is_reported_with_its_directory() {
+        let root = Path::new("/data/big-project");
+        for (err, expected) in [
+            (
+                EngineError::already_exists("big-project"),
+                "Already exists: 'big-project' already exists in the data directory",
+            ),
+            (
+                EngineError::already_exists_in(root, "config.yaml"),
+                "Already exists: 'config.yaml' already exists in the directory 'big-project'",
+            ),
+            (
+                EngineError::already_exists_in(root, "billing/invoices"),
+                "Already exists: 'invoices' already exists in the directory 'big-project/billing'",
+            ),
+        ] {
+            assert_eq!(err.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn a_failed_rollback_names_both_errors_and_the_backup() {
+        let message = EngineError::RollbackFailed {
+            original: "first".to_string(),
+            rollback: "second".to_string(),
+            backup_path: "p/knowledge.corrupt-1.db".to_string(),
+        }
+        .to_string();
+        for part in ["first", "second", "p/knowledge.corrupt-1.db"] {
+            assert!(message.contains(part), "{message}");
         }
     }
 }

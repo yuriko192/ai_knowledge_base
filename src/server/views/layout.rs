@@ -360,16 +360,36 @@ pub fn render_webpage_with_aside(
     content: Markup,
     aside: Option<Markup>,
 ) -> Markup {
+    render_document(ctx, content, aside, None)
+}
+
+/// For a page that already lists the issues of `project_id` itself.
+pub fn render_webpage_without_banner_for(
+    ctx: &WebpageContext,
+    content: Markup,
+    project_id: &str,
+) -> Markup {
+    render_document(ctx, content, None, Some(project_id))
+}
+
+fn render_document(
+    ctx: &WebpageContext,
+    content: Markup,
+    aside: Option<Markup>,
+    listed_project_id: Option<&str>,
+) -> Markup {
     let mut error_count = 0usize;
     let mut warning_count = 0usize;
-    let mut all_issues = Vec::new();
+    let mut banner_issues = Vec::new();
     for p in &ctx.projects {
         for issue in &p.issues {
             match issue.severity {
                 IssueSeverity::Error => error_count += 1,
                 IssueSeverity::Warning => warning_count += 1,
             }
-            all_issues.push((p.slug.as_str(), issue));
+            if listed_project_id != Some(p.id.as_str()) {
+                banner_issues.push((p, issue));
+            }
         }
     }
 
@@ -405,9 +425,8 @@ pub fn render_webpage_with_aside(
                         (render_sidebar(ctx))
 
                         main class="main-content" {
-                            div class="form-error" role="alert" data-page-error hidden {}
-                            @if !all_issues.is_empty() {
-                                (health_banner(&all_issues, error_count > 0))
+                            @if !banner_issues.is_empty() {
+                                (health_banner(&banner_issues))
                             }
                             (render_breadcrumbs(&ctx.breadcrumbs))
                             (content)
@@ -419,6 +438,8 @@ pub fn render_webpage_with_aside(
                     }
 
                     (render_new_project_modal(ctx))
+                    // In the page from the start, so screen readers announce new messages.
+                    div class="toast-container" role="alert" data-toasts {}
 
                     @if let Some(active) = active_summary {
                         (render_new_subproject_modal(active))

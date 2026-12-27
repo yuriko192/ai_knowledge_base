@@ -12,7 +12,10 @@ use crate::{
     config::{ProjectConfig, RootConfig, load_project_config},
     db::{classify_db_error, open_project_db, utc_now_rfc3339},
     discovery::{
-        health::{HealthIssue, HealthIssueCode, IssueSeverity, ProjectHealth, SubprojectInfo},
+        health::{
+            HealthIssue, HealthIssueCode, IssueSeverity, ProjectHealth, RecoveryAction,
+            SubprojectInfo,
+        },
         reconcile::reconcile_documents,
     },
     error::{EngineError, Result},
@@ -177,33 +180,101 @@ pub fn list_subprojects_from_db(conn: &Connection) -> Result<Vec<SubprojectInfo>
     Ok(out)
 }
 
-fn database_issue(slug: &str, err: EngineError) -> HealthIssue {
-    let (code, manual_hint) = match &err {
+const UNAVAILABLE_HINT: &str =
+    "The database may be healthy, so do not remove it. Fix the cause, then click Rescan.";
+
+fn database_issue(slug: &str, db_path: &Path, err: EngineError) -> HealthIssue {
+    let (code, message) = match &err {
         EngineError::UnsupportedSchemaVersion { .. } => (
             HealthIssueCode::DatabaseUnavailable,
-            format!(
-                "This '{slug}/knowledge.db' was created by a newer version of ai_knowledge. Upgrade the binary or move the DB aside and click Rescan."
-            ),
+            format!("{}: {err}", db_path.display()),
         ),
-        EngineError::DatabaseUnavailable(_) => (
-            HealthIssueCode::DatabaseUnavailable,
-            format!(
-                "The database may be healthy, so do not remove it. Close other programs that use '{slug}/knowledge.db', make it and any knowledge.db-wal and knowledge.db-shm files readable and writable, check the free disk space, then click Rescan."
-            ),
-        ),
-        _ => (
-            HealthIssueCode::CorruptedDatabase,
-            format!(
-                "Inspect, restore, or remove the corrupted '{slug}/knowledge.db' (and any -wal/-shm files), then click Rescan to rebuild it from Markdown files."
-            ),
-        ),
+        EngineError::DatabaseUnavailable(_) => {
+            (HealthIssueCode::DatabaseUnavailable, err.to_string())
+        }
+        _ => (HealthIssueCode::CorruptedDatabase, err.to_string()),
     };
+    let unavailable = code == HealthIssueCode::DatabaseUnavailable;
     HealthIssue {
         code,
         severity: IssueSeverity::Error,
         target_path: format!("{slug}/{PROJECT_DB_FILE}"),
-        message: err.to_string(),
-        manual_hint,
+        message,
+        hint: unavailable.then(|| UNAVAILABLE_HINT.to_string()),
+        actions: if unavailable {
+            Vec::new()
+        } else {
+            vec![RecoveryAction::RebuildProjectDb]
+        },
+    }
+}
+
+/// Why the scan did not find a configured subproject.
+pub enum PathCheck {
+    /// These parts of the path do not exist, outermost first. Empty if every part is a folder.
+    Missing(Vec<RelPath>),
+    /// Something at `part` of the path stops a folder from being there.
+    InTheWay { part: RelPath, reason: String },
+}
+
+/// Compares names with what `read_dir` returns, because a case-insensitive filesystem also finds a
+/// name in a different letter case.
+pub fn check_subproject_path(project_root: &Path, rel: &RelPath) -> PathCheck {
+    let parts = rel.self_and_ancestors();
+    let mut dir = project_root.to_path_buf();
+    for (index, part) in parts.iter().enumerate() {
+        let name = part.file_name();
+        let in_the_way = |reason: String| PathCheck::InTheWay {
+            part: part.clone(),
+            reason,
+        };
+        let entries = std::fs::read_dir(&dir)
+            .and_then(|entries| entries.collect::<std::io::Result<Vec<_>>>());
+        let entries = match entries {
+            Ok(entries) => entries,
+            Err(err) => {
+                return in_the_way(format!("the folder that holds it cannot be read: {err}"));
+            }
+        };
+        let path = dir.join(name);
+        match entries.iter().find(|entry| entry.file_name() == name) {
+            Some(entry) => match entry.file_type() {
+                Ok(kind) if kind.is_dir() => dir = path,
+                Ok(kind) if kind.is_file() => {
+                    return in_the_way(format!("'{part}' is a file, not a folder"));
+                }
+                _ => return in_the_way(format!("'{part}' is not a folder")),
+            },
+            None if std::fs::symlink_metadata(&path).is_ok() => {
+                return in_the_way(format!("'{part}' exists with a different letter case"));
+            }
+            None => return PathCheck::Missing(parts[index..].to_vec()),
+        }
+    }
+    PathCheck::Missing(Vec::new())
+}
+
+fn missing_subproject_issue(project_root: &Path, slug: &str, cfg_path: &str) -> HealthIssue {
+    let relative_path = cfg_path.to_string();
+    let restore = RecoveryAction::RestoreSubproject {
+        relative_path: relative_path.clone(),
+    };
+    let remove = RecoveryAction::RemoveSubproject { relative_path };
+    let check = RelPath::parse(cfg_path).map(|rel| check_subproject_path(project_root, &rel));
+    let (reason, actions) = match check {
+        Ok(PathCheck::InTheWay { reason, .. }) => (reason, vec![remove]),
+        _ => (
+            "its directory does not exist on disk".to_string(),
+            vec![restore, remove],
+        ),
+    };
+    HealthIssue {
+        code: HealthIssueCode::MissingSubprojectPath,
+        severity: IssueSeverity::Warning,
+        target_path: format!("{slug}/{cfg_path}"),
+        message: format!("Subproject '{cfg_path}' is configured in config.yaml, but {reason}."),
+        hint: None,
+        actions,
     }
 }
 
@@ -227,9 +298,8 @@ pub fn discover_project(
                 severity: IssueSeverity::Error,
                 target_path: rel_config,
                 message: "Project config.yaml is missing.".to_string(),
-                manual_hint: format!(
-                    "Create '{slug}/config.yaml' with at least 'name: <Project Name>' and click Rescan, or remove the empty directory."
-                ),
+                hint: None,
+                actions: vec![RecoveryAction::InitProjectConfig],
             }],
             handle: None,
         };
@@ -249,9 +319,8 @@ pub fn discover_project(
                     severity: IssueSeverity::Error,
                     target_path: rel_config,
                     message: err.to_string(),
-                    manual_hint: format!(
-                        "Fix the YAML syntax or schema validation error in '{slug}/config.yaml' and click Rescan."
-                    ),
+                    hint: None,
+                    actions: Vec::new(),
                 }],
                 handle: None,
             };
@@ -271,16 +340,19 @@ pub fn discover_project(
             message: format!(
                 "default_confluence_profile '{profile}' is not defined in root config.yaml under confluence.profiles."
             ),
-            manual_hint: format!(
-                "Add profile '{profile}' to root config.yaml or update/clear default_confluence_profile in Project Settings."
-            ),
+            hint: None,
+            actions: Vec::new(),
         });
     }
 
     // 4. Open SQLite DB, quick_check, and migrate
     let db_path = project_dir.join(PROJECT_DB_FILE);
     let locked = |name: String, mut issues: Vec<HealthIssue>, err: EngineError| {
-        issues.push(database_issue(slug, classify_db_error(&db_path, err)));
+        issues.push(database_issue(
+            slug,
+            &db_path,
+            classify_db_error(&db_path, err),
+        ));
         DiscoveredProject {
             slug: slug.to_string(),
             name,
@@ -304,17 +376,7 @@ pub fn discover_project(
     let discovered_set: BTreeSet<&str> = discovered_subs.iter().map(RelPath::as_str).collect();
     for cfg_path in project_config.subprojects.keys() {
         if !discovered_set.contains(cfg_path.as_str()) {
-            issues.push(HealthIssue {
-                code: HealthIssueCode::MissingSubprojectPath,
-                severity: IssueSeverity::Warning,
-                target_path: format!("{slug}/{cfg_path}"),
-                message: format!(
-                    "Subproject '{cfg_path}' is configured in config.yaml but its directory does not exist on disk."
-                ),
-                manual_hint: format!(
-                    "Create the directory '{slug}/{cfg_path}' or remove its entry from '{slug}/config.yaml', then click Rescan."
-                ),
-            });
+            issues.push(missing_subproject_issue(project_dir, slug, cfg_path));
         }
     }
 
@@ -350,6 +412,11 @@ pub fn discover_project(
     }
 }
 
+/// Hidden folders, such as `.trash`, are not projects.
+pub fn is_project_dir_name(name: &str) -> bool {
+    !name.starts_with('.')
+}
+
 pub fn discover_all(
     data_dir: &Path,
     root_config: &RootConfig,
@@ -364,7 +431,7 @@ pub fn discover_all(
         let Some(slug) = name_os.to_str() else {
             continue;
         };
-        if slug.starts_with('.') {
+        if !is_project_dir_name(slug) {
             continue;
         }
         let Ok(file_type) = entry.file_type() else {
@@ -542,5 +609,110 @@ mod tests {
         fs::remove_file(added).unwrap();
         project.assert_loads_with_the_same_data();
         assert_ne!(code, HealthIssueCode::CorruptedDatabase);
+    }
+
+    fn issue_with(config: &str) -> (TempDir, HealthIssue) {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(PROJECT_CONFIG_FILE), config).unwrap();
+        fs::write(dir.path().join("file"), "x").unwrap();
+        fs::create_dir(dir.path().join("folder")).unwrap();
+        let mut project = discover_project(&RootConfig::default(), dir.path(), "p");
+        assert_eq!(project.health, ProjectHealth::Warning);
+        assert_eq!(project.issues.len(), 1);
+        (dir, project.issues.remove(0))
+    }
+
+    #[test]
+    fn only_unavailable_databases_have_a_hint_and_no_action() {
+        let corrupted = Project::new();
+        fs::write(corrupted.db_path(), "garbage ".repeat(500)).unwrap();
+        let issue = corrupted.discover().issues.remove(0);
+        assert_eq!(issue.actions, [RecoveryAction::RebuildProjectDb]);
+        assert_eq!(issue.hint, None);
+
+        let newer = Project::new();
+        newer
+            .db()
+            .execute_batch("UPDATE project_parameters SET value = '3'")
+            .unwrap();
+        let issue = newer.discover().issues.remove(0);
+        assert_eq!(issue.code, HealthIssueCode::DatabaseUnavailable);
+        assert!(issue.actions.is_empty());
+        assert_eq!(issue.hint.as_deref(), Some(UNAVAILABLE_HINT));
+        assert!(issue.message.contains("version 3"), "{}", issue.message);
+    }
+
+    #[test]
+    fn config_problems_offer_a_repair_only_if_the_file_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let discover = || discover_project(&RootConfig::default(), dir.path(), "p");
+        let issue = discover().issues.remove(0);
+        assert_eq!(issue.actions, [RecoveryAction::InitProjectConfig]);
+        assert_eq!(issue.hint, None);
+
+        fs::write(dir.path().join(PROJECT_CONFIG_FILE), "name: [").unwrap();
+        let issue = discover().issues.remove(0);
+        assert_eq!(issue.code, HealthIssueCode::InvalidProjectConfig);
+        assert!(issue.actions.is_empty() && issue.hint.is_none());
+    }
+
+    #[test]
+    fn a_missing_subproject_names_what_is_in_the_way() {
+        let restore = |path: &str| RecoveryAction::RestoreSubproject {
+            relative_path: path.to_string(),
+        };
+        let remove = |path: &str| RecoveryAction::RemoveSubproject {
+            relative_path: path.to_string(),
+        };
+        for (path, reason, can_restore) in [
+            ("gone", "its directory does not exist on disk", true),
+            ("folder/gone", "its directory does not exist on disk", true),
+            ("file", "'file' is a file, not a folder", false),
+            ("file/deep", "'file' is a file, not a folder", false),
+        ] {
+            let (_dir, issue) =
+                issue_with(&format!("name: P\nsubprojects:\n  {path}:\n    name: N\n"));
+            assert_eq!(issue.code, HealthIssueCode::MissingSubprojectPath);
+            assert_eq!(issue.target_path, format!("p/{path}"));
+            assert_eq!(
+                issue.message,
+                format!("Subproject '{path}' is configured in config.yaml, but {reason}.")
+            );
+            let mut actions = vec![remove(path)];
+            if can_restore {
+                actions.insert(0, restore(path));
+            }
+            assert_eq!(issue.actions, actions, "{path}");
+        }
+    }
+
+    #[test]
+    fn the_path_check_returns_the_missing_parts_outermost_first() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("a")).unwrap();
+        let missing =
+            |path: &str| match check_subproject_path(dir.path(), &RelPath::parse(path).unwrap()) {
+                PathCheck::Missing(parts) => parts.into_iter().map(RelPath::into_string).collect(),
+                PathCheck::InTheWay { reason, .. } => vec![reason],
+            };
+        assert_eq!(missing("a/b/c"), ["a/b", "a/b/c"]);
+        assert!(missing("a").is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_is_in_the_way_and_its_target_is_not_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        for (name, target) in [("link", outside.path()), ("dangling", Path::new("/nope"))] {
+            std::os::unix::fs::symlink(target, dir.path().join(name)).unwrap();
+            let rel = RelPath::parse(&format!("{name}/deep")).unwrap();
+            let PathCheck::InTheWay { part, reason } = check_subproject_path(dir.path(), &rel)
+            else {
+                panic!("{name} is not in the way");
+            };
+            assert_eq!(part.as_str(), name);
+            assert_eq!(reason, format!("'{name}' is not a folder"));
+        }
     }
 }

@@ -307,22 +307,95 @@ function initMenuControls(): void {
   });
 }
 
-function findErrorBox(elt: HTMLElement | undefined): HTMLElement | null {
-  return (
-    elt?.closest("form")?.querySelector<HTMLElement>("[data-form-error]") ??
-    document.querySelector<HTMLElement>("[data-page-error]")
-  );
+const TOAST_DURATION_MS = 8000;
+const toasts = new Map<string, () => void>();
+
+/** Shows an error that belongs to no form. A sticky toast stays until the user closes it. */
+function showToast(message: string, sticky = false): void {
+  const container = document.querySelector<HTMLElement>("[data-toasts]");
+  if (!container) {
+    return;
+  }
+  const restart = toasts.get(message);
+  if (restart) {
+    restart();
+    return;
+  }
+
+  const toast = document.createElement("div");
+  toast.className = "toast";
+  const text = document.createElement("span");
+  text.textContent = message;
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "toast-close";
+  close.setAttribute("aria-label", "Close");
+  close.textContent = "×";
+  toast.append(text, close);
+
+  let timer: number | undefined;
+  let hovered = false;
+  let focused = false;
+  const remove = (): void => {
+    window.clearTimeout(timer);
+    toasts.delete(message);
+    toast.remove();
+  };
+  const restartTimer = (): void => {
+    window.clearTimeout(timer);
+    if (!sticky && !hovered && !focused) {
+      timer = window.setTimeout(remove, TOAST_DURATION_MS);
+    }
+  };
+  close.addEventListener("click", remove);
+  toast.addEventListener("pointerenter", () => {
+    hovered = true;
+    restartTimer();
+  });
+  toast.addEventListener("pointerleave", () => {
+    hovered = false;
+    restartTimer();
+  });
+  toast.addEventListener("focusin", () => {
+    focused = true;
+    restartTimer();
+  });
+  toast.addEventListener("focusout", () => {
+    focused = false;
+    restartTimer();
+  });
+
+  toasts.set(message, restartTimer);
+  container.append(toast);
+  restartTimer();
 }
 
-function showRequestError(elt: HTMLElement | undefined, message: string): void {
-  const box = findErrorBox(elt);
+function findFormErrorBox(elt: HTMLElement | undefined): HTMLElement | null {
+  return elt?.closest("form")?.querySelector<HTMLElement>("[data-form-error]") ?? null;
+}
+
+function showRequestError(elt: HTMLElement | undefined, message: string, sticky = false): void {
+  const box = findFormErrorBox(elt);
   if (!box) {
-    window.alert(message);
+    showToast(message, sticky);
     return;
   }
   box.textContent = message;
   box.removeAttribute("hidden");
   box.scrollIntoView({ block: "nearest" });
+}
+
+function readError(status: number, body: string): { message: string; code?: string } {
+  const fallback = `Request failed (${status})`;
+  try {
+    const parsed = JSON.parse(body) as {
+      error?: { code?: string; message?: string };
+      message?: string;
+    };
+    return { message: parsed.error?.message ?? parsed.message ?? fallback, code: parsed.error?.code };
+  } catch {
+    return { message: body && body.length < 300 ? body : fallback };
+  }
 }
 
 function initHtmxErrorFeedback(): void {
@@ -332,17 +405,9 @@ function initHtmxErrorFeedback(): void {
     if (!xhr) {
       return;
     }
-
-    let message = `Request failed (${xhr.status})`;
-    try {
-      const parsed = JSON.parse(xhr.responseText) as { error?: { message?: string }; message?: string };
-      message = parsed.error?.message ?? parsed.message ?? message;
-    } catch {
-      if (xhr.responseText && xhr.responseText.length < 300) {
-        message = xhr.responseText;
-      }
-    }
-    showRequestError(detail.elt, message);
+    const { message, code } = readError(xhr.status, xhr.responseText);
+    // It holds the backup path, and the banner may be gone.
+    showRequestError(detail.elt, message, code === "ROLLBACK_FAILED");
   });
 
   document.body.addEventListener("htmx:sendError", (event: Event) => {
@@ -351,7 +416,9 @@ function initHtmxErrorFeedback(): void {
   });
 
   document.body.addEventListener("htmx:beforeRequest", (event: Event) => {
-    const box = findErrorBox((event as CustomEvent<{ elt?: HTMLElement }>).detail?.elt);
+    const elt = (event as CustomEvent<{ elt?: HTMLElement }>).detail?.elt;
+    // Only a new submit clears the error. A delayed preview request must leave it.
+    const box = elt instanceof HTMLFormElement ? findFormErrorBox(elt) : null;
     if (box) {
       box.textContent = "";
       box.setAttribute("hidden", "");
@@ -452,6 +519,9 @@ function initClickableRows(): void {
 }
 
 let pendingOrderSave: Promise<void> = Promise.resolve();
+// The order the server last accepted, and the newest one sent to it, by folder.
+const savedOrders = new Map<string, string[]>();
+const latestOrders = new Map<string, string[]>();
 
 function orderPaths(list: HTMLElement): string[] {
   return [...list.querySelectorAll<HTMLElement>(":scope > [data-order-item]")].map(
@@ -459,31 +529,10 @@ function orderPaths(list: HTMLElement): string[] {
   );
 }
 
-async function saveOrder(project: string, parent: string, paths: string[]): Promise<void> {
-  try {
-    const response = await fetch(`/api/projects/${encodeURIComponent(project)}/order`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ parent, paths }),
-      keepalive: true,
-    });
-    if (!response.ok) {
-      throw new Error(`Request failed (${response.status})`);
-    }
-  } catch (error) {
-    window.alert(`Could not save the new order. ${error instanceof Error ? error.message : ""}`);
-    window.location.reload();
-  }
-}
-
-function commitOrder(source: HTMLElement): void {
-  const project = source.dataset.orderProject ?? "";
-  const parent = source.dataset.orderParent ?? "";
-  const paths = orderPaths(source);
-
-  // The same folder can be shown in both the sidebar and the project page.
+/** The same folder can be shown in both the sidebar and the project page. */
+function applyOrder(project: string, parent: string, paths: string[]): void {
   document.querySelectorAll<HTMLElement>("[data-order-list]").forEach((list) => {
-    if (list === source || list.dataset.orderProject !== project || list.dataset.orderParent !== parent) {
+    if (list.dataset.orderProject !== project || list.dataset.orderParent !== parent) {
       return;
     }
     const items = new Map(
@@ -499,6 +548,44 @@ function commitOrder(source: HTMLElement): void {
       }
     });
   });
+}
+
+async function saveOrder(project: string, parent: string, paths: string[]): Promise<void> {
+  const key = `${project}/${parent}`;
+  let failure: string;
+  try {
+    const response = await fetch(`/api/projects/${encodeURIComponent(project)}/order`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ parent, paths }),
+      keepalive: true,
+    });
+    if (response.ok) {
+      savedOrders.set(key, paths);
+      return;
+    }
+    failure = readError(response.status, await response.text()).message;
+  } catch {
+    failure = "Could not reach the server.";
+  }
+  showToast(failure);
+  // A later drag is still waiting to be saved, so its result decides what is shown.
+  const previous = savedOrders.get(key);
+  if (previous && latestOrders.get(key) === paths) {
+    applyOrder(project, parent, previous);
+  }
+}
+
+function commitOrder(source: HTMLElement, previous: string[]): void {
+  const project = source.dataset.orderProject ?? "";
+  const parent = source.dataset.orderParent ?? "";
+  const key = `${project}/${parent}`;
+  const paths = orderPaths(source);
+  if (!savedOrders.has(key)) {
+    savedOrders.set(key, previous);
+  }
+  latestOrders.set(key, paths);
+  applyOrder(project, parent, paths);
 
   // Saves run one at a time so that a slow earlier request cannot overwrite a later order.
   pendingOrderSave = pendingOrderSave.then(() => saveOrder(project, parent, paths));
@@ -569,14 +656,14 @@ function initOrderDragging(): void {
     if (!dropTarget || !list) {
       return;
     }
-    const previous = orderPaths(list).join("\n");
+    const previous = orderPaths(list);
     if (dropTarget.classList.contains("is-drop-before")) {
       dropTarget.before(dragged);
     } else {
       dropTarget.after(dragged);
     }
-    if (orderPaths(list).join("\n") !== previous) {
-      commitOrder(list);
+    if (orderPaths(list).join("\n") !== previous.join("\n")) {
+      commitOrder(list, previous);
     }
   });
 

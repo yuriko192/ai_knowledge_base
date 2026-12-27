@@ -1,15 +1,17 @@
-use std::{net::SocketAddr, sync::Arc};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use axum::{
     Router,
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
 };
+use jiff::Timestamp;
 use tokio::net::TcpListener;
 
 use crate::{
     engine::KnowledgeEngine,
     error::{EngineError, Result},
     server::{api, assets, pages},
+    trash,
 };
 
 #[derive(Clone)]
@@ -61,6 +63,12 @@ fn project_router() -> Router<AppState> {
     Router::new().nest(
         "/projects/{project_id}",
         Router::new()
+            .route("/", delete(api::delete_project))
+            .route("/recover", post(api::recover_project))
+            .route(
+                "/subprojects/{subproject_id}",
+                delete(api::delete_subproject),
+            )
             .route("/config", put(api::update_project_config))
             .route("/rename", post(api::rename_project))
             .route("/subprojects", post(api::create_subproject))
@@ -87,6 +95,7 @@ pub async fn run_server(engine: Arc<KnowledgeEngine>, host: &str, port: u16) -> 
         EngineError::InvalidConfig(format!("invalid bind address '{addr_str}': {e}"))
     })?;
 
+    tokio::spawn(erase_old_trash_daily(engine.data_dir().to_path_buf()));
     let app = build_router(AppState { engine });
     let listener = TcpListener::bind(addr).await?;
     let local_addr = listener.local_addr()?;
@@ -100,6 +109,21 @@ pub async fn run_server(engine: Arc<KnowledgeEngine>, host: &str, port: u16) -> 
 
     tracing::info!("ai_knowledge server shut down cleanly");
     Ok(())
+}
+
+/// The first tick is immediate, so the trash is also checked at startup.
+async fn erase_old_trash_daily(data_dir: PathBuf) {
+    let mut interval = tokio::time::interval(Duration::from_secs(24 * 60 * 60));
+    loop {
+        interval.tick().await;
+        let data_dir = data_dir.clone();
+        let erased =
+            tokio::task::spawn_blocking(move || trash::erase_old(&data_dir, Timestamp::now()))
+                .await;
+        if let Err(err) = erased {
+            tracing::warn!(error = %err, "the trash check failed");
+        }
+    }
 }
 
 async fn shutdown_signal() {
@@ -514,5 +538,242 @@ mod tests {
         assert_eq!(reply.json(), json!({ "paths": ["b.md", "sub", "a.md"] }));
         let index = std::fs::read_to_string(s.dir.path().join("proj/_index.md")).unwrap();
         assert!(index.ends_with("\n- b.md\n- sub/\n- a.md\n"), "{index}");
+    }
+
+    impl TestServer {
+        fn write(&self, rel: &str, text: &str) {
+            let path = self.dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+
+        /// Scans the folders again and returns the project.
+        async fn rescan(&self, slug: &str) -> Value {
+            let reply = self.send("POST", "/api/system/projects/refresh", "", "");
+            let projects = reply.await.json()["projects"].take();
+            let mut projects = projects.as_array().unwrap().iter();
+            projects.find(|p| p["slug"] == slug).unwrap().clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn issues_list_actions_that_the_recover_route_accepts() {
+        let s = TestServer::start().await;
+        s.write(
+            "proj/config.yaml",
+            "name: P\nsubprojects:\n  a/b:\n    name: B\n",
+        );
+        let issue = s.rescan("proj").await["issues"][0].clone();
+        assert_eq!(
+            issue["actions"],
+            json!([
+                { "action": "restore_subproject", "relative_path": "a/b" },
+                { "action": "remove_subproject", "relative_path": "a/b" },
+            ])
+        );
+        assert!(issue["hint"].is_null() && issue.get("manual_hint").is_none());
+
+        let action = issue["actions"][0].clone();
+        let reply = s.json("POST", &s.api("/recover"), action).await;
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        let outcome = reply.json();
+        assert_eq!(outcome["changed"], true);
+        assert!(outcome["backup_path"].is_null());
+        assert_eq!(outcome["project"]["health"], "healthy");
+        assert!(s.dir.path().join("proj/a/b").is_dir());
+
+        for body in [
+            json!({ "action": "erase" }),
+            json!({ "action": "remove_subproject" }),
+        ] {
+            let reply = s.json("POST", &s.api("/recover"), body).await;
+            assert_eq!(
+                (reply.status, reply.error_code().as_str()),
+                (400, "INVALID_INPUT")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn repairs_reload_the_page_only_if_they_work() {
+        let s = TestServer::start().await;
+        s.write(
+            "proj/config.yaml",
+            "name: P\nsubprojects:\n  a b:\n    name: B\n",
+        );
+        let form = "action=restore_subproject&relative_path=a+b";
+        let restored = s.htmx("POST", &s.api("/recover"), form).await;
+        assert_eq!(restored.header("hx-refresh"), Some("true"));
+        assert!(s.dir.path().join("proj/a b").is_dir());
+
+        s.write("bad/config.yaml", "name: B\n");
+        s.write("bad/knowledge.db", &"garbage ".repeat(500));
+        let id = s.rescan("bad").await["id"].as_str().unwrap().to_string();
+        let recover = format!("/api/projects/{id}/recover");
+        let rebuilt = s.htmx("POST", &recover, "action=rebuild_project_db").await;
+        assert_eq!(rebuilt.status, 200, "{}", rebuilt.body);
+        let url = format!("/projects/{id}");
+        assert_eq!(rebuilt.header("hx-redirect"), Some(url.as_str()));
+
+        s.write("bad/config.yaml", "name: ''\n");
+        let failed = s.htmx("POST", &recover, "action=rebuild_project_db").await;
+        assert_eq!(
+            (failed.status, failed.error_code().as_str()),
+            (503, "PROJECT_UNHEALTHY")
+        );
+        assert_eq!(failed.header("hx-redirect"), None);
+        assert_eq!(failed.header("hx-refresh"), None);
+    }
+
+    #[tokio::test]
+    async fn deletes_return_the_trash_path_or_the_next_page() {
+        let s = TestServer::start().await;
+        s.create("a/b/x.md", "x").await;
+        s.create("c/y.md", "y").await;
+        let subprojects = s.rescan("proj").await["subprojects"].take();
+        let id = |path: &str| {
+            let mut all = subprojects.as_array().unwrap().iter();
+            let sub = all.find(|p| p["relative_path"] == path).unwrap();
+            sub["id"].as_str().unwrap().to_string()
+        };
+        let url = |path: &str| s.api(&format!("/subprojects/{}", id(path)));
+
+        let nested = s.htmx("DELETE", &url("a/b"), "").await;
+        let parent = s.page(&format!("/subprojects/{}", id("a")));
+        assert_eq!(nested.header("hx-redirect"), Some(parent.as_str()));
+        let top = s.htmx("DELETE", &url("a"), "").await;
+        assert_eq!(top.header("hx-redirect"), Some(s.page("").as_str()));
+        let json = s.send("DELETE", &url("c"), "", "").await.json();
+        let trash_path = json["trash_path"].as_str().unwrap();
+        assert!(s.dir.path().join(trash_path).join("y.md").exists());
+        assert_eq!(s.send("DELETE", &url("c"), "", "").await.status, 404);
+
+        let project = s.htmx("DELETE", &s.api(""), "").await;
+        assert_eq!(project.header("hx-redirect"), Some("/"));
+        assert!(!s.dir.path().join("proj").exists());
+        assert_eq!(s.send("DELETE", &s.api(""), "", "").await.status, 404);
+    }
+
+    #[tokio::test]
+    async fn an_error_page_shows_each_button_once() {
+        let s = TestServer::start().await;
+        s.write("bad/config.yaml", "name: Bad\n");
+        s.write("bad/knowledge.db", &"garbage ".repeat(500));
+        s.write("empty/a.md", "x");
+        let id = s.rescan("bad").await["id"].as_str().unwrap().to_string();
+
+        let page = s.get(&format!("/projects/{id}")).await.body;
+        let count = |text: &str| page.matches(text).count();
+        assert_eq!(count(">Rebuild database<"), 1);
+        assert_eq!(count(">Delete project<"), 1);
+        // Another project is still in the banner, and the top bar counts both.
+        assert_eq!(count(">Create config.yaml<"), 1);
+        assert!(page.contains("2 error(s)"));
+        assert!(page.contains("Delete the project 'Bad'? The folder is kept"));
+        assert!(page.contains("isolated until fixed)"));
+        assert!(!page.contains("Manual fix"));
+
+        let home = s.get("/").await.body;
+        assert_eq!(home.matches(">Rebuild database<").count(), 1);
+        assert!(!home.contains(">Delete project<"));
+        assert!(home.contains("role=\"alert\" data-toasts"));
+    }
+
+    #[tokio::test]
+    async fn delete_buttons_count_what_goes_with_them() {
+        let s = TestServer::start().await;
+        for path in ["root.md", "a/x.md", "a/b/y.md", "a-b/z.md"] {
+            s.create(path, "x").await;
+        }
+        let project = s.rescan("proj").await;
+        let settings = s.get(&s.page("/settings")).await.body;
+        assert!(settings.contains("Delete the project 'Proj' with 4 documents and 3 subprojects?"));
+        let mut subprojects = project["subprojects"].as_array().unwrap().iter();
+        let a = subprojects.find(|p| p["relative_path"] == "a").unwrap();
+        let url = s.page(&format!("/subprojects/{}", a["id"].as_str().unwrap()));
+        let page = s.get(&url).await.body;
+        assert!(
+            page.contains("Delete the subproject 'a' with 2 documents and 1 nested subprojects?")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_page_of_a_damaged_loaded_project_shows_the_error() {
+        let s = TestServer::start().await;
+        s.create("a.md", "x").await;
+        let db = rusqlite::Connection::open(s.dir.path().join("proj/knowledge.db")).unwrap();
+        db.execute_batch("DROP TABLE documents").unwrap();
+        let page = s.get(&s.page("")).await;
+        assert_eq!(page.status, 500);
+        assert!(
+            page.body
+                .contains("The database of 'proj' is corrupted. Click Rescan")
+        );
+        assert!(!page.body.contains("Project Not Found"));
+        assert_eq!(s.get("/").await.status, 200);
+    }
+
+    #[tokio::test]
+    async fn documents_that_cannot_be_read_are_not_shown_as_an_empty_project() {
+        let s = TestServer::start().await;
+        let doc = s.create("a/x.md", "x").await;
+        let (id, sub) = (doc["id"].as_str().unwrap(), doc["subproject_id"].as_str());
+        // Counting the documents still works, but reading them does not.
+        rusqlite::Connection::open(s.dir.path().join("proj/knowledge.db"))
+            .unwrap()
+            .execute_batch("ALTER TABLE documents DROP COLUMN tags_json")
+            .unwrap();
+        for path in [
+            String::new(),
+            format!("/subprojects/{}", sub.unwrap()),
+            format!("/doc/{id}"),
+            format!("/doc/{id}/edit"),
+        ] {
+            let page = s.get(&s.page(&path)).await;
+            assert_eq!(page.status, 500, "{path}");
+            assert!(page.body.contains("The database of 'proj' is corrupted"));
+            assert!(!page.body.contains("Nothing here yet"), "{path}");
+            assert!(!page.body.contains("Not Found"), "{path}");
+        }
+        assert_eq!(s.get("/").await.status, 200);
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_database_has_a_hint_and_no_rebuild() {
+        let s = TestServer::start().await;
+        rusqlite::Connection::open(s.dir.path().join("proj/knowledge.db"))
+            .unwrap()
+            .execute_batch("UPDATE project_parameters SET value = '99'")
+            .unwrap();
+        let project = s.rescan("proj").await;
+        assert_eq!(project["issues"][0]["code"], "database_unavailable");
+        let page = s.get(&s.page("")).await.body;
+        assert!(page.contains("do not remove it. Fix the cause, then click Rescan."));
+        assert!(!page.contains(">Rebuild database<"));
+
+        let body = json!({ "action": "rebuild_project_db" });
+        let reply = s.json("POST", &s.api("/recover"), body).await;
+        assert_eq!(
+            (reply.status, reply.error_code().as_str()),
+            (503, "PROJECT_UNHEALTHY")
+        );
+        let mut files = std::fs::read_dir(s.dir.path().join("proj")).unwrap();
+        assert!(!files.any(|f| f.unwrap().file_name().to_string_lossy().contains("corrupt")));
+    }
+
+    #[tokio::test]
+    async fn a_new_document_does_not_bring_back_a_deleted_subproject() {
+        let s = TestServer::start().await;
+        let doc = s.create("a/x.md", "x").await;
+        let sub = doc["subproject_id"].as_str().unwrap();
+        let deleted = s.api(&format!("/subprojects/{sub}"));
+        assert_eq!(s.send("DELETE", &deleted, "", "").await.status, 200);
+        let form = format!("subproject_id={sub}&filename=new&content=late");
+        let reply = s.htmx("POST", &s.api("/documents"), &form).await;
+        assert_eq!(
+            (reply.status, reply.error_code().as_str()),
+            (404, "NOT_FOUND")
+        );
+        assert!(!s.dir.path().join("proj/a").exists());
     }
 }

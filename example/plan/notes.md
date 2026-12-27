@@ -47,7 +47,7 @@ All configuration and project knowledge live inside a **single root directory** 
 
 **Key properties:**
 - **Global `config.yaml`** at the root holds only global app settings (server, default UI theme, Ollama embeddings, Confluence auth profiles). There is no list of projects to maintain: projects are found by scanning the folder. The file is never committed, because it holds the wrapped vault key and encrypted credentials (Phase 5). Optional custom Web UI themes live under `<data_dir>/themes/*.yaml` (ignored by project discovery).
-- **`global.db`** at the root maps each project folder to a stable UUID. The app creates and updates it by itself. Renaming a project folder on disk or deleting `global.db` gives new project IDs.
+- **`global.db`** at the root maps each project folder to a stable UUID. The app creates and updates it by itself. The UUID is also stored as `id` in the project's `config.yaml`, which wins over `global.db`, so it survives renaming the folder or deleting `global.db`. A new project always gets a new UUID, and so does a copy of a project folder.
 - **URLs and the API use UUIDs** for projects, subprojects, and documents, so changing a display name or moving a document within its project does not change its URL. Folder paths stay in `config.yaml` and `_index.md`, so those files are readable.
 - **Per-project `<project>/config.yaml`** serves as both the **project marker file** and durable project configuration (managed primarily via the Web UI using atomic write-and-rename, and synced into SQLite).
 - **One local-only SQLite DB per top-level project** (`<project>/knowledge.db`): Holds search indexes (FTS5 + vectors), version history, and Confluence sync cache. Never committed if VCS (`git`/`jj`) is enabled in the future—it can always be rebuilt from `<project>/config.yaml` and the `.md` files. A rebuild from files alone keeps each document ID found in frontmatter and assigns new IDs to other documents and to all subprojects. The Phase 2 rebuild action also keeps IDs that can still be read from the damaged database.
@@ -100,6 +100,7 @@ confluence:
 
 **Per-project `<data_dir>/big-project/config.yaml`:**
 ```yaml
+id: f1e08cd1-fb2a-47c3-95d1-c4f517c1cbc6 # added by the app
 name: Big Project
 default_confluence_profile: work
 
@@ -802,7 +803,7 @@ Implementation is broken into **13 incremental phases**, designed so **Phase 1 s
 ### Phase 2: Automated Project Health Recovery
 **What it does:**
 - **One-click `config.yaml` initialization**: Add a Web UI quick action on directories missing `<project>/config.yaml` to generate a valid default `config.yaml` atomically and immediately load the project.
-- **One-click `knowledge.db` rebuild**: Add a Web UI quick action for corrupted or unreadable `<project>/knowledge.db` files to safely recreate the database from `<project>/config.yaml` and disk `.md` files (re-syncing `subprojects` and `documents`, keeping document IDs found in frontmatter and all IDs still readable in the damaged database, and providing the rebuild hook that later phases extend for Merkle DAG initialization and search re-indexing).
+- **One-click `knowledge.db` rebuild**: Add a Web UI quick action for corrupted `<project>/knowledge.db` files to safely recreate the database from `<project>/config.yaml` and disk `.md` files (re-syncing `subprojects` and `documents`, keeping document IDs found in frontmatter and all IDs still readable in the damaged database, and providing the rebuild hook that later phases extend for Merkle DAG initialization and search re-indexing).
 - **Broken subproject reconciliation**: Add quick actions on missing configured subprojects to either recreate the folder on disk or remove the stale entry from `<project>/config.yaml`.
 - **Delete projects and subprojects**: Add delete buttons that move the folder to `<data_dir>/.trash/`, where it can be restored by hand for 30 days before it is permanently deleted.
 - **Toasts**: Show every failed request that has no form as a toast.
@@ -900,6 +901,7 @@ Implementation is broken into **13 incremental phases**, designed so **Phase 1 s
 - **Confluence Mode (Live / Draft) & 3-way diff UI**: 2-level document mode switcher (`Local` <-> `Confluence`, each with `Live` / `Draft`) decrypting remote previews and attachments on the fly, 3-way diff (`base` / `local_live` / `latest_remote`), and manual **"Mark Drift Resolved"**.
 - **Scoped, single-agent, revocable merge tokens (`merge_tokens`)**: HMAC-indexed (`token_mac`), AEAD-encrypted (`payload_enc`) short-TTL tokens minted/revoked in the Web UI (with 1-click **"Copy Merge Prompt"**), locked on first use to the agent that receives the `merge_handle`, enabling the Confluence MCP tools (`get_confluence_sync_status`, `get_confluence_drift`, `resolve_confluence_drift`).
 - **Human-triggered Draft & Live publishing**: Strictly blocked while drifted + live pre-flight version check, Storage XHTML diff preview from **Local Live**, attachment upload via Confluence Cloud's attachment API, supporting **Publish as Draft (`status: "draft"`)** (update or create under a pasted parent URL) and **Publish Live (`status: "current"`)** with baseline advancement and history logging.
+- **Exact error for a locked project (postponed from Phase 2)**: If a project has an unknown Confluence profile and a database error, requests name the profile warning instead of the database error ([Phase 2 review](phase-2/review.md), finding 1.4).
 
 **Milestone:**
 - Directly from the Web UI, the user can import/link individual Confluence Cloud pages by URL, inspect encrypted remote Live and Draft previews in Confluence Mode, review drift alerts and 3-way diffs, resolve drift manually or mint/revoke a single-agent MCP merge token, and publish **Local Live** documents and attachments back to Confluence as Draft or Live with lossless format fidelity.

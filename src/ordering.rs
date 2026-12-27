@@ -146,6 +146,26 @@ pub fn with_document_moved(text: &str, old: &str, new: Option<&str>) -> Option<S
     Some(join_lines(&lines))
 }
 
+/// Drops the entry of a deleted subproject and everything inside it. Returns `None` if nothing
+/// changes.
+pub fn without_folder(text: &str, folder: &str) -> Option<String> {
+    let is_inside = |line: &str| {
+        item_path(line).is_some_and(|path| {
+            path.strip_prefix(folder)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })
+    };
+    if !text.lines().any(is_inside) {
+        return None;
+    }
+    let lines: Vec<String> = text
+        .lines()
+        .filter(|line| !is_inside(line))
+        .map(ToString::to_string)
+        .collect();
+    Some(join_lines(&lines))
+}
+
 pub fn read_index_file(project_root: &Path) -> Result<String> {
     let path = project_root.join(PROJECT_INDEX_FILE);
     match std::fs::read_to_string(&path) {
@@ -284,5 +304,16 @@ mod tests {
             with_folder_order("Intro\r\n- a.md\r\n", None, &[ProjectEntry::Document(&a)]),
             "Intro\n- a.md\n"
         );
+    }
+
+    #[test]
+    fn a_deleted_folder_leaves_the_list_and_nothing_else_does() {
+        let text = "# Mine\n- billing/\n* billing/deep/\n- billing/a.md\n- billing.md\n- billing-old/\n- billing is a word\n";
+        assert_eq!(
+            without_folder(text, "billing").as_deref(),
+            Some("# Mine\n- billing.md\n- billing-old/\n- billing is a word\n")
+        );
+        assert_eq!(without_folder(text, "other"), None);
+        assert_eq!(without_folder("", "billing"), None);
     }
 }

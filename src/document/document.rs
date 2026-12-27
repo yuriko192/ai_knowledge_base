@@ -281,23 +281,19 @@ fn ensure_subproject_rows(
     Ok(parent_id)
 }
 
-fn validate_free_on_disk(label: &str, path: &Path, rel: &RelPath) -> Result<()> {
-    let rel_path = rel.as_str();
+fn validate_free_on_disk(project_root: &Path, path: &Path, rel: &RelPath) -> Result<()> {
     if path.exists() {
-        return Err(EngineError::AlreadyExists(format!(
-            "{label} '{rel_path}' already exists on disk"
-        )));
+        return Err(EngineError::already_exists_in(project_root, rel.as_str()));
     }
     Ok(())
 }
 
 fn validate_free_in_db(
     tx: &rusqlite::Transaction<'_>,
-    label: &str,
+    project_root: &Path,
     rel: &RelPath,
     exclude_id: Option<&str>,
 ) -> Result<()> {
-    let rel_path = rel.as_str();
     // `IS NOT` matches every row when there is no id to exclude.
     let conflict: Option<String> = tx
         .query_row(
@@ -306,12 +302,16 @@ fn validate_free_in_db(
             |row| row.get(0),
         )
         .optional()?;
-    if conflict.is_some() {
-        return Err(EngineError::AlreadyExists(format!(
-            "{label} '{rel_path}' already exists in database"
-        )));
+    if conflict.is_none() {
+        return Ok(());
     }
-    Ok(())
+    let mut err = EngineError::already_exists_in(project_root, rel.as_str());
+    if !rel.join_fs(project_root).exists()
+        && let EngineError::AlreadyExists(message) = &mut err
+    {
+        message.push_str(". The file is no longer on disk. Click Rescan and try again.");
+    }
+    Err(err)
 }
 
 /// Whether both paths name one file that differs only in letter case, which happens on
@@ -345,7 +345,7 @@ pub fn create_document(
     let target = rel.join_fs(project_root);
     ensure_within_root(project_root, &target)?;
 
-    validate_free_on_disk("document", &target, &rel)?;
+    validate_free_on_disk(project_root, &target, &rel)?;
 
     let parent_rel = rel.parent();
     if let Some(p) = &parent_rel {
@@ -375,7 +375,7 @@ pub fn create_document(
     let hash = compute_blob_hash(&final_content);
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    validate_free_in_db(&tx, "document", &rel, None)?;
+    validate_free_in_db(&tx, project_root, &rel, None)?;
 
     let subproject_id = match &parent_rel {
         Some(p) => ensure_subproject_rows(&tx, config, p, &now)?,
@@ -563,7 +563,7 @@ fn relocate_document(
 
     let case_only = is_case_variant_of_same_file(&old_path, &new_path);
     if !case_only && !same_path {
-        validate_free_on_disk("destination", &new_path, &new_rel)?;
+        validate_free_on_disk(project_root, &new_path, &new_rel)?;
     }
 
     let original = std::fs::read_to_string(&old_path)
@@ -604,7 +604,7 @@ fn relocate_document(
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if !case_only {
-        validate_free_in_db(&tx, "destination", &new_rel, Some(&record.id))?;
+        validate_free_in_db(&tx, project_root, &new_rel, Some(&record.id))?;
     }
 
     let new_subproject_id = match &new_parent {

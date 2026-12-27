@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     config::{
         config::EmbeddingsConfig,
-        io::{write_yaml_atomic, yaml_error_message},
+        io::{write_in_existing_dir, write_yaml_atomic, yaml_error_message},
     },
     error::{EngineError, Result},
     path::{PROJECT_CONFIG_FILE, RelPath},
@@ -13,6 +13,10 @@ use crate::{
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectConfig {
+    /// The UUID used in URLs. It is stored here so that it moves with the folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+
     pub name: String,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -39,6 +43,13 @@ impl ProjectConfig {
 
     pub fn validate(&self, path: &Path) -> Result<()> {
         let file = path.display();
+        if let Some(id) = &self.id
+            && uuid::Uuid::parse_str(id).is_err()
+        {
+            return Err(EngineError::InvalidConfig(format!(
+                "{file}: project 'id' must be a UUID"
+            )));
+        }
         if self.name.trim().is_empty() {
             return Err(EngineError::InvalidConfig(format!(
                 "{file}: project 'name' cannot be empty"
@@ -93,6 +104,33 @@ pub fn save_project_config(project_dir: &Path, config: &ProjectConfig) -> Result
     write_yaml_atomic(&config_path, config)
 }
 
+/// Sets `id` in an existing `config.yaml` by editing only that line, so comments stay.
+pub fn write_project_id(project_dir: &Path, id: &str) -> Result<()> {
+    let config_path = project_dir.join(PROJECT_CONFIG_FILE);
+    let config_file = config_path.display();
+    let raw = std::fs::read_to_string(&config_path)
+        .map_err(|e| EngineError::io_path(config_path.display().to_string(), e))?;
+    let mut lines: Vec<&str> = raw
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("id:"))
+        .collect();
+    // The line has to be inside the document, after its start marker.
+    let at = lines
+        .iter()
+        .position(|line| line.trim_end() == "---")
+        .map_or(0, |marker| marker + 1);
+    let id_line = format!("id: {id}\n");
+    lines.insert(at, &id_line);
+    let updated = lines.concat();
+    let parsed = serde_saphyr::from_str::<ProjectConfig>(&updated);
+    if !parsed.is_ok_and(|cfg| cfg.id.as_deref() == Some(id)) {
+        return Err(EngineError::InvalidConfig(format!(
+            "{config_file}: could not add the project 'id' line"
+        )));
+    }
+    write_in_existing_dir(&config_path, updated.as_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,5 +179,44 @@ mod tests {
             let err = load(yaml).unwrap_err();
             assert!(matches!(err, EngineError::InvalidConfig(_)), "{yaml}");
         }
+    }
+
+    const ID: &str = "7f0c1d5e-3a0b-4a53-9c53-0f3b7c1f0a11";
+
+    #[test]
+    fn the_project_id_is_added_without_changing_other_lines() {
+        let old = "0d8a5d5c-52a7-4f7e-8f6e-5b1c2a3d4e5f";
+        for (before, after) in [
+            ("name: P # mine\n", format!("id: {ID}\nname: P # mine\n")),
+            (
+                "# top\n---\nname: P\n",
+                format!("# top\n---\nid: {ID}\nname: P\n"),
+            ),
+            (
+                &format!("name: P\nid: {old}\n"),
+                format!("id: {ID}\nname: P\n"),
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join(PROJECT_CONFIG_FILE);
+            std::fs::write(&file, before).unwrap();
+            write_project_id(dir.path(), ID).unwrap();
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), after);
+        }
+    }
+
+    #[test]
+    fn a_config_that_cannot_take_an_id_line_stays_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(PROJECT_CONFIG_FILE);
+        std::fs::write(&file, "{name: P}\n").unwrap();
+        assert!(write_project_id(dir.path(), ID).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{name: P}\n");
+    }
+
+    #[test]
+    fn a_project_id_has_to_be_a_uuid() {
+        let err = load("id: big\nname: P\n").unwrap_err();
+        assert!(err.to_string().contains("must be a UUID"), "{err}");
     }
 }

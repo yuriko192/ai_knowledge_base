@@ -1,22 +1,34 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, PoisonError, Weak},
+    time::Duration,
 };
 
 use rusqlite::{Connection, params};
-use tokio::sync::{Mutex, OwnedMutexGuard, RwLock};
+use serde::Serialize;
+use tokio::{
+    sync::{Mutex, OwnedMutexGuard, RwLock},
+    time::Instant,
+};
+
+use uuid::Uuid;
 
 use crate::{
     config::{
         ProjectConfig, RootConfig, SubprojectConfig, load_or_create_root_config,
         load_project_config, load_root_config, save_project_config,
     },
-    db::{ensure_project_id, open_global_db, utc_now_rfc3339},
+    db::{
+        ensure_project_id, forget_missing_projects, forget_project, loaded_db_error,
+        open_global_db, utc_now_rfc3339,
+    },
     discovery::{
-        DiscoveredProject, DiscoveredProjectSummary, HealthIssue, ProjectHandle, ProjectHealth,
-        SubprojectInfo, discover_all, discover_project, list_subprojects_from_db,
-        sync_subprojects_table, walk_subprojects,
+        Backup, DiscoveredProject, DiscoveredProjectSummary, HealthIssue, PathCheck, ProjectHandle,
+        ProjectHealth, RecoveryAction, SubprojectInfo, check_subproject_path, create_database,
+        discover_all, discover_project, init_project_config, is_project_dir_name,
+        list_subprojects_from_db, read_old_rows, remove_created_folders, remove_subproject,
+        restore_subproject, save_existing_project_config, sync_subprojects_table, walk_subprojects,
     },
     document::{
         DocumentRecord, DocumentWithContent, DocumentWriteResult, create_document as doc_create,
@@ -27,10 +39,22 @@ use crate::{
     error::{EngineError, Result},
     ordering::{
         load_order, ordered_children, read_index_file, with_document_moved, with_folder_order,
-        write_index_file,
+        without_folder, write_index_file,
     },
-    path::{RelPath, ensure_within_root, validate_project_slug},
+    path::{PROJECT_DB_FILE, RelPath, ensure_within_root, validate_project_slug},
+    trash::move_to_trash,
 };
+
+/// How long a rebuild or delete waits for running requests to close the old database.
+const HANDLE_WAIT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RecoveryOutcome {
+    pub changed: bool,
+    /// Relative to the data directory; set only by a rebuild.
+    pub backup_path: Option<String>,
+    pub project: DiscoveredProjectSummary,
+}
 
 pub struct KnowledgeEngine {
     data_dir: PathBuf,
@@ -39,35 +63,26 @@ pub struct KnowledgeEngine {
     projects: RwLock<BTreeMap<String, DiscoveredProject>>,
     slug_to_id: RwLock<BTreeMap<String, String>>,
     id_to_slug: RwLock<BTreeMap<String, String>>,
-}
-
-/// Replaces a project after a scan. The write lock moves to the new handle, because a change that
-/// started with the old one may still be running.
-fn replace_project(
-    projects: &mut BTreeMap<String, DiscoveredProject>,
-    mut refreshed: DiscoveredProject,
-) {
-    if let Some(old) = projects
-        .get(&refreshed.slug)
-        .and_then(|p| p.handle.as_ref())
-        && let Some(new) = refreshed.handle.as_mut().and_then(Arc::get_mut)
-    {
-        new.write_lock = Arc::clone(&old.write_lock);
-    }
-    projects.insert(refreshed.slug.clone(), refreshed);
+    /// Only one repair, delete or full rescan runs at a time. Always taken before a `write_lock`.
+    recovery_lock: Mutex<()>,
+    /// Every handle that was registered, to see when the old database connections are closed.
+    handles: std::sync::Mutex<Vec<(String, Weak<ProjectHandle>)>>,
 }
 
 fn sync_project_registry(
     global_conn: &Connection,
+    data_dir: &Path,
     projects: &BTreeMap<String, DiscoveredProject>,
 ) -> Result<(BTreeMap<String, String>, BTreeMap<String, String>)> {
     let mut slug_to_id = BTreeMap::new();
     let mut id_to_slug = BTreeMap::new();
     for p in projects.values() {
-        let id = ensure_project_id(global_conn, &p.slug, &p.name)?;
+        let id = ensure_project_id(global_conn, data_dir, &p.slug, &p.name)?;
         slug_to_id.insert(p.slug.clone(), id.clone());
         id_to_slug.insert(id, p.slug.clone());
     }
+    // After the loop, so that a renamed folder has taken over its row.
+    forget_missing_projects(global_conn, |slug| projects.contains_key(slug))?;
     Ok((slug_to_id, id_to_slug))
 }
 
@@ -82,7 +97,12 @@ impl KnowledgeEngine {
         let abs_dir = abs_dir.canonicalize().unwrap_or(abs_dir);
         let global_conn = open_global_db(&abs_dir)?;
         let projects = discover_all(&abs_dir, &root_config)?;
-        let (slug_to_id, id_to_slug) = sync_project_registry(&global_conn, &projects)?;
+        let (slug_to_id, id_to_slug) = sync_project_registry(&global_conn, &abs_dir, &projects)?;
+        let handles = projects
+            .values()
+            .filter_map(|p| p.handle.as_ref())
+            .map(|h| (h.slug.clone(), Arc::downgrade(h)))
+            .collect();
 
         Ok((
             Self {
@@ -92,6 +112,8 @@ impl KnowledgeEngine {
                 projects: RwLock::new(projects),
                 slug_to_id: RwLock::new(slug_to_id),
                 id_to_slug: RwLock::new(id_to_slug),
+                recovery_lock: Mutex::new(()),
+                handles: std::sync::Mutex::new(handles),
             },
             is_new,
         ))
@@ -124,12 +146,45 @@ impl KnowledgeEngine {
             .collect()
     }
 
+    /// Replaces a project after a scan. The write lock moves to the new handle, because a change
+    /// that started with an old one may still be running.
+    fn register(
+        &self,
+        projects: &mut BTreeMap<String, DiscoveredProject>,
+        mut refreshed: DiscoveredProject,
+    ) {
+        let mut handles = self.handles.lock().unwrap_or_else(PoisonError::into_inner);
+        handles.retain(|(_, handle)| handle.strong_count() > 0);
+        let old_lock = projects
+            .get(&refreshed.slug)
+            .and_then(|p| p.handle.clone())
+            .or_else(|| {
+                handles
+                    .iter()
+                    .rev()
+                    .filter(|(slug, _)| *slug == refreshed.slug)
+                    .find_map(|(_, handle)| handle.upgrade())
+            })
+            .map(|h| Arc::clone(&h.write_lock));
+        // `get_mut` needs a handle without weak references, so it is tracked afterwards.
+        if let Some(lock) = old_lock
+            && let Some(new) = refreshed.handle.as_mut().and_then(Arc::get_mut)
+        {
+            new.write_lock = lock;
+        }
+        if let Some(new) = &refreshed.handle {
+            handles.push((refreshed.slug.clone(), Arc::downgrade(new)));
+        }
+        projects.insert(refreshed.slug.clone(), refreshed);
+    }
+
     pub async fn refresh_all(&self) -> Result<Vec<DiscoveredProjectSummary>> {
+        let _recovery_guard = self.recovery_lock.lock().await;
         let new_root_cfg = load_root_config(&self.data_dir)?;
         let new_projects = discover_all(&self.data_dir, &new_root_cfg)?;
         let (new_slug_to_id, new_id_to_slug) = {
             let global_conn = self.global_db.lock().await;
-            sync_project_registry(&global_conn, &new_projects)?
+            sync_project_registry(&global_conn, &self.data_dir, &new_projects)?
         };
         {
             *self.root_config.write().await = new_root_cfg;
@@ -138,7 +193,7 @@ impl KnowledgeEngine {
             let mut projects = self.projects.write().await;
             projects.retain(|slug, _| new_projects.contains_key(slug));
             for refreshed in new_projects.into_values() {
-                replace_project(&mut projects, refreshed);
+                self.register(&mut projects, refreshed);
             }
         }
         {
@@ -161,15 +216,14 @@ impl KnowledgeEngine {
         let mut out = Vec::with_capacity(snapshot.len());
         for (id, slug, name, health, issues, handle) in snapshot {
             let (document_count, subprojects, order) = match handle {
-                Some(h) => {
-                    let conn = h.conn.lock().await;
-                    let count: usize = conn
-                        .query_row("SELECT COUNT(*) FROM documents", [], |r| r.get::<_, i64>(0))
-                        .unwrap_or(0)
-                        .max(0) as usize;
-                    let subs = list_subprojects_from_db(&conn).unwrap_or_default();
-                    (count, subs, load_order(&h.root_dir))
-                }
+                Some(h) => match read_contents(&h).await {
+                    Ok(contents) => contents,
+                    // The other projects stay usable.
+                    Err(err) => {
+                        tracing::warn!(project = %slug, error = %err, "could not read a project");
+                        (0, Vec::new(), Vec::new())
+                    }
+                },
                 None => (0, Vec::new(), Vec::new()),
             };
             out.push(DiscoveredProjectSummary {
@@ -207,15 +261,7 @@ impl KnowledgeEngine {
         };
 
         let (document_count, subprojects, order) = match handle {
-            Some(h) => {
-                let conn = h.conn.lock().await;
-                let count: usize = conn
-                    .query_row("SELECT COUNT(*) FROM documents", [], |r| r.get::<_, i64>(0))
-                    .unwrap_or(0)
-                    .max(0) as usize;
-                let subs = list_subprojects_from_db(&conn).unwrap_or_default();
-                (count, subs, load_order(&h.root_dir))
-            }
+            Some(h) => read_contents(&h).await?,
             None => (0, Vec::new(), Vec::new()),
         };
 
@@ -266,10 +312,290 @@ impl KnowledgeEngine {
         }
     }
 
-    async fn rescan_project(&self, handle: &ProjectHandle) {
+    /// Every scan of a single project goes through here. A folder that was deleted is removed from
+    /// the registry, so that a repair cannot offer to create it again.
+    async fn scan_project(&self, slug: &str) -> Result<DiscoveredProject> {
+        let project_dir = self.data_dir.join(slug);
+        let is_dir = std::fs::symlink_metadata(&project_dir).is_ok_and(|meta| meta.is_dir());
+        if !is_dir || !is_project_dir_name(slug) {
+            self.unregister(slug).await;
+            if let Err(err) = forget_project(&*self.global_db.lock().await, slug) {
+                tracing::warn!(project = %slug, error = %err, "could not forget a missing project");
+            }
+            return Err(EngineError::ProjectNotFound(slug.to_string()));
+        }
         let root_cfg = self.root_config.read().await.clone();
-        let refreshed = discover_project(&root_cfg, &handle.root_dir, &handle.slug);
-        replace_project(&mut *self.projects.write().await, refreshed);
+        Ok(discover_project(&root_cfg, &project_dir, slug))
+    }
+
+    /// Puts a scan result into the registry. The repair already happened, so a failure to store the
+    /// name in `global.db` is only logged.
+    async fn register_scan(&self, project: DiscoveredProject, known_id: Option<String>) {
+        let slug = project.slug.clone();
+        let id = {
+            let global_conn = self.global_db.lock().await;
+            match ensure_project_id(&global_conn, &self.data_dir, &slug, &project.name) {
+                Ok(id) => Some(id),
+                Err(err) => {
+                    tracing::warn!(project = %slug, error = %err, "could not update global.db");
+                    known_id
+                }
+            }
+        };
+        self.register(&mut *self.projects.write().await, project);
+        if let Some(id) = id {
+            self.slug_to_id
+                .write()
+                .await
+                .insert(slug.clone(), id.clone());
+            self.id_to_slug.write().await.insert(id, slug);
+        }
+    }
+
+    async fn unregister(&self, slug: &str) {
+        self.projects.write().await.remove(slug);
+        if let Some(id) = self.slug_to_id.write().await.remove(slug) {
+            self.id_to_slug.write().await.remove(&id);
+        }
+    }
+
+    async fn known_id(&self, slug: &str) -> Option<String> {
+        self.slug_to_id.read().await.get(slug).cloned()
+    }
+
+    async fn rescan_project(&self, handle: &ProjectHandle) {
+        let known_id = self.known_id(&handle.slug).await;
+        match self.scan_project(&handle.slug).await {
+            Ok(refreshed) => self.register_scan(refreshed, known_id).await,
+            Err(err) => tracing::warn!(error = %err, "could not rescan a project"),
+        }
+    }
+
+    /// The caller must not hold a handle of this project.
+    async fn wait_for_closed_handles(&self, slug: &str) -> Result<()> {
+        let deadline = Instant::now() + HANDLE_WAIT;
+        loop {
+            let in_use = {
+                let handles = self.handles.lock().unwrap_or_else(PoisonError::into_inner);
+                handles
+                    .iter()
+                    .any(|(s, handle)| s == slug && handle.strong_count() > 0)
+            };
+            if !in_use {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(EngineError::DatabaseUnavailable(format!(
+                    "the database of '{slug}' is still in use, so nothing was changed"
+                )));
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Locks the project if it is loaded. A project in `Error` state has no write lock.
+    async fn lock_if_loaded(&self, slug: &str) -> Result<Option<OwnedMutexGuard<()>>> {
+        match self.lock_project(slug).await {
+            Ok((_, guard)) => Ok(Some(guard)),
+            Err(EngineError::ProjectUnhealthy { .. }) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    pub async fn recover_project(
+        &self,
+        slug: &str,
+        action: RecoveryAction,
+    ) -> Result<RecoveryOutcome> {
+        let _recovery_guard = self.recovery_lock.lock().await;
+        let write_guard = self.lock_if_loaded(slug).await?;
+        let known_id = self.known_id(slug).await;
+        // The page may be old, and the user may have fixed the problem on disk.
+        let scan = self.scan_project(slug).await?;
+
+        if !scan.issues.iter().any(|i| i.actions.contains(&action)) {
+            let failed = scan.has_errors().then(|| first_reason(&scan));
+            let project_dir = scan.root_dir.clone();
+            self.register_scan(scan, known_id).await;
+            if let Some(reason) = failed {
+                return Err(EngineError::ProjectUnhealthy {
+                    slug: slug.to_string(),
+                    reason,
+                });
+            }
+            if let RecoveryAction::RestoreSubproject { relative_path } = &action
+                && let Ok(rel) = RelPath::parse(relative_path)
+                && load_project_config(&project_dir)
+                    .is_ok_and(|c| c.subprojects.contains_key(relative_path))
+                && let PathCheck::InTheWay { part, .. } = check_subproject_path(&project_dir, &rel)
+            {
+                return Err(EngineError::already_exists_in(&project_dir, part.as_str()));
+            }
+            return Ok(RecoveryOutcome {
+                changed: false,
+                backup_path: None,
+                project: self.get_project_summary(slug).await?,
+            });
+        }
+
+        let project_dir = scan.root_dir.clone();
+        let mut backup_path = None;
+        let mut created = Vec::new();
+        let mut rebuilt = None;
+        let result = match &action {
+            RecoveryAction::InitProjectConfig => {
+                drop(scan);
+                init_project_config(&project_dir, slug, known_id.clone())
+            }
+            RecoveryAction::RebuildProjectDb => {
+                // New requests now get `PROJECT_UNHEALTHY`. A save that waits for the lock gets it,
+                // sees that, and closes its handle without writing.
+                self.register_scan(scan, known_id.clone()).await;
+                drop(write_guard);
+                self.rebuild_database(slug, &project_dir)
+                    .await
+                    .map(|(project, path)| {
+                        rebuilt = Some(project);
+                        backup_path = Some(path);
+                    })
+            }
+            RecoveryAction::RestoreSubproject { relative_path } => {
+                drop(scan);
+                restore_subproject(&project_dir, relative_path).map(|folders| created = folders)
+            }
+            RecoveryAction::RemoveSubproject { relative_path } => {
+                drop(scan);
+                remove_subproject(&project_dir, relative_path)
+            }
+        };
+
+        // The registry has to match the disk even after a failure.
+        let after = match rebuilt {
+            Some(project) => project,
+            None => self.scan_project(slug).await?,
+        };
+        // A filesystem can report that it made a folder which the scan then does not find.
+        let still_missing = after.issues.iter().any(|i| {
+            matches!(&action, RecoveryAction::RestoreSubproject { relative_path }
+                if i.target_path == format!("{slug}/{relative_path}"))
+        });
+        let result = match created.last() {
+            Some(dir) if still_missing => Err(EngineError::io_path(
+                dir.display().to_string(),
+                std::io::Error::other("the new folder was reported as created but is not there"),
+            )),
+            _ => result,
+        };
+        let after = if result.is_err() {
+            drop(after);
+            remove_created_folders(&created);
+            self.scan_project(slug).await?
+        } else {
+            after
+        };
+        self.register_scan(after, known_id).await;
+        result?;
+
+        Ok(RecoveryOutcome {
+            changed: true,
+            backup_path,
+            project: self.get_project_summary(slug).await?,
+        })
+    }
+
+    /// Returns the loaded project and the backup path, relative to the data directory.
+    async fn rebuild_database(
+        &self,
+        slug: &str,
+        project_dir: &Path,
+    ) -> Result<(DiscoveredProject, String)> {
+        self.wait_for_closed_handles(slug).await?;
+        let old_rows = read_old_rows(project_dir);
+        let mut backup = Backup::new(project_dir);
+        let backup_path = format!("{slug}/{}", backup.file_name());
+
+        let mut created_new = false;
+        let rebuilt = async {
+            backup.rename_old_files()?;
+            created_new = true;
+            create_database(project_dir, &old_rows)?;
+            let project = self.scan_project(slug).await?;
+            if project.has_errors() {
+                return Err(EngineError::DatabaseCorruption(first_reason(&project)));
+            }
+            Ok(project)
+        }
+        .await;
+
+        match rebuilt {
+            Ok(project) => Ok((project, backup_path)),
+            Err(original) => match backup.roll_back(created_new) {
+                Ok(()) => Err(original),
+                Err(rollback) => {
+                    let err = EngineError::RollbackFailed {
+                        original: original.to_string(),
+                        rollback: rollback.to_string(),
+                        backup_path,
+                    };
+                    tracing::error!(project = %slug, database = PROJECT_DB_FILE, error = %err, "rebuild failed");
+                    Err(err)
+                }
+            },
+        }
+    }
+
+    /// Moves the project folder to the trash and returns where it is, relative to the data
+    /// directory.
+    pub async fn delete_project(&self, slug: &str) -> Result<String> {
+        let _recovery_guard = self.recovery_lock.lock().await;
+        let write_guard = self.lock_if_loaded(slug).await?;
+        let known_id = self.known_id(slug).await;
+        // Only to see that the folder is still there.
+        drop(self.scan_project(slug).await?);
+        self.unregister(slug).await;
+        drop(write_guard);
+
+        // A running save could create the folder again, so it has to finish first.
+        let moved = match self.wait_for_closed_handles(slug).await {
+            Ok(()) => move_to_trash(&self.data_dir, slug),
+            Err(err) => Err(err),
+        };
+        if moved.is_ok() {
+            // The folder is gone, so this must not report a failed delete.
+            if let Err(err) = forget_project(&*self.global_db.lock().await, slug) {
+                tracing::warn!(project = %slug, error = %err, "could not forget a deleted project");
+            }
+        } else {
+            let project = self.scan_project(slug).await?;
+            self.register_scan(project, known_id).await;
+        }
+        moved
+    }
+
+    /// Moves the folder of a subproject to the trash. Returns where it is, and the parent
+    /// subproject that is left.
+    pub async fn delete_subproject(
+        &self,
+        slug: &str,
+        subproject_id: &str,
+    ) -> Result<(String, Option<String>)> {
+        let _recovery_guard = self.recovery_lock.lock().await;
+        let (handle, _write_guard) = self.lock_project(slug).await?;
+        let subproject = with_db(&handle, |conn| find_subproject(conn, subproject_id)).await?;
+        let rel = RelPath::parse(&subproject.relative_path)?;
+        let dir = rel.join_fs(&handle.root_dir);
+        ensure_within_root(&handle.root_dir, &dir)?;
+        if !std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
+            return Err(EngineError::SubprojectNotFound(subproject_id.to_string()));
+        }
+        let trash_path = move_to_trash(&self.data_dir, &format!("{slug}/{rel}"))?;
+
+        // The folder is gone, so the rest is cleanup that must not report a failed delete.
+        if let Err(err) = forget_subproject(&handle.root_dir, rel.as_str()) {
+            tracing::warn!(project = %slug, error = %err, "could not remove a deleted subproject");
+        }
+        self.rescan_project(&handle).await;
+        Ok((trash_path, subproject.parent_id))
     }
 
     pub async fn get_project_config(&self, slug: &str) -> Result<ProjectConfig> {
@@ -279,14 +605,12 @@ impl KnowledgeEngine {
 
     pub async fn list_subprojects(&self, slug: &str) -> Result<Vec<SubprojectInfo>> {
         let handle = self.get_project_handle(slug).await?;
-        let conn = handle.conn.lock().await;
-        list_subprojects_from_db(&conn)
+        with_db(&handle, |conn| list_subprojects_from_db(conn)).await
     }
 
     pub async fn get_subproject(&self, slug: &str, subproject_id: &str) -> Result<SubprojectInfo> {
         let handle = self.get_project_handle(slug).await?;
-        let conn = handle.conn.lock().await;
-        find_subproject(&conn, subproject_id)
+        with_db(&handle, |conn| find_subproject(conn, subproject_id)).await
     }
 
     pub async fn create_project(
@@ -311,6 +635,7 @@ impl KnowledgeEngine {
             .map_err(|e| EngineError::io_path(project_dir.display().to_string(), e))?;
 
         let cfg = ProjectConfig {
+            id: Some(Uuid::new_v4().to_string()),
             name: name.to_string(),
             default_confluence_profile: profile,
             embeddings: None,
@@ -325,13 +650,15 @@ impl KnowledgeEngine {
         let discovered = discover_project(&root_cfg, &project_dir, slug);
         let id = {
             let global_conn = self.global_db.lock().await;
-            ensure_project_id(&global_conn, &discovered.slug, &discovered.name)?
+            ensure_project_id(
+                &global_conn,
+                &self.data_dir,
+                &discovered.slug,
+                &discovered.name,
+            )?
         };
         {
-            self.projects
-                .write()
-                .await
-                .insert(slug.to_string(), discovered);
+            self.register(&mut *self.projects.write().await, discovered);
             self.slug_to_id
                 .write()
                 .await
@@ -352,7 +679,7 @@ impl KnowledgeEngine {
         let target_dir = rel.join_fs(&handle.root_dir);
         ensure_within_root(&handle.root_dir, &target_dir)?;
         let mut config = load_project_config(&handle.root_dir)?;
-        validate_new_subproject_dir(&target_dir, &rel, project_slug)?;
+        validate_new_subproject_dir(&handle.root_dir, &target_dir, &rel)?;
 
         std::fs::create_dir_all(&target_dir)
             .map_err(|e| EngineError::io_path(target_dir.display().to_string(), e))?;
@@ -361,11 +688,11 @@ impl KnowledgeEngine {
             .map(|n| n.trim().to_string())
             .filter(|n| !n.is_empty());
 
-        {
-            let mut conn = handle.conn.lock().await;
+        with_db(&handle, |conn| {
             let on_disk = walk_subprojects(&handle.root_dir);
-            sync_subprojects_table(&mut conn, &on_disk, &config)?;
-        }
+            sync_subprojects_table(conn, &on_disk, &config)
+        })
+        .await?;
 
         if let Some(name) = trimmed_name {
             config
@@ -407,15 +734,15 @@ impl KnowledgeEngine {
 
         let (handle, _write_guard) = self.lock_project(project_slug).await?;
         let mut config = load_project_config(&handle.root_dir)?;
-        let rel_path = {
-            let conn = handle.conn.lock().await;
-            let rel_path = find_subproject(&conn, subproject_id)?.relative_path;
+        let rel_path = with_db(&handle, |conn| {
+            let rel_path = find_subproject(conn, subproject_id)?.relative_path;
             conn.execute(
                 "UPDATE subprojects SET name = ?1, updated_at = ?2 WHERE id = ?3",
                 params![trimmed, utc_now_rfc3339(), subproject_id],
             )?;
-            rel_path
-        };
+            Ok(rel_path)
+        })
+        .await?;
 
         config.subprojects.insert(
             rel_path,
@@ -442,9 +769,12 @@ impl KnowledgeEngine {
             .map(|p| p.trim().to_string())
             .filter(|p| !p.is_empty());
 
+        let current = load_project_config(&handle.root_dir)?;
+        // The caller cannot change the UUID.
+        updated.id = current.id;
         // Preserve existing embeddings override if caller omitted it.
         if updated.embeddings.is_none() {
-            updated.embeddings = load_project_config(&handle.root_dir)?.embeddings;
+            updated.embeddings = current.embeddings;
         }
 
         self.apply_project_config(&handle, &updated).await?;
@@ -461,7 +791,7 @@ impl KnowledgeEngine {
         save_project_config(&handle.root_dir, config)?;
         self.rescan_project(handle).await;
         let global_conn = self.global_db.lock().await;
-        ensure_project_id(&global_conn, &handle.slug, &config.name)?;
+        ensure_project_id(&global_conn, &self.data_dir, &handle.slug, &config.name)?;
         Ok(())
     }
 
@@ -472,11 +802,13 @@ impl KnowledgeEngine {
         recursive: bool,
     ) -> Result<Vec<DocumentRecord>> {
         let handle = self.get_project_handle(project_slug).await?;
-        let conn = handle.conn.lock().await;
-        if let Some(id) = subproject_id {
-            find_subproject(&conn, id)?;
-        }
-        doc_list(&conn, subproject_id, recursive)
+        with_db(&handle, |conn| {
+            if let Some(id) = subproject_id {
+                find_subproject(conn, id)?;
+            }
+            doc_list(conn, subproject_id, recursive)
+        })
+        .await
     }
 
     pub async fn read_document(
@@ -485,8 +817,7 @@ impl KnowledgeEngine {
         doc_ref: &str,
     ) -> Result<DocumentWithContent> {
         let handle = self.get_project_handle(project_slug).await?;
-        let conn = handle.conn.lock().await;
-        doc_read(&handle.root_dir, &conn, doc_ref)
+        with_db(&handle, |conn| doc_read(&handle.root_dir, conn, doc_ref)).await
     }
 
     pub async fn create_document(
@@ -496,14 +827,10 @@ impl KnowledgeEngine {
         content: &str,
     ) -> Result<DocumentWriteResult> {
         let (handle, _write_guard) = self.lock_project(project_slug).await?;
-        let mut conn = handle.conn.lock().await;
-        doc_create(
-            &handle.root_dir,
-            &mut conn,
-            &handle.config,
-            rel_path,
-            content,
-        )
+        with_db(&handle, |conn| {
+            doc_create(&handle.root_dir, conn, &handle.config, rel_path, content)
+        })
+        .await
     }
 
     pub async fn update_document(
@@ -513,8 +840,10 @@ impl KnowledgeEngine {
         content: &str,
     ) -> Result<DocumentWriteResult> {
         let (handle, _write_guard) = self.lock_project(project_slug).await?;
-        let mut conn = handle.conn.lock().await;
-        doc_update(&handle.root_dir, &mut conn, doc_ref, content)
+        with_db(&handle, |conn| {
+            doc_update(&handle.root_dir, conn, doc_ref, content)
+        })
+        .await
     }
 
     pub async fn rename_document(
@@ -524,17 +853,13 @@ impl KnowledgeEngine {
         new_title: &str,
     ) -> Result<DocumentRecord> {
         let (handle, _write_guard) = self.lock_project(project_slug).await?;
-        let mut conn = handle.conn.lock().await;
-        let old_rel_path = resolve_document_row(&conn, doc_ref)?.rel_path;
-        let renamed = doc_rename(
-            &handle.root_dir,
-            &mut conn,
-            &handle.config,
-            doc_ref,
-            new_title,
-        )?;
-        sync_order_after_move(&handle.root_dir, &old_rel_path, Some(&renamed.rel_path));
-        Ok(renamed)
+        with_db(&handle, |conn| {
+            let old_rel_path = resolve_document_row(conn, doc_ref)?.rel_path;
+            let renamed = doc_rename(&handle.root_dir, conn, &handle.config, doc_ref, new_title)?;
+            sync_order_after_move(&handle.root_dir, &old_rel_path, Some(&renamed.rel_path));
+            Ok(renamed)
+        })
+        .await
     }
 
     pub async fn move_document(
@@ -544,17 +869,19 @@ impl KnowledgeEngine {
         new_rel_path: &str,
     ) -> Result<DocumentRecord> {
         let (handle, _write_guard) = self.lock_project(project_slug).await?;
-        let mut conn = handle.conn.lock().await;
-        let old_rel_path = resolve_document_row(&conn, doc_ref)?.rel_path;
-        let moved = doc_move(
-            &handle.root_dir,
-            &mut conn,
-            &handle.config,
-            doc_ref,
-            new_rel_path,
-        )?;
-        sync_order_after_move(&handle.root_dir, &old_rel_path, Some(&moved.rel_path));
-        Ok(moved)
+        with_db(&handle, |conn| {
+            let old_rel_path = resolve_document_row(conn, doc_ref)?.rel_path;
+            let moved = doc_move(
+                &handle.root_dir,
+                conn,
+                &handle.config,
+                doc_ref,
+                new_rel_path,
+            )?;
+            sync_order_after_move(&handle.root_dir, &old_rel_path, Some(&moved.rel_path));
+            Ok(moved)
+        })
+        .await
     }
 
     pub async fn move_document_across_projects(
@@ -581,26 +908,26 @@ impl KnowledgeEngine {
             (src_handle, dst_handle, _guards) = (src, dst, [src_guard, dst_guard]);
         }
 
-        let source_doc = {
-            let src_conn = src_handle.conn.lock().await;
-            doc_read(&src_handle.root_dir, &src_conn, doc_ref)?
-        };
+        let source_doc = with_db(&src_handle, |conn| {
+            doc_read(&src_handle.root_dir, conn, doc_ref)
+        })
+        .await?;
 
-        let created = {
-            let mut dst_conn = dst_handle.conn.lock().await;
+        let created = with_db(&dst_handle, |conn| {
             doc_create(
                 &dst_handle.root_dir,
-                &mut dst_conn,
+                conn,
                 &dst_handle.config,
                 new_rel_path,
                 &source_doc.content,
-            )?
-        };
+            )
+        })
+        .await?;
 
-        let delete_result = {
-            let mut src_conn = src_handle.conn.lock().await;
-            doc_delete(&src_handle.root_dir, &mut src_conn, &source_doc.id)
-        };
+        let delete_result = with_db(&src_handle, |conn| {
+            doc_delete(&src_handle.root_dir, conn, &source_doc.id)
+        })
+        .await;
 
         if let Err(err) = delete_result {
             let mut dst_conn = dst_handle.conn.lock().await;
@@ -627,10 +954,12 @@ impl KnowledgeEngine {
         doc_ref: &str,
     ) -> Result<DocumentRecord> {
         let (handle, _write_guard) = self.lock_project(project_slug).await?;
-        let mut conn = handle.conn.lock().await;
-        let deleted = doc_delete(&handle.root_dir, &mut conn, doc_ref)?;
-        sync_order_after_move(&handle.root_dir, &deleted.rel_path, None);
-        Ok(deleted)
+        with_db(&handle, |conn| {
+            let deleted = doc_delete(&handle.root_dir, conn, doc_ref)?;
+            sync_order_after_move(&handle.root_dir, &deleted.rel_path, None);
+            Ok(deleted)
+        })
+        .await
     }
 
     /// Saves the order of the entries directly inside `parent` (`None` for the project root) and
@@ -643,13 +972,15 @@ impl KnowledgeEngine {
         paths: &[String],
     ) -> Result<Vec<String>> {
         let (handle, _write_guard) = self.lock_project(project_slug).await?;
-        let conn = handle.conn.lock().await;
-        let subprojects = list_subprojects_from_db(&conn)?;
-        let parent_path = match parent {
-            Some(id) => Some(find_subproject(&conn, id)?.relative_path),
-            None => None,
-        };
-        let docs = doc_list(&conn, parent, false)?;
+        let (subprojects, parent_path, docs) = with_db(&handle, |conn| {
+            let subprojects = list_subprojects_from_db(conn)?;
+            let parent_path = match parent {
+                Some(id) => Some(find_subproject(conn, id)?.relative_path),
+                None => None,
+            };
+            Ok((subprojects, parent_path, doc_list(conn, parent, false)?))
+        })
+        .await?;
 
         let entries = ordered_children(parent, &subprojects, &docs, paths);
         let current = read_index_file(&handle.root_dir)?;
@@ -659,6 +990,52 @@ impl KnowledgeEngine {
         )?;
         Ok(entries.iter().map(|e| e.path().to_string()).collect())
     }
+}
+
+/// Runs database work on a loaded project, and names the project if the database fails.
+async fn with_db<T>(
+    handle: &ProjectHandle,
+    work: impl FnOnce(&mut Connection) -> Result<T>,
+) -> Result<T> {
+    let mut conn = handle.conn.lock().await;
+    work(&mut conn).map_err(|err| loaded_db_error(&handle.slug, err))
+}
+
+/// The document count, the subprojects and the order of a loaded project.
+async fn read_contents(
+    handle: &ProjectHandle,
+) -> Result<(usize, Vec<SubprojectInfo>, Vec<String>)> {
+    let (count, subprojects) = with_db(handle, |conn| {
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM documents", [], |r| r.get(0))?;
+        Ok((count.max(0) as usize, list_subprojects_from_db(conn)?))
+    })
+    .await?;
+    Ok((count, subprojects, load_order(&handle.root_dir)))
+}
+
+/// Removes a deleted subproject and everything inside it from `config.yaml` and `_index.md`.
+fn forget_subproject(project_root: &Path, folder: &str) -> Result<()> {
+    let mut config = load_project_config(project_root)?;
+    let before = config.subprojects.len();
+    config.subprojects.retain(|path, _| {
+        !path
+            .strip_prefix(folder)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    });
+    if config.subprojects.len() != before {
+        save_existing_project_config(project_root, &config)?;
+    }
+    match without_folder(&read_index_file(project_root)?, folder) {
+        Some(updated) => write_index_file(project_root, &updated),
+        None => Ok(()),
+    }
+}
+
+fn first_reason(project: &DiscoveredProject) -> String {
+    project.issues.first().map_or_else(
+        || "project failed discovery".to_string(),
+        |i| i.message.clone(),
+    )
 }
 
 /// The document change is already on disk, so a failure here is logged instead of returned.
@@ -691,19 +1068,18 @@ fn validate_name(kind: &str, name: &str) -> Result<()> {
 
 fn validate_new_project_dir(project_dir: &Path, slug: &str) -> Result<()> {
     if project_dir.exists() {
-        return Err(EngineError::AlreadyExists(format!(
-            "project directory '{slug}' already exists"
-        )));
+        return Err(EngineError::already_exists(slug));
     }
     Ok(())
 }
 
-fn validate_new_subproject_dir(target_dir: &Path, rel: &RelPath, project_slug: &str) -> Result<()> {
-    let rel_path = rel.as_str();
+fn validate_new_subproject_dir(
+    project_root: &Path,
+    target_dir: &Path,
+    rel: &RelPath,
+) -> Result<()> {
     if target_dir.exists() {
-        return Err(EngineError::AlreadyExists(format!(
-            "subproject '{rel_path}' already exists in project '{project_slug}'"
-        )));
+        return Err(EngineError::already_exists_in(project_root, rel.as_str()));
     }
     Ok(())
 }
@@ -1304,7 +1680,7 @@ mod tests {
             let project = projects.iter().find(|p| p.slug == slug).unwrap();
             assert!(!project.id.is_empty());
             for issue in &project.issues {
-                assert!(!issue.message.is_empty() && !issue.manual_hint.is_empty());
+                assert!(!issue.message.is_empty());
             }
             project
                 .issues
@@ -1392,5 +1768,618 @@ mod tests {
             .unwrap();
         assert_eq!(err.exit_code(), 6);
         assert!(err.to_string().contains("global.db"), "{err}");
+    }
+
+    const FIXED_ID: &str = "7f0c1d5e-3a0b-4a53-9c53-0f3b7c1f0a11";
+
+    impl Fixture {
+        fn write(&self, rel: &str, text: &str) {
+            fs::create_dir_all(self.path(rel).parent().unwrap()).unwrap();
+            fs::write(self.path(rel), text).unwrap();
+        }
+
+        /// A project made by hand, with one document that has an `id` and one without.
+        fn write_project(&self, slug: &str) {
+            self.write(&format!("{slug}/config.yaml"), "name: Made # by hand\n");
+            self.write(&format!("{slug}/_index.md"), "- plain.md\n- sub/\n");
+            self.write(&format!("{slug}/plain.md"), "plain\n");
+            self.write(
+                &format!("{slug}/sub/fixed.md"),
+                &format!("---\nid: {FIXED_ID}\n---\nfixed\n"),
+            );
+        }
+
+        fn db(&self, slug: &str) -> Connection {
+            Connection::open(self.path(slug).join(PROJECT_DB_FILE)).unwrap()
+        }
+
+        fn names(&self, rel: &str) -> Vec<String> {
+            let mut names: Vec<_> = fs::read_dir(self.path(rel))
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        }
+
+        fn backups(&self, slug: &str) -> Vec<String> {
+            let mut names = self.names(slug);
+            names.retain(|n| n.starts_with("knowledge.corrupt-") && n.ends_with(".db"));
+            names
+        }
+
+        async fn recover(&self, slug: &str, action: RecoveryAction) -> Result<RecoveryOutcome> {
+            self.engine.recover_project(slug, action).await
+        }
+
+        async fn summary(&self, slug: &str) -> DiscoveredProjectSummary {
+            self.engine.get_project_summary(slug).await.unwrap()
+        }
+
+        /// The IDs of the subprojects and documents by path.
+        async fn ids(&self, slug: &str) -> BTreeMap<String, String> {
+            let docs = self.all(slug).await.into_iter().map(|d| (d.rel_path, d.id));
+            let subs = self.engine.list_subprojects(slug).await.unwrap();
+            docs.chain(subs.into_iter().map(|s| (s.relative_path, s.id)))
+                .collect()
+        }
+    }
+
+    fn restore(path: &str) -> RecoveryAction {
+        RecoveryAction::RestoreSubproject {
+            relative_path: path.to_string(),
+        }
+    }
+
+    fn remove(path: &str) -> RecoveryAction {
+        RecoveryAction::RemoveSubproject {
+            relative_path: path.to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_folder_without_a_config_loads_after_one_repair() {
+        let f = Fixture::new().await;
+        f.write("notes/a.md", "x");
+        f.engine.refresh_all().await.unwrap();
+        let id = f.summary("notes").await.id;
+
+        let first = f
+            .recover("notes", RecoveryAction::InitProjectConfig)
+            .await
+            .unwrap();
+        assert!(first.changed && first.backup_path.is_none());
+        assert_eq!(first.project.health, ProjectHealth::Healthy);
+        assert_eq!(
+            (first.project.id, first.project.name.as_str()),
+            (id, "notes")
+        );
+        assert_eq!(f.all("notes").await.len(), 1);
+
+        let again = f
+            .recover("notes", RecoveryAction::InitProjectConfig)
+            .await
+            .unwrap();
+        assert!(!again.changed);
+    }
+
+    #[tokio::test]
+    async fn a_config_that_appeared_in_the_meantime_is_loaded_and_not_changed() {
+        let f = Fixture::new().await;
+        fs::create_dir(f.path("notes")).unwrap();
+        f.engine.refresh_all().await.unwrap();
+        f.write("notes/config.yaml", "name: Mine # comment\n");
+        let outcome = f
+            .recover("notes", RecoveryAction::InitProjectConfig)
+            .await
+            .unwrap();
+        assert!(!outcome.changed);
+        assert_eq!(outcome.project.name, "Mine");
+        let config = f.read("notes/config.yaml");
+        assert!(config.starts_with("id: "), "{config}");
+        assert!(config.ends_with("\nname: Mine # comment\n"), "{config}");
+
+        f.write("notes/config.yaml", "name: ''\n");
+        assert!(matches!(
+            f.recover("notes", RecoveryAction::InitProjectConfig).await,
+            Err(EngineError::ProjectUnhealthy { .. })
+        ));
+        assert_eq!(f.read("notes/config.yaml"), "name: ''\n");
+    }
+
+    #[tokio::test]
+    async fn a_rebuild_keeps_the_old_file_and_changes_no_document() {
+        let f = Fixture::new().await;
+        f.write_project("made");
+        let garbage = "garbage ".repeat(500);
+        f.write("made/knowledge.db", &garbage);
+        f.engine.refresh_all().await.unwrap();
+        let id = f.summary("made").await.id;
+        let files = ["config.yaml", "_index.md", "plain.md", "sub/fixed.md"];
+        let read_all = || files.map(|file| f.read(&format!("made/{file}")));
+        let before = read_all();
+
+        let outcome = f
+            .recover("made", RecoveryAction::RebuildProjectDb)
+            .await
+            .unwrap();
+        assert!(outcome.changed);
+        assert_eq!(outcome.project.health, ProjectHealth::Healthy);
+        assert_eq!(outcome.project.id, id);
+        assert_eq!(outcome.project.order, ["plain.md", "sub"]);
+        assert_eq!(f.read(&outcome.backup_path.unwrap()), garbage);
+        assert_eq!(read_all(), before);
+        assert_eq!(f.ids("made").await["sub/fixed.md"], FIXED_ID);
+        f.assert_consistent("made").await;
+
+        // A double click.
+        let again = f
+            .recover("made", RecoveryAction::RebuildProjectDb)
+            .await
+            .unwrap();
+        assert!(!again.changed && again.backup_path.is_none());
+        assert_eq!(f.backups("made").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_rebuild_keeps_the_ids_that_are_still_readable() {
+        for (damage, kept, lost) in [
+            ("DROP TABLE documents", "sub", "plain.md"),
+            ("DROP TABLE subprojects", "plain.md", "sub"),
+            ("DELETE FROM project_parameters", "sub", ""),
+        ] {
+            let f = Fixture::new().await;
+            f.write_project("made");
+            f.engine.refresh_all().await.unwrap();
+            let before = f.ids("made").await;
+            f.db("made").execute_batch(damage).unwrap();
+            let projects = f.engine.refresh_all().await.unwrap();
+            let made = projects.iter().find(|p| p.slug == "made").unwrap();
+            assert_eq!(made.issues[0].actions, [RecoveryAction::RebuildProjectDb]);
+
+            f.recover("made", RecoveryAction::RebuildProjectDb)
+                .await
+                .unwrap();
+            let after = f.ids("made").await;
+            assert_eq!(after[kept], before[kept], "{damage}");
+            assert_eq!(after["sub/fixed.md"], FIXED_ID, "{damage}");
+            if lost.is_empty() {
+                assert_eq!(after, before, "{damage}");
+            } else {
+                assert_ne!(after[lost], before[lost], "{damage}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn files_win_over_the_old_rows_in_a_rebuild() {
+        let f = Fixture::new().await;
+        f.write_project("made");
+        f.write("made/deleted.md", "deleted");
+        f.engine.refresh_all().await.unwrap();
+        let before = f.ids("made").await;
+        f.db("made")
+            .execute_batch("DROP TABLE subprojects")
+            .unwrap();
+        fs::remove_file(f.path("made/deleted.md")).unwrap();
+        fs::rename(f.path("made/plain.md"), f.path("made/renamed.md")).unwrap();
+        f.engine.refresh_all().await.unwrap();
+
+        f.recover("made", RecoveryAction::RebuildProjectDb)
+            .await
+            .unwrap();
+        let after = f.ids("made").await;
+        assert_eq!(after["renamed.md"], before["plain.md"]);
+        assert!(!after.contains_key("deleted.md") && !after.contains_key("plain.md"));
+        f.assert_consistent("made").await;
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_database_is_never_rebuilt() {
+        let f = Fixture::new().await;
+        f.write_project("made");
+        f.engine.refresh_all().await.unwrap();
+        let set_version = |version: &str| {
+            f.db("made")
+                .execute("UPDATE project_parameters SET value = ?1", [version])
+                .unwrap();
+        };
+        let before = f.ids("made").await;
+        set_version("3");
+        assert!(matches!(
+            f.recover("made", RecoveryAction::RebuildProjectDb).await,
+            Err(EngineError::ProjectUnhealthy { .. })
+        ));
+        assert!(f.backups("made").is_empty());
+
+        set_version("2");
+        f.engine.refresh_all().await.unwrap();
+        assert_eq!(f.ids("made").await, before);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_rebuild_leaves_the_original_files() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let f = Fixture::new().await;
+        f.write_project("made");
+        f.write("made/knowledge.db", &"garbage ".repeat(500));
+        f.engine.refresh_all().await.unwrap();
+        let before = (f.names("made"), f.read("made/knowledge.db"));
+        let set_mode = |mode| {
+            fs::set_permissions(f.path("made"), fs::Permissions::from_mode(mode)).unwrap();
+        };
+        set_mode(0o555);
+        let result = f.recover("made", RecoveryAction::RebuildProjectDb).await;
+        set_mode(0o755);
+
+        assert!(matches!(result, Err(EngineError::IoPath { .. })));
+        assert_eq!((f.names("made"), f.read("made/knowledge.db")), before);
+        let made = f.summary("made").await;
+        assert_eq!(made.issues[0].actions, [RecoveryAction::RebuildProjectDb]);
+        f.create("a.md", "other projects still work").await;
+    }
+
+    #[tokio::test]
+    async fn a_database_in_use_is_not_rebuilt() {
+        let f = Fixture::new().await;
+        let running = f.engine.get_project_handle("proj").await.unwrap();
+        f.db("proj").execute_batch("DROP TABLE documents").unwrap();
+        let rebuild = f.recover("proj", RecoveryAction::RebuildProjectDb).await;
+        assert!(matches!(rebuild, Err(EngineError::DatabaseUnavailable(_))));
+        assert!(f.backups("proj").is_empty());
+        let project = f.summary("proj").await;
+        assert_eq!(
+            project.issues[0].actions,
+            [RecoveryAction::RebuildProjectDb]
+        );
+
+        drop(running);
+        f.recover("proj", RecoveryAction::RebuildProjectDb)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_database_in_use_is_not_deleted() {
+        let f = Fixture::new().await;
+        let doc = f.create("a.md", "x").await;
+        let running = f.engine.get_project_handle("proj").await.unwrap();
+        let deleted = f.engine.delete_project("proj").await;
+        assert!(matches!(deleted, Err(EngineError::DatabaseUnavailable(_))));
+        assert!(!f.path(".trash").exists());
+        // The project is usable again, and shares the lock with the request that still runs.
+        assert_eq!(f.all("proj").await[0].id, doc.id);
+        let current = f.engine.get_project_handle("proj").await.unwrap();
+        assert!(Arc::ptr_eq(&running.write_lock, &current.write_lock));
+    }
+
+    #[tokio::test]
+    async fn a_save_that_waits_for_a_rebuild_does_not_write() {
+        let f = Fixture::new().await;
+        let doc = f.create("a.md", "old").await;
+        f.db("proj").execute_batch("DROP TABLE documents").unwrap();
+        let before = f.read("proj/a.md");
+        let handle = f.engine.get_project_handle("proj").await.unwrap();
+        let busy = Arc::clone(&handle.write_lock).lock_owned().await;
+        drop(handle);
+        let (rebuild, save, ()) = tokio::join!(
+            f.recover("proj", RecoveryAction::RebuildProjectDb),
+            f.engine.update_document("proj", &doc.id, "new"),
+            async { drop(busy) },
+        );
+        assert!(rebuild.unwrap().changed);
+        assert!(matches!(save, Err(EngineError::ProjectUnhealthy { .. })));
+        assert_eq!(f.read("proj/a.md"), before);
+        assert_eq!(f.all("proj").await[0].id, doc.id);
+    }
+
+    #[tokio::test]
+    async fn damage_of_a_loaded_project_is_shown_and_a_rescan_offers_the_rebuild() {
+        let f = Fixture::new().await;
+        f.write_project("made");
+        f.engine.refresh_all().await.unwrap();
+        f.db("made").execute_batch("DROP TABLE documents").unwrap();
+
+        let err = f.engine.get_project_summary("made").await.unwrap_err();
+        assert!(matches!(err, EngineError::DatabaseCorruption(_)));
+        assert!(err.to_string().contains("Click Rescan"), "{err}");
+        let listed = f.engine.list_project_summaries().await;
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().all(|p| p.issues.is_empty()));
+        f.create("a.md", "other projects still work").await;
+
+        f.engine.refresh_all().await.unwrap();
+        let made = f.summary("made").await;
+        assert_eq!(made.issues[0].actions, [RecoveryAction::RebuildProjectDb]);
+        assert!(made.issues[0].message.contains("missing table 'documents'"));
+    }
+
+    #[tokio::test]
+    async fn a_missing_subproject_can_be_restored_with_its_parents() {
+        let f = Fixture::new().await;
+        f.write(
+            "proj/config.yaml",
+            "name: P\nsubprojects:\n  a/b:\n    name: Inner\n",
+        );
+        let outcome = f.recover("proj", restore("a/b")).await.unwrap();
+        assert!(outcome.changed);
+        assert_eq!(outcome.project.health, ProjectHealth::Healthy);
+        assert!(f.path("proj/a/b").is_dir());
+        assert_eq!(f.subproject("a/b").await.name, "Inner");
+        assert!(!f.recover("proj", restore("a/b")).await.unwrap().changed);
+        assert!(!f.recover("proj", restore("other")).await.unwrap().changed);
+        assert!(!f.path("proj/other").exists());
+    }
+
+    #[tokio::test]
+    async fn a_missing_subproject_can_be_removed_from_the_config() {
+        let f = Fixture::new().await;
+        let config = "name: P\nembeddings:\n  model: custom\nsubprojects:\n  gone:\n    name: G\n  gone/deep:\n    name: D\n";
+        f.write("proj/config.yaml", config);
+        f.engine.refresh_all().await.unwrap();
+        // This edit is newer than the last scan.
+        f.write("proj/config.yaml", &config.replace("name: P", "name: Q"));
+
+        let outcome = f.recover("proj", remove("gone")).await.unwrap();
+        assert!(outcome.changed);
+        assert_eq!(outcome.project.name, "Q");
+        let left: Vec<_> = outcome.project.issues.iter().map(|i| &i.actions).collect();
+        assert_eq!(left, [&vec![restore("gone/deep"), remove("gone/deep")]]);
+        let config = load_project_config(&f.path("proj")).unwrap();
+        assert_eq!(config.embeddings.unwrap().model, "custom");
+    }
+
+    #[tokio::test]
+    async fn create_folder_reports_a_file_that_appeared_in_the_way() {
+        let f = Fixture::new().await;
+        f.write(
+            "proj/config.yaml",
+            "name: P\nsubprojects:\n  a/b:\n    name: B\n",
+        );
+        f.engine.refresh_all().await.unwrap();
+        f.write("proj/a", "a file");
+        let err = f.recover("proj", restore("a/b")).await.unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Already exists: 'a' already exists in the directory 'proj'"
+        );
+        assert_eq!(f.read("proj/a"), "a file");
+        assert_eq!(f.summary("proj").await.issues[0].actions, [remove("a/b")]);
+    }
+
+    #[tokio::test]
+    async fn no_repair_brings_back_a_deleted_project() {
+        for action in [
+            RecoveryAction::InitProjectConfig,
+            RecoveryAction::RebuildProjectDb,
+            restore("a"),
+            remove("a"),
+        ] {
+            let f = Fixture::new().await;
+            fs::remove_dir_all(f.path("proj")).unwrap();
+            assert!(matches!(
+                f.recover("proj", action).await,
+                Err(EngineError::ProjectNotFound(_))
+            ));
+            assert!(!f.path("proj").exists());
+            assert!(f.engine.list_project_summaries().await.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_deleted_project_can_be_moved_back() {
+        let f = Fixture::new().await;
+        f.write_project("made");
+        f.engine.refresh_all().await.unwrap();
+        let (id, ids) = (f.summary("made").await.id, f.ids("made").await);
+
+        let trash_path = f.engine.delete_project("made").await.unwrap();
+        assert!(trash_path.starts_with(".trash/") && trash_path.ends_with("/made"));
+        assert!(!f.path("made").exists());
+        assert_eq!(f.read(&format!("{trash_path}/plain.md")), "plain\n");
+        assert!(matches!(
+            f.engine
+                .update_document("made", &ids["plain.md"], "late")
+                .await,
+            Err(EngineError::ProjectNotFound(_))
+        ));
+        assert!(matches!(
+            f.engine.delete_project("made").await,
+            Err(EngineError::ProjectNotFound(_))
+        ));
+        let slugs = |list: Vec<DiscoveredProjectSummary>| -> Vec<String> {
+            list.into_iter().map(|p| p.slug).collect()
+        };
+        assert_eq!(slugs(f.engine.refresh_all().await.unwrap()), ["proj"]);
+
+        fs::rename(f.path(&trash_path), f.path("made")).unwrap();
+        f.engine.refresh_all().await.unwrap();
+        assert_eq!(f.summary("made").await.id, id);
+        assert_eq!(f.ids("made").await, ids);
+    }
+
+    #[tokio::test]
+    async fn broken_projects_can_be_deleted() {
+        let f = Fixture::new().await;
+        f.write("no-config/a.md", "x");
+        f.write_project("corrupt");
+        f.write("corrupt/knowledge.db", &"garbage ".repeat(500));
+        f.engine.refresh_all().await.unwrap();
+        for (slug, file) in [("no-config", "a.md"), ("corrupt", "plain.md")] {
+            let trash_path = f.engine.delete_project(slug).await.unwrap();
+            assert!(f.path(&trash_path).join(file).exists());
+            assert!(!f.path(slug).exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_delete_leaves_the_project_usable() {
+        let f = Fixture::new().await;
+        let doc = f.create("sub/a.md", "x").await;
+        f.write(".trash", "a file is in the way");
+        assert!(f.engine.delete_project("proj").await.is_err());
+        let sub = f.subproject("sub").await.id;
+        assert!(f.engine.delete_subproject("proj", &sub).await.is_err());
+        assert_eq!(f.all("proj").await[0].id, doc.id);
+        f.engine
+            .update_document("proj", &doc.id, "still works")
+            .await
+            .unwrap();
+        f.assert_consistent("proj").await;
+    }
+
+    #[tokio::test]
+    async fn deleting_a_subproject_forgets_it_and_everything_inside() {
+        let f = Fixture::new().await;
+        for path in ["billing", "billing/deep", "billing-old"] {
+            f.engine
+                .create_subproject("proj", path, Some(format!("Name of {path}")))
+                .await
+                .unwrap();
+        }
+        let gone = f.create("billing/deep/a.md", "x").await;
+        f.create("billing-old/b.md", "x").await;
+        f.create("billing.md", "x").await;
+        f.write(
+            "proj/_index.md",
+            "- billing-old/\n- billing/\n- billing.md\n- billing/deep/\n",
+        );
+        f.engine.refresh_all().await.unwrap();
+        let before = f.ids("proj").await;
+
+        let deep = f.subproject("billing/deep").await;
+        let billing = f.subproject("billing").await;
+        assert_eq!(deep.parent_id.as_deref(), Some(billing.id.as_str()));
+        let (trash_path, parent) = f
+            .engine
+            .delete_subproject("proj", &billing.id)
+            .await
+            .unwrap();
+        assert_eq!(parent, None);
+        assert!(trash_path.ends_with("/proj/billing"), "{trash_path}");
+        assert!(f.path(&trash_path).join("deep/a.md").exists());
+
+        let mut expected = before;
+        expected.retain(|path, _| !path.starts_with("billing/") && path != "billing");
+        assert_eq!(f.ids("proj").await, expected);
+        assert_eq!(f.read("proj/_index.md"), "- billing-old/\n- billing.md\n");
+        let config = load_project_config(&f.path("proj")).unwrap();
+        assert_eq!(
+            config.subprojects.keys().collect::<Vec<_>>(),
+            ["billing-old"]
+        );
+        assert_eq!(f.summary("proj").await.health, ProjectHealth::Healthy);
+
+        // A document that was open in an editor.
+        assert!(matches!(
+            f.engine.update_document("proj", &gone.id, "late").await,
+            Err(EngineError::DocumentNotFound(_))
+        ));
+        assert!(!f.path("proj/billing").exists());
+        assert!(matches!(
+            f.engine.delete_subproject("proj", &billing.id).await,
+            Err(EngineError::SubprojectNotFound(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_name_that_only_the_index_knows_asks_for_a_rescan() {
+        let f = Fixture::new().await;
+        f.create("sub/a.md", "x").await;
+        let message = async || {
+            let err = f.engine.create_document("proj", "sub/a.md", "y").await;
+            err.unwrap_err().to_string()
+        };
+        let taken = "Already exists: 'a.md' already exists in the directory 'proj/sub'";
+        assert_eq!(message().await, taken);
+        fs::remove_file(f.path("proj/sub/a.md")).unwrap();
+        assert_eq!(
+            message().await,
+            format!("{taken}. The file is no longer on disk. Click Rescan and try again.")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_new_project_does_not_take_over_a_deleted_one() {
+        let f = Fixture::new().await;
+        let old = f.summary("proj").await.id;
+        let trash_path = f.engine.delete_project("proj").await.unwrap();
+        let new = f.engine.create_project("proj", "New", None).await.unwrap();
+        assert_ne!(new.id, old);
+
+        // The old folder comes back under a free name and keeps its links.
+        fs::rename(f.path(&trash_path), f.path("restored")).unwrap();
+        f.engine.refresh_all().await.unwrap();
+        assert_eq!(
+            f.engine.resolve_project_slug(&old).await.unwrap(),
+            "restored"
+        );
+        assert_eq!(
+            f.engine.resolve_project_slug(&new.id).await.unwrap(),
+            "proj"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_repair_works_without_the_global_db() {
+        let f = Fixture::new().await;
+        let id = f.summary("proj").await.id;
+        f.write(
+            "proj/config.yaml",
+            &format!("id: {id}\nname: P\nsubprojects:\n  a:\n    name: A\n"),
+        );
+        Connection::open(f.path("global.db"))
+            .unwrap()
+            .execute_batch("DROP TABLE projects")
+            .unwrap();
+        let outcome = f.recover("proj", restore("a")).await.unwrap();
+        assert!(outcome.changed);
+        assert_eq!(outcome.project.id, id);
+        assert_eq!(f.engine.resolve_project_slug(&id).await.unwrap(), "proj");
+    }
+
+    #[tokio::test]
+    async fn a_rebuild_keeps_the_old_timestamps() {
+        let f = Fixture::new().await;
+        f.write_project("made");
+        f.engine.refresh_all().await.unwrap();
+        let (created, updated) = ("2020-01-01T00:00:00.000Z", "2021-01-01T00:00:00.000Z");
+        let db = f.db("made");
+        db.execute(
+            "UPDATE documents SET created_at = ?1, updated_at = ?2",
+            [created, updated],
+        )
+        .unwrap();
+        db.execute_batch("DROP TABLE subprojects").unwrap();
+        drop(db);
+        f.engine.refresh_all().await.unwrap();
+        f.recover("made", RecoveryAction::RebuildProjectDb)
+            .await
+            .unwrap();
+        for doc in f.all("made").await {
+            assert_eq!(
+                (doc.created_at.as_str(), doc.updated_at.as_str()),
+                (created, updated)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_subproject_is_deleted_even_if_the_config_cannot_be_cleaned() {
+        let f = Fixture::new().await;
+        f.create("sub/a.md", "x").await;
+        let sub = f.subproject("sub").await.id;
+        f.write("proj/config.yaml", "name: [\n");
+        let (trash_path, _) = f.engine.delete_subproject("proj", &sub).await.unwrap();
+        assert!(f.path(&trash_path).join("a.md").exists());
+        assert!(!f.path("proj/sub").exists());
+        assert_eq!(f.read("proj/config.yaml"), "name: [\n");
+        let project = f.summary("proj").await;
+        assert_eq!(
+            project.issues[0].code,
+            HealthIssueCode::InvalidProjectConfig
+        );
     }
 }

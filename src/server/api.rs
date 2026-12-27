@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, future::Future, sync::Arc};
 
 use axum::{
     Json,
@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
     config::{ProjectConfig, SubprojectConfig},
+    discovery::RecoveryAction,
     error::{EngineError, Result},
     markdown::render_html,
     server::{
@@ -272,6 +273,7 @@ async fn config_from_form(state: &AppState, slug: &str, body: &Bytes) -> Result<
     }
 
     Ok(ProjectConfig {
+        id: existing.id,
         name,
         default_confluence_profile,
         embeddings: existing.embeddings,
@@ -599,6 +601,69 @@ pub async fn move_document(
         )));
     }
     Ok(Json(moved).into_response())
+}
+
+/// Repairs and deletes run as their own task, so a closed connection cannot stop one halfway.
+async fn run_to_end<T: Send + 'static>(
+    work: impl Future<Output = Result<T>> + Send + 'static,
+) -> Result<T> {
+    tokio::spawn(work)
+        .await
+        .map_err(|e| EngineError::Io(std::io::Error::other(e)))?
+}
+
+pub async fn recover_project(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response> {
+    let slug = state.engine.resolve_project_slug(&project_id).await?;
+    let action: RecoveryAction = parse_payload(&headers, &body)?;
+    let rebuild = action == RecoveryAction::RebuildProjectDb;
+    let engine = Arc::clone(&state.engine);
+    let outcome = run_to_end(async move { engine.recover_project(&slug, action).await }).await?;
+    if !is_htmx(&headers) {
+        return Ok(Json(outcome).into_response());
+    }
+    // After a rebuild the current page may use an ID that no longer exists.
+    Ok(if rebuild {
+        hx_redirect(&format!("/projects/{project_id}"))
+    } else {
+        hx_refresh()
+    })
+}
+
+pub async fn delete_project(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let slug = state.engine.resolve_project_slug(&project_id).await?;
+    let engine = Arc::clone(&state.engine);
+    let trash_path = run_to_end(async move { engine.delete_project(&slug).await }).await?;
+    if is_htmx(&headers) {
+        return Ok(hx_redirect("/"));
+    }
+    Ok(Json(serde_json::json!({ "trash_path": trash_path })).into_response())
+}
+
+pub async fn delete_subproject(
+    State(state): State<AppState>,
+    Path((project_id, subproject_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let slug = state.engine.resolve_project_slug(&project_id).await?;
+    let engine = Arc::clone(&state.engine);
+    let (trash_path, parent_id) =
+        run_to_end(async move { engine.delete_subproject(&slug, &subproject_id).await }).await?;
+    if is_htmx(&headers) {
+        return Ok(hx_redirect(&match parent_id {
+            Some(parent) => format!("/projects/{project_id}/subprojects/{parent}"),
+            None => format!("/projects/{project_id}"),
+        }));
+    }
+    Ok(Json(serde_json::json!({ "trash_path": trash_path })).into_response())
 }
 
 pub async fn delete_document(

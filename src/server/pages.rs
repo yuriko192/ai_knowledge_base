@@ -57,11 +57,15 @@ async fn build_webpage_with_assets(
     let mut project_docs = BTreeMap::new();
     for p in &projects {
         if p.health != ProjectHealth::Error {
+            // The sidebar of every page lists every project, so one failure must not break it.
             let docs = state
                 .engine
                 .list_documents(&p.slug, None, true)
                 .await
-                .unwrap_or_default();
+                .unwrap_or_else(|err| {
+                    tracing::warn!(project = %p.slug, error = %err, "could not list documents");
+                    Vec::new()
+                });
             project_docs.insert(p.id.clone(), docs);
         }
     }
@@ -143,28 +147,26 @@ pub async fn project_overview(
     let slug = match state.engine.resolve_project_slug(&project_id).await {
         Ok(slug) => slug,
         Err(err) => {
-            let webpage = build_webpage(
-                &state,
-                None,
-                None,
-                vec![Breadcrumb::current("Not Found")],
-                "Project Not Found",
-            )
-            .await;
+            let title = if matches!(err, EngineError::ProjectNotFound(_)) {
+                "Project Not Found"
+            } else {
+                "Error"
+            };
+            let webpage =
+                build_webpage(&state, None, None, vec![Breadcrumb::current(title)], title).await;
             return (err.status_code(), render_error_page(&webpage, &err)).into_response();
         }
     };
     let summary = match state.engine.get_project_summary(&slug).await {
         Ok(s) => s,
         Err(err) => {
-            let webpage = build_webpage(
-                &state,
-                None,
-                None,
-                vec![Breadcrumb::current("Not Found")],
-                "Project Not Found",
-            )
-            .await;
+            let title = if matches!(err, EngineError::ProjectNotFound(_)) {
+                "Project Not Found"
+            } else {
+                "Error"
+            };
+            let webpage =
+                build_webpage(&state, None, None, vec![Breadcrumb::current(title)], title).await;
             return (err.status_code(), render_error_page(&webpage, &err)).into_response();
         }
     };
@@ -187,11 +189,10 @@ pub async fn project_overview(
 
     let project_path = project_display_path(&state, &slug);
 
-    let docs = state
-        .engine
-        .list_documents(&slug, None, false)
-        .await
-        .unwrap_or_default();
+    let docs = match state.engine.list_documents(&slug, None, false).await {
+        Ok(docs) => docs,
+        Err(err) => return (err.status_code(), render_error_page(&webpage, &err)).into_response(),
+    };
     render_project_overview(&webpage, &summary, &docs, &project_path).into_response()
 }
 
@@ -202,28 +203,26 @@ pub async fn subproject_overview(
     let slug = match state.engine.resolve_project_slug(&project_id).await {
         Ok(slug) => slug,
         Err(err) => {
-            let webpage = build_webpage(
-                &state,
-                None,
-                None,
-                vec![Breadcrumb::current("Not Found")],
-                "Project Not Found",
-            )
-            .await;
+            let title = if matches!(err, EngineError::ProjectNotFound(_)) {
+                "Project Not Found"
+            } else {
+                "Error"
+            };
+            let webpage =
+                build_webpage(&state, None, None, vec![Breadcrumb::current(title)], title).await;
             return (err.status_code(), render_error_page(&webpage, &err)).into_response();
         }
     };
     let summary = match state.engine.get_project_summary(&slug).await {
         Ok(s) => s,
         Err(err) => {
-            let webpage = build_webpage(
-                &state,
-                None,
-                None,
-                vec![Breadcrumb::current("Not Found")],
-                "Project Not Found",
-            )
-            .await;
+            let title = if matches!(err, EngineError::ProjectNotFound(_)) {
+                "Project Not Found"
+            } else {
+                "Error"
+            };
+            let webpage =
+                build_webpage(&state, None, None, vec![Breadcrumb::current(title)], title).await;
             return (err.status_code(), render_error_page(&webpage, &err)).into_response();
         }
     };
@@ -277,11 +276,14 @@ pub async fn subproject_overview(
     let project_path = project_display_path(&state, &slug);
     let sub_path = &subproject.relative_path;
     let display_path = format!("{project_path}/{sub_path}");
-    let docs = state
+    let docs = match state
         .engine
         .list_documents(&slug, Some(&subproject.id), false)
         .await
-        .unwrap_or_default();
+    {
+        Ok(docs) => docs,
+        Err(err) => return (err.status_code(), render_error_page(&webpage, &err)).into_response(),
+    };
 
     render_subproject_overview(&webpage, &summary, subproject, &docs, &display_path).into_response()
 }
@@ -460,15 +462,20 @@ pub async fn document_view(
     let doc = match state.engine.read_document(&slug, &id).await {
         Ok(d) => d,
         Err(err) => {
+            let title = if matches!(err, EngineError::DocumentNotFound(_)) {
+                "Document Not Found"
+            } else {
+                "Error"
+            };
             let webpage = build_webpage(
                 &state,
                 Some(&slug),
                 None,
                 vec![
                     Breadcrumb::link(&summary.name, format!("/projects/{project_id}")),
-                    Breadcrumb::current("Document Not Found"),
+                    Breadcrumb::current(title),
                 ],
-                "Document Not Found",
+                title,
             )
             .await;
             // The not-found error carries the path only when the index still has the row.
@@ -552,15 +559,20 @@ pub async fn document_edit(
     let doc = match state.engine.read_document(&slug, &id).await {
         Ok(d) => d,
         Err(err) => {
+            let title = if matches!(err, EngineError::DocumentNotFound(_)) {
+                "Document Not Found"
+            } else {
+                "Error"
+            };
             let webpage = build_webpage(
                 &state,
                 Some(&slug),
                 None,
                 vec![
                     Breadcrumb::link(&summary.name, format!("/projects/{project_id}")),
-                    Breadcrumb::current("Document Not Found"),
+                    Breadcrumb::current(title),
                 ],
-                "Document Not Found",
+                title,
             )
             .await;
             // The not-found error carries the path only when the index still has the row.

@@ -2,13 +2,13 @@ use maud::{Markup, html};
 
 use crate::{
     config::ProjectConfig,
-    discovery::{DiscoveredProjectSummary, IssueSeverity, SubprojectInfo},
+    discovery::{DiscoveredProjectSummary, SubprojectInfo},
     document::DocumentRecord,
     ordering::{ProjectEntry, ordered_children},
     server::views::{
-        components::inline_rename_name_heading,
+        components::{delete_folder_button, health_issue, inline_rename_name_heading},
         icons,
-        layout::{WebpageContext, render_webpage},
+        layout::{WebpageContext, render_webpage, render_webpage_without_banner_for},
     },
 };
 
@@ -43,24 +43,22 @@ pub fn render_project_error(
             }
             ul class="health-issue-list" {
                 @for issue in &summary.issues {
-                    li class="health-issue" {
-                        div class="health-issue-top" {
-                            @match issue.severity {
-                                IssueSeverity::Error => span class="badge badge-error" { "Error" },
-                                IssueSeverity::Warning => span class="badge badge-warning" { "Warning" },
-                            }
-                            span class="badge badge-neutral mono" { (issue.code.as_str()) }
-                            code class="health-issue-path" { (issue.target_path) }
-                        }
-                        div { (issue.message) }
-                        div class="health-issue-hint" { "Manual fix: " (issue.manual_hint) }
-                    }
+                    (health_issue(summary, issue, false))
                 }
             }
         }
+
+        div class="danger-zone" {
+            (delete_folder_button(
+                "Delete project",
+                &format!("/api/projects/{}", summary.id),
+                &format!("project '{}'", summary.name),
+                None,
+            ))
+        }
     };
 
-    render_webpage(webpage, content)
+    render_webpage_without_banner_for(webpage, content, &summary.id)
 }
 
 fn entry_icon(entry: ProjectEntry<'_>) -> Markup {
@@ -237,6 +235,26 @@ pub fn render_project_overview(
     render_webpage(webpage, content)
 }
 
+/// The documents and subprojects inside a folder, at any depth.
+fn nested_counts(
+    webpage: &WebpageContext,
+    summary: &DiscoveredProjectSummary,
+    folder: &str,
+) -> (usize, usize) {
+    let prefix = format!("{folder}/");
+    let documents = webpage.project_docs.get(&summary.id).map_or(0, |docs| {
+        docs.iter()
+            .filter(|d| d.rel_path.starts_with(&prefix))
+            .count()
+    });
+    let subprojects = summary
+        .subprojects
+        .iter()
+        .filter(|s| s.relative_path.starts_with(&prefix))
+        .count();
+    (documents, subprojects)
+}
+
 pub fn render_subproject_overview(
     webpage: &WebpageContext,
     summary: &DiscoveredProjectSummary,
@@ -263,6 +281,12 @@ pub fn render_subproject_overview(
             }
             div class="page-actions" {
                 a href=(new_doc_href) class="btn btn-primary" { "+ New Document" }
+                (delete_folder_button(
+                    "Delete subproject",
+                    &format!("/api/projects/{project_id}/subprojects/{subproject_id}"),
+                    &format!("subproject '{}'", subproject.name),
+                    Some(nested_counts(webpage, summary, &subproject.relative_path)),
+                ))
             }
         }
 
@@ -372,6 +396,15 @@ pub fn render_project_settings(
                 button type="submit" class="btn btn-primary" { "Save Config" }
                 a href=(format!("/projects/{project_id}")) class="btn" { "Cancel" }
             }
+        }
+
+        div class="danger-zone" {
+            (delete_folder_button(
+                "Delete project",
+                &format!("/api/projects/{project_id}"),
+                &format!("project '{}'", summary.name),
+                Some((summary.document_count, summary.subprojects.len())),
+            ))
         }
     };
 

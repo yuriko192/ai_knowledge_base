@@ -74,6 +74,7 @@ ai_knowledge/
     ├── lib.rs                  # Public core engine exports
     ├── error.rs                # Unified EngineError enum & HTTP/exit-code mapping
     ├── ordering.rs             # Reads and writes _index.md; orders sidebar and project page entries
+    ├── trash.rs                # Deleted folders: move to .trash, erase after 30 days (Phase 2)
     ├── path.rs                 # Normalized relative paths, traversal guards, reserved-name rules
     ├── config/
     │   ├── mod.rs              # Module header: declarations & pub use re-exports only
@@ -89,6 +90,7 @@ ai_knowledge/
     │   ├── mod.rs              # Module header: declarations & pub use re-exports only
     │   ├── discovery.rs        # Project/subproject directory scanner & diagnostics builder (main package file)
     │   ├── health.rs           # ProjectHealth, IssueSeverity, HealthIssueCode, HealthIssue types
+    │   ├── recovery.rs         # File operations of the repairs (Phase 2)
     │   └── reconcile.rs        # Startup/rescan working-tree sync & rename detection (frontmatter id, then blob_hash)
     ├── document/
     │   ├── mod.rs              # Module header: declarations & pub use re-exports only
@@ -109,7 +111,7 @@ ai_knowledge/
         └── views/              # Composable Maud HTML-in-Rust components & pages
             ├── mod.rs          # Module header: declarations & pub use re-exports only
             ├── icons.rs        # Inline SVG icons
-            ├── layout.rs       # App shell (top bar, sidebar, breadcrumbs, error box, health banner slot, main content)
+            ├── layout.rs       # App shell (top bar, sidebar, breadcrumbs, toast container, health banner slot, main content)
             ├── components.rs   # Reusable partials (health banner, recursive sidebar tree, preview)
             ├── dashboard.rs    # Home / projects overview
             ├── project.rs      # Project overview & config.yaml settings form
@@ -172,6 +174,7 @@ Subcommands:
 <data_dir>/
 ├── config.yaml                 # Global app settings only (never committed)
 ├── global.db                   # Local-only project folder to UUID mapping (WAL mode)
+├── .trash/                     # Deleted projects and subprojects, kept for 30 days (Phase 2)
 ├── <project-slug>/
 │   ├── config.yaml             # Project marker + durable project/subproject config
 │   ├── knowledge.db            # Local-only SQLite DB (WAL mode; rebuildable from disk)
@@ -226,6 +229,7 @@ Validation rules:
 
 ### 3.4 Per-Project `<data_dir>/<project>/config.yaml` Schema
 ```yaml
+id: f1e08cd1-fb2a-47c3-95d1-c4f517c1cbc6 # added by the app
 name: Big Project
 default_confluence_profile: work # optional
 
@@ -243,6 +247,7 @@ subprojects:
 ```
 
 Validation rules:
+- `id`: the project UUID. The app adds it at the first scan if it is missing (section 5.4). Any other text than a UUID is invalid.
 - `name`: required, non-empty after trimming.
 - `default_confluence_profile`: optional string. If `Some(profile)`, cross-checked against root `config.yaml`'s `confluence.profiles` map (mismatch produces an `UnknownConfluenceProfile` warning).
 - `embeddings`: optional override with the same schema as root `embeddings` (preserved verbatim when editing other fields via the Web UI).
@@ -283,7 +288,7 @@ Each immediate non-hidden subdirectory `<slug>` of `<data_dir>/` is represented 
 pub enum ProjectHealth {
     Healthy,
     Warning, // Loaded and usable; non-fatal config/subproject warnings exist
-    Error,   // Isolated to this project only: locked from loading until fixed on disk
+    Error,   // Isolated to this project only: locked from loading until fixed
 }
 
 pub enum IssueSeverity {
@@ -305,7 +310,8 @@ pub struct HealthIssue {
     pub severity: IssueSeverity,
     pub target_path: String,   // Exact path relative to <data_dir>, e.g. "big-project/config.yaml"
     pub message: String,       // Exact parser, validation, or SQLite error message
-    pub manual_hint: String,   // Concise instructions for manual resolution on disk
+    pub hint: Option<String>,  // Only for DatabaseUnavailable
+    pub actions: Vec<RecoveryAction>, // Repairs the app can run (Phase 2); empty otherwise
 }
 ```
 
@@ -313,7 +319,7 @@ pub struct HealthIssue {
 >
 > **Global database failure**: `<data_dir>/global.db` maps project slugs to the UUIDs used in URLs, so it is shared by all projects. If it is corrupt or unreadable, the application MUST NOT start: it stops with an error that names the file (exit code 6). The error separates a corrupted file from an unavailable one, with the same rules as for `knowledge.db` (section 4.2). Only failures in a project's own `knowledge.db` are isolated to that project.
 >
-> **Manual resolution only in Phase 1**: Phase 1 does **not** expose automated one-click recovery buttons (`init_project_config`, `rebuild_project_db`, or missing-subproject reconcile actions). Instead, every broken state reports the exact `target_path` and `message` in the Web UI Project Health banner and `ai_knowledge status`, and the user clicks **Rescan** after fixing the file/folder/DB manually on disk. Automated one-click recovery is added in **Phase 2**.
+> **Recovery**: Phase 1 only reported broken states. [Phase 2](../phase-2/spec.md) adds one-click recovery buttons to the issues it can fix. The others report the exact `target_path` and `message`, and the user clicks **Rescan** after fixing them on disk.
 
 ### 4.2 Discovery Algorithm (`Registry::discover_all` / `discover_project`)
 For each immediate child entry of `<data_dir>/`:
@@ -325,7 +331,7 @@ For each immediate child entry of `<data_dir>/`:
    - If `project_config.default_confluence_profile` is `Some(p)` and `!root_config.confluence.profiles.contains_key(&p)` -> record `UnknownConfluenceProfile` (`Warning`, `target_path = "<slug>/config.yaml"`, non-fatal so local Markdown docs remain accessible).
 4. **Database open & integrity check**:
    - Open `<slug>/knowledge.db` (creating it if absent), configure WAL/PRAGMAs, run `PRAGMA quick_check(1)`, and run incremental migrations.
-   - If the SQLite error code is `DatabaseBusy`, `DatabaseLocked`, `PermissionDenied`, `CannotOpen`, `ReadOnly`, `DiskFull` or `SystemIoFailure`, the file can only be opened read-only, or `schema_version > CURRENT_SCHEMA_VERSION` -> record `DatabaseUnavailable`. For every other failure, including `quick_check` != `"ok"` -> record `CorruptedDatabase`. Errors in steps 5 and 6 are sorted the same way.
+   - Errors are sorted into `DatabaseUnavailable` and `CorruptedDatabase` as described in the [Phase 2 spec](../phase-2/spec.md), section 2.1. Errors in steps 5 and 6 are sorted the same way.
    - Both are `Error` with `target_path = "<slug>/knowledge.db"` and `message = <exact SQLite/version error>`. Lock **only this project** from loading (never blocking server startup or other projects), and continue scanning remaining projects.
 5. **Recursive subproject discovery**:
    - Recursively walk `<slug>/`:
@@ -451,7 +457,7 @@ CREATE TABLE IF NOT EXISTS projects (
 ```
 - Opened before project discovery with WAL mode and `PRAGMA quick_check(1)`. A failure stops the application (section 4.1).
 - It is not a list of projects to maintain. Discovery still finds projects by scanning `<data_dir>/`, and adds a row with a new UUIDv4 for each folder it has not seen before.
-- `slug` is the folder name. Changing the display name keeps the ID. Renaming the folder on disk or deleting `global.db` gives a new ID, so old project URLs return `404`.
+- `slug` is the folder name. Changing the display name keeps the ID. The ID is also stored as `id` in `<project>/config.yaml`, which wins over `global.db`, so renaming the folder on disk or deleting `global.db` keeps it. A project without it gets it added at the next scan. A new project always gets a new ID, and so does a copy of a project folder.
 
 ---
 
@@ -546,13 +552,13 @@ pub struct AppState {
 1. **Shared App Shell (`views/layout.rs`)**:
    - **Top Bar**: Sidebar toggle, app branding (`AI Knowledge`), health badge (showing total error/warning counts when non-zero), and a **"Rescan"** button (`POST /api/system/projects/refresh`).
    - **Breadcrumbs**: Shown above the page title, not in the top bar. They link to the project, then to every parent subproject by display name, and end with the current page (`Project / Subproject / ... / file.md / Edit`). The New Document page shows the subproject it was opened from.
-   - **Request errors**: An error from a form is shown inside that form. Any other error (such as a failed **Delete** or **Rescan**) is shown in a box at the top of the page. An unreachable server shows "Could not reach the server."
+   - **Request errors**: An error from a form is shown inside that form. Any other error (such as a failed **Delete** or **Rescan**) is shown as a toast (Phase 2 spec, section 4.5). An unreachable server shows "Could not reach the server."
    - **Project Health & Error Banner**: Automatically rendered whenever any project has `Error` or `Warning` diagnostics. Lists every issue with:
      - Project slug & severity badge (`Error` / `Warning`)
      - Exact **file/directory path** (`target_path`)
      - Exact **error message** (`message`)
-     - Brief manual fix hint (`manual_hint`)
-     - **"Rescan"** trigger (no one-click recovery buttons in Phase 1).
+     - Recovery buttons for the issue (Phase 2), and a `hint` for an unavailable database
+     - **"Rescan"** trigger
    - **Left Sidebar**:
      - List of all discovered projects (broken projects shown with error badges; healthy projects expandable). Each healthy project shows one tree that mixes documents and recursively nested subprojects in the order from `_index.md` (section 3.5). Items can be dragged to reorder them within their folder.
      - **"+ New"** button that opens the New Project modal (`slug`, `name`, optional `default_confluence_profile`).
@@ -620,6 +626,9 @@ pub struct AppState {
 | `POST /api/projects/{project_id}/documents/{id}/rename` | Change the document title (`name`) and rename the file to match | `200 OK` JSON or `HX-Redirect: /projects/{project_id}/doc/{id}` |
 | `POST /api/projects/{project_id}/documents/{id}/move` | Move/rename live `.md` document (accepts `new_rel_path` or `subproject_id` + `filename`, plus optional `target_project_id` for cross-project add-then-delete moves) | `200 OK` JSON or `HX-Redirect: /projects/{target_project_id}/doc/{id}` (preserves `id` within the same project; assigns a new `id` across projects) |
 | `DELETE /api/projects/{project_id}/documents/{id}` | Delete live `.md` document from disk & DB | `200 OK` JSON or `HX-Redirect: /projects/{project_id}` |
+| `POST /api/projects/{project_id}/recover` | Run a recovery action (Phase 2) | `200 OK` JSON, `HX-Refresh: true` or `HX-Redirect` |
+| `DELETE /api/projects/{project_id}` | Move the project to the trash (Phase 2) | `200 OK` JSON `{ "trash_path" }` or `HX-Redirect: /` |
+| `DELETE /api/projects/{project_id}/subprojects/{subproject_id}` | Move the subproject to the trash (Phase 2) | `200 OK` JSON `{ "trash_path" }` or `HX-Redirect` |
 
 ---
 
@@ -636,6 +645,7 @@ pub struct AppState {
 | `AlreadyExists` | `ALREADY_EXISTS` | `409` | Creating a project, subproject, or document at an existing path |
 | `UnsupportedSchemaVersion` / `DatabaseCorruption` | `STORAGE_CORRUPTION` | `500` | Corrupted `knowledge.db` or unsupported DB schema version |
 | `DatabaseUnavailable` | `STORAGE_UNAVAILABLE` | `503` | `knowledge.db` or `global.db` is locked or cannot be opened, `knowledge.db` is read-only, or `global.db` is read-only and has to be changed (CLI exit code 6) |
+| `RollbackFailed` | `ROLLBACK_FAILED` | `500` | A failed rebuild could not move the old database back (Phase 2, CLI exit code 6) |
 | `Io` / `Database` | `INTERNAL_ERROR` | `500` | Unexpected filesystem or SQLite failure |
 
 *(Phase 4 adds `CommitNotFound`, `StaleVersion`, `WriteInProgress`, and `BlobIntegrityError` when introducing the Merkle DAG and two-layer concurrency control.)*

@@ -8,14 +8,15 @@ pub mod markdown;
 pub mod ordering;
 pub mod path;
 pub mod server;
+pub mod trash;
 
 pub use config::{ProjectConfig, RootConfig, SubprojectConfig};
 pub use discovery::{
     DiscoveredProjectSummary, HealthIssue, HealthIssueCode, IssueSeverity, ProjectHealth,
-    SubprojectInfo,
+    RecoveryAction, SubprojectInfo,
 };
 pub use document::{DocumentRecord, DocumentWithContent, DocumentWriteResult};
-pub use engine::KnowledgeEngine;
+pub use engine::{KnowledgeEngine, RecoveryOutcome};
 pub use error::{EngineError, Result};
 pub use markdown::{RenderWarning, RenderWarningCode, RenderedMarkdown, render_html};
 pub use path::RelPath;

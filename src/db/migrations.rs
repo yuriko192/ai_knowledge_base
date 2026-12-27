@@ -86,7 +86,7 @@ pub fn run_migrations(conn: &mut Connection) -> Result<()> {
         None => 0,
         Some(v) => v.parse::<i64>().map_err(|_| {
             EngineError::DatabaseCorruption(format!(
-                "invalid schema_version value '{v}' in project_parameters"
+                "Database corruption detected: invalid schema_version value '{v}' in project_parameters"
             ))
         })?,
     };
@@ -100,7 +100,7 @@ pub fn run_migrations(conn: &mut Connection) -> Result<()> {
 
     if current_version < 0 {
         return Err(EngineError::DatabaseCorruption(format!(
-            "negative schema_version value {current_version}"
+            "Database corruption detected: negative schema_version value {current_version}"
         )));
     }
 

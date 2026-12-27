@@ -1,20 +1,89 @@
 use maud::{Markup, PreEscaped, html};
 
 use crate::{
-    discovery::{DiscoveredProjectSummary, HealthIssue, IssueSeverity},
+    discovery::{DiscoveredProjectSummary, HealthIssue, IssueSeverity, RecoveryAction},
     document::DocumentRecord,
     markdown::{RenderWarning, RenderedMarkdown},
     ordering::{ProjectEntry, ordered_children},
     server::views::icons,
 };
 
-pub fn health_banner(issues: &[(&str, &HealthIssue)], has_errors: bool) -> Markup {
+fn recovery_button(slug: &str, project_id: &str, action: &RecoveryAction) -> Markup {
+    let (label, confirm) = match action {
+        RecoveryAction::InitProjectConfig => ("Create config.yaml", None),
+        RecoveryAction::RebuildProjectDb => (
+            "Rebuild database",
+            Some(format!(
+                "Rebuild the database of '{slug}' from its Markdown files? The old file is kept as knowledge.corrupt-<time>.db. IDs that can still be read are kept; links to other subprojects and documents will change."
+            )),
+        ),
+        RecoveryAction::RestoreSubproject { .. } => ("Create folder", None),
+        RecoveryAction::RemoveSubproject { relative_path } => (
+            "Remove from config",
+            Some(format!(
+                "Remove '{relative_path}' from config.yaml? No files are deleted."
+            )),
+        ),
+    };
+    html! {
+        button
+            type="button"
+            class="btn btn-sm"
+            hx-post=(format!("/api/projects/{project_id}/recover"))
+            hx-vals=(serde_json::to_string(action).unwrap_or_default())
+            hx-confirm=[confirm]
+            hx-swap="none"
+            hx-disabled-elt="this"
+        {
+            (label)
+        }
+    }
+}
+
+/// One issue with its repair buttons. The health banner names the project, its own page does not.
+pub fn health_issue(
+    project: &DiscoveredProjectSummary,
+    issue: &HealthIssue,
+    show_slug: bool,
+) -> Markup {
+    html! {
+        li class="health-issue" {
+            div class="health-issue-top" {
+                @match issue.severity {
+                    IssueSeverity::Error => span class="badge badge-error" { "Error" },
+                    IssueSeverity::Warning => span class="badge badge-warning" { "Warning" },
+                }
+                @if show_slug {
+                    strong { (project.slug) }
+                }
+                span class="badge badge-neutral mono" { (issue.code.as_str()) }
+                code class="health-issue-path" { (issue.target_path) }
+            }
+            div { (issue.message) }
+            @if let Some(hint) = &issue.hint {
+                div class="health-issue-hint" { (hint) }
+            }
+            @if !issue.actions.is_empty() {
+                div class="health-issue-actions" {
+                    @for action in &issue.actions {
+                        (recovery_button(&project.slug, &project.id, action))
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn health_banner(issues: &[(&DiscoveredProjectSummary, &HealthIssue)]) -> Markup {
+    let has_errors = issues
+        .iter()
+        .any(|(_, issue)| issue.severity == IssueSeverity::Error);
     html! {
         section class=(if has_errors { "health-banner has-errors" } else { "health-banner" }) aria-label="Project Health Diagnostics" {
             div class="health-banner-header" {
                 span {
                     @if has_errors {
-                        "Project Health Issues Detected (affected projects are isolated until fixed on disk)"
+                        "Project Health Issues Detected (affected projects are isolated until fixed)"
                     } @else {
                         "Project Health Warnings"
                     }
@@ -29,22 +98,39 @@ pub fn health_banner(issues: &[(&str, &HealthIssue)], has_errors: bool) -> Marku
                 }
             }
             ul class="health-issue-list" {
-                @for (slug, issue) in issues {
-                    li class="health-issue" {
-                        div class="health-issue-top" {
-                            @match issue.severity {
-                                IssueSeverity::Error => span class="badge badge-error" { "Error" },
-                                IssueSeverity::Warning => span class="badge badge-warning" { "Warning" },
-                            }
-                            strong { (slug) }
-                            span class="badge badge-neutral mono" { (issue.code.as_str()) }
-                            code class="health-issue-path" { (issue.target_path) }
-                        }
-                        div { (issue.message) }
-                        div class="health-issue-hint" { "Manual fix: " (issue.manual_hint) }
-                    }
+                @for (project, issue) in issues {
+                    (health_issue(project, issue, true))
                 }
             }
+        }
+    }
+}
+
+/// Deletes a project or subproject. The count of what goes with it is left out if it is unknown.
+pub fn delete_folder_button(
+    label: &str,
+    url: &str,
+    what: &str,
+    contents: Option<(usize, usize)>,
+) -> Markup {
+    let contents = contents.map_or_else(String::new, |(documents, subprojects)| {
+        let nested = if what.starts_with("subproject") {
+            "nested subprojects"
+        } else {
+            "subprojects"
+        };
+        format!(" with {documents} documents and {subprojects} {nested}")
+    });
+    html! {
+        button
+            type="button"
+            class="btn btn-danger"
+            hx-delete=(url)
+            hx-confirm=(format!("Delete the {what}{contents}? The folder is kept in .trash in the data directory for 30 days and then permanently deleted."))
+            hx-swap="none"
+            hx-disabled-elt="this"
+        {
+            (label)
         }
     }
 }
