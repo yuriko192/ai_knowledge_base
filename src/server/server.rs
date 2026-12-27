@@ -3,6 +3,7 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 use axum::{
     Router,
     extract::DefaultBodyLimit,
+    middleware,
     routing::{delete, get, post, put},
 };
 use jiff::Timestamp;
@@ -14,12 +15,11 @@ use crate::{
     error::{EngineError, Result},
     server::{api, assets, draft_api, history_pages, pages},
     trash,
+    watcher::watch_data_dir,
 };
 
 /// A request can carry the whole text of a document, so it gets the same limit as a file.
 const MAX_BODY_BYTES: usize = MAX_ATTACHMENT_BYTES as usize;
-
-const CHECK_OPEN_DRAFTS_EVERY: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
 pub struct AppState {
@@ -31,7 +31,10 @@ pub fn build_router(state: AppState) -> Router {
         // Public & static routes
         .route("/health", get(api::health))
         .route("/static/{*path}", get(assets::serve_static))
-        .merge(page_router())
+        .merge(page_router().route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            pages::with_revision,
+        )))
         .merge(api_router())
         .with_state(state)
 }
@@ -73,6 +76,7 @@ fn api_router() -> Router<AppState> {
         Router::new()
             .route("/system/projects", get(api::list_projects))
             .route("/system/projects/refresh", post(api::refresh_projects))
+            .route("/events", get(api::events))
             .route("/preview", post(api::preview_markdown))
             .route("/projects", post(api::create_project))
             .merge(project_router())
@@ -145,7 +149,7 @@ pub async fn run_server(engine: Arc<KnowledgeEngine>, host: &str, port: u16) -> 
     })?;
 
     tokio::spawn(erase_old_trash_daily(engine.data_dir().to_path_buf()));
-    tokio::spawn(check_open_drafts(Arc::clone(&engine)));
+    tokio::spawn(watch_data_dir(Arc::clone(&engine)));
     let streams = Arc::clone(&engine);
     let app = build_router(AppState { engine });
     let listener = TcpListener::bind(addr).await?;
@@ -164,14 +168,6 @@ pub async fn run_server(engine: Arc<KnowledgeEngine>, host: &str, port: u16) -> 
 
     tracing::info!("ai_knowledge server shut down cleanly");
     Ok(())
-}
-
-/// Until Phase 4 watches the files, this tells open editors about outside edits.
-async fn check_open_drafts(engine: Arc<KnowledgeEngine>) {
-    loop {
-        tokio::time::sleep(CHECK_OPEN_DRAFTS_EVERY).await;
-        engine.check_open_drafts().await;
-    }
 }
 
 /// The first tick is immediate, so the trash is also checked at startup.
@@ -1298,5 +1294,141 @@ mod tests {
         let unknown = s.get(&s.page("/doc/unknown/edit")).await;
         assert_eq!(unknown.status, 404);
         assert!(!unknown.body.contains("Remove it from the index?"));
+    }
+
+    /// The next line of an open stream that is not a heartbeat, or `None` at its end.
+    async fn next_line(lines: &mut (impl tokio::io::AsyncBufRead + Unpin)) -> Option<String> {
+        use tokio::io::AsyncBufReadExt;
+        loop {
+            let mut line = String::new();
+            let read = tokio::time::timeout(Duration::from_secs(5), lines.read_line(&mut line));
+            if read.await.expect("the stream sent nothing").unwrap() == 0 {
+                return None;
+            }
+            if line.starts_with('{') {
+                return Some(line);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_event_stream_sends_new_revisions_and_ends_on_shutdown() {
+        use tokio::io::{AsyncWriteExt, BufReader};
+        let s = TestServer::start().await;
+        let open = async |revision: &str| {
+            let mut socket = tokio::net::TcpStream::connect(s.addr).await.unwrap();
+            let request = format!(
+                "GET /api/events?revision={revision} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+            );
+            socket.write_all(request.as_bytes()).await.unwrap();
+            BufReader::new(socket)
+        };
+        let revision = |line: Option<String>| {
+            let line: Value = serde_json::from_str(&line.unwrap()).unwrap();
+            line["revision"].as_str().unwrap().to_string()
+        };
+
+        // An old revision, such as from before a restart, is answered at once.
+        let current = s.engine.revision();
+        let mut old = open("other-1").await;
+        assert_eq!(revision(next_line(&mut old).await), current);
+
+        // A current one waits for the next change.
+        let mut lines = open(&current).await;
+        s.create("a.md", "x").await;
+        let next = revision(next_line(&mut lines).await);
+        assert_ne!(next, current);
+        assert_eq!(next, s.engine.revision());
+
+        s.engine.stop_streams();
+        assert_eq!(next_line(&mut lines).await, None);
+        assert_eq!(next_line(&mut open("other-1").await).await, None);
+    }
+
+    /// The hash of a part that open pages replace.
+    fn live_hash(page: &str, name: &str) -> String {
+        let marker = format!("data-live=\"{name}\" data-hash=\"");
+        let (_, rest) = page.split_once(&marker).unwrap_or_else(|| panic!("{name}"));
+        rest.split('"').next().unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn only_the_parts_of_a_page_that_changed_get_a_new_hash() {
+        let s = TestServer::start().await;
+        let id = s.create("a.md", "# One").await["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let page = async || s.get(&s.page(&format!("/doc/{id}"))).await.body;
+        let hashes =
+            |page: &str| ["counters", "sidebar", "main", "toc"].map(|name| live_hash(page, name));
+        let first = page().await;
+        let revision = s.engine.revision();
+        assert!(first.contains(&format!("data-revision=\"{revision}\"")));
+        assert_eq!(hashes(&first), hashes(&page().await));
+
+        // Another project changes only the sidebar.
+        s.engine.create_project("two", "Two", None).await.unwrap();
+        s.engine.create_document("two", "b.md", "b").await.unwrap();
+        let (before, after) = (hashes(&first), hashes(&page().await));
+        assert_ne!(before[1], after[1]);
+        assert_eq!((&before[0], &before[2..]), (&after[0], &after[2..]));
+
+        // An outside edit changes the text and its headings.
+        let file = s.dir.path().join("proj/a.md");
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, text.replace("# One", "# Two")).unwrap();
+        s.engine.scan_outside_changes("proj").await;
+        let edited = hashes(&page().await);
+        assert_ne!(after[2], edited[2]);
+        assert_ne!(after[3], edited[3]);
+    }
+
+    #[tokio::test]
+    async fn a_page_has_the_revision_from_before_its_data_was_read() {
+        let s = TestServer::start().await;
+        let id = s.create("a.md", "x").await["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        std::fs::write(s.dir.path().join("proj/a.md"), "outside").unwrap();
+        let before = s.engine.revision();
+        // Showing the document records the edit.
+        let page = s.get(&s.page(&format!("/doc/{id}"))).await.body;
+        assert_ne!(s.engine.revision(), before);
+        assert!(page.contains(&format!("data-revision=\"{before}\"")));
+    }
+
+    #[tokio::test]
+    async fn only_old_versions_and_commits_have_fixed_content() {
+        let s = TestServer::start().await;
+        let doc = s.create("a.md", "x").await;
+        let (id, commit) = (
+            doc["id"].as_str().unwrap(),
+            doc["commit_hash"].as_str().unwrap(),
+        );
+        for (path, fixed) in [
+            (format!("/doc/{id}"), false),
+            (format!("/doc/{id}/history"), false),
+            ("/history".to_string(), false),
+            (format!("/doc/{id}/history/{commit}"), true),
+            (format!("/commits/{commit}"), true),
+        ] {
+            let page = s.get(&s.page(&path)).await;
+            assert_eq!(page.status, 200, "{path}");
+            assert_eq!(page.body.contains("data-fixed-content"), fixed, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn every_page_shows_that_watching_does_not_work() {
+        let s = TestServer::start().await;
+        let notice = "are not noticed automatically: a &lt;reason&gt;.";
+        s.engine.set_watch_problem(Some("a <reason>".to_string()));
+        for path in ["/".to_string(), s.page(""), s.page("/history")] {
+            assert!(s.get(&path).await.body.contains(notice), "{path}");
+        }
+        s.engine.set_watch_problem(None);
+        assert!(!s.get("/").await.body.contains("not noticed automatically"));
     }
 }

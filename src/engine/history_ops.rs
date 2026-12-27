@@ -597,7 +597,7 @@ impl KnowledgeEngine {
             crate::document::read_document(&handle.root_dir, conn, &id)
         })
         .await?;
-        self.sync_sessions(slug).await;
+        self.changed(slug).await;
         Ok(doc)
     }
 

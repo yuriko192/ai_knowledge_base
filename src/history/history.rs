@@ -173,6 +173,29 @@ pub fn changes_of(conn: &Connection, hash: &str) -> Result<Vec<CommitChange>> {
     Ok(rows)
 }
 
+/// The ID and content of the document that the newest change of `path` deleted.
+pub fn deleted_at(conn: &Connection, path: &str) -> Result<Option<(String, String)>> {
+    let newest = conn
+        .query_row(
+            "SELECT cc.document_id, cc.old_blob_hash, cc.change_kind FROM commit_changes cc
+             JOIN commits c ON c.commit_hash = cc.commit_hash
+             WHERE cc.path = ?1 ORDER BY c.rowid DESC LIMIT 1",
+            [path],
+            |row| {
+                Ok((
+                    row.get::<_, Option<String>>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    Ok(match newest {
+        Some((Some(id), Some(hash), kind)) if kind == "deleted" => Some((id, hash)),
+        _ => None,
+    })
+}
+
 /// The IDs of the live documents by path.
 pub fn document_ids(conn: &Connection) -> Result<BTreeMap<String, String>> {
     let ids = conn

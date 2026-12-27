@@ -167,7 +167,7 @@ impl KnowledgeEngine {
             .await;
             drop(handle);
             match edited {
-                Ok(true) => self.sync_sessions(&slug).await,
+                Ok(true) => self.changed(&slug).await,
                 Ok(false) => {}
                 // It is tried again soon, and a scan reports a lasting problem.
                 Err(err) => tracing::debug!(error = %err, "could not check an open draft"),
@@ -177,6 +177,7 @@ impl KnowledgeEngine {
 
     pub fn stop_streams(&self) {
         self.sessions.stop();
+        self.live.stop();
     }
 
     async fn view(&self, slug: &str, handle: &ProjectHandle, draft_id: &str) -> Result<DraftView> {
@@ -216,6 +217,7 @@ impl KnowledgeEngine {
             Ok((draft.draft_id, created))
         })
         .await?;
+        self.publish(slug).await;
         Ok((self.view(slug, &handle, &draft_id).await?, created))
     }
 
@@ -243,6 +245,7 @@ impl KnowledgeEngine {
             Ok(())
         })
         .await?;
+        self.publish(slug).await;
         self.view(slug, &handle, draft_id).await
     }
 
@@ -358,7 +361,7 @@ impl KnowledgeEngine {
 
     pub async fn discard_draft(&self, slug: &str, draft_id: &str) -> Result<Draft> {
         let (handle, _write_guard) = self.lock_project(slug).await?;
-        with_db(&handle, |conn| {
+        let result = with_db(&handle, |conn| {
             let discarded = draft::discard(&handle.root_dir, conn, draft_id)?;
             // While the database is locked, so that nobody finds the draft gone and tells the
             // editors that the document was deleted.
@@ -370,7 +373,9 @@ impl KnowledgeEngine {
             );
             Ok(discarded)
         })
-        .await
+        .await;
+        self.publish(slug).await;
+        result
     }
 
     /// Save to Live: writes the file, creates a commit and deletes the draft.
@@ -401,11 +406,11 @@ impl KnowledgeEngine {
             Ok(id) => id,
             Err(err) => {
                 // The note about a changed live document appears or is updated.
-                self.sync_sessions(slug).await;
+                self.changed(slug).await;
                 return Err(err);
             }
         };
-        self.sync_sessions(slug).await;
+        self.changed(slug).await;
         Ok(SavedDraft { document_id })
     }
 

@@ -12,6 +12,7 @@ pub mod ordering;
 pub mod path;
 pub mod server;
 pub mod trash;
+pub mod watcher;
 
 pub use config::{ProjectConfig, RootConfig, SubprojectConfig};
 pub use discovery::{

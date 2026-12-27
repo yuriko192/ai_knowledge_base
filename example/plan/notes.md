@@ -777,7 +777,7 @@ Implementation is broken into **13 incremental phases**, designed so **Phase 1 s
 | **Phase 7** | MCP Server (Streamable HTTP) | Concurrent AI agents connect to `/mcp` for project/subproject creation & discovery, text and hybrid search, Live/Draft read/write with `expected_hash`, attachments, and history—all reviewable in the Web UI. |
 | **Phase 8** | Confluence-Flavored Markdown (CFM) Renderer | Web UI Live View and live editor preview render all CFM extensions (panels, expands, status/Jira/TOC macros, complex HTML tables, `confluence-xml` blocks) with Confluence-like styling. |
 | **Phase 9** | Confluence Cloud Sync, Drift & Publishing | Lossless CFM <-> Storage XHTML sync, encrypted Live/Draft drift polling, Confluence Mode previews, 3-way diff, single-agent merge tokens, and Draft/Live publishing in the Web UI. |
-| **Phase 10** | Performance: Partial Page Rendering & Sidebar Refresh | Navigation re-renders only the page content; the sidebar loads separately and refreshes on rescan, after in-app changes, and periodically. |
+| **Phase 10** | Performance: Partial Page Rendering & Sidebar Refresh | Navigation re-renders only the page content; the sidebar loads separately and refreshes on rescan and after in-app changes. |
 | **Phase 11** | Custom Web UI Themes | Built-in Light/Dark/System themes plus validated custom CSS-token themes in `<data_dir>/themes/` with a live Web UI Theme Editor, YAML import/export, and zero-FOUC switching. |
 | **Phase 12** | Embedding Model Switching *(Low Priority)* | Zero-downtime global or per-project embedding model changes from Web UI/config with live `chunks_vec` migration and background re-embedding status. |
 | **Phase 13** | Symlink Handling *(Last / Low Priority)* | Symlinks in the data directory are reported with a clear reason instead of being skipped silently or causing unclear errors. |
@@ -914,7 +914,7 @@ Implementation is broken into **13 incremental phases**, designed so **Phase 1 s
 - **Separate sidebar fragment**: The sidebar is served by its own HTML fragment endpoint, fetched on first page load, after **Rescan**, and after in-app create, rename, move, delete, and reorder.
 - **Client-side active state**: The active item highlight and the active project's **Settings** and **Add...** buttons are set in the browser after navigation. The **New Subproject** modal updates along with the content.
 - **Page scripts**: The editor and new-document pages keep full page loads, so their scripts initialize as they do today.
-- **Periodic refresh (added last)**: Refresh the sidebar about once a minute, only after content swapping works. Skip the swap when nothing changed, pause during a drag or an open menu, and keep collapsed folders and scroll position. The refresh reads the SQLite index, not the disk.
+- **No periodic refresh**: Phase 4 already updates an open sidebar after every change (Phase 4 spec, section 5.3).
 - **Listing errors**: Log document listing failures instead of showing an empty project tree.
 
 **Milestone:**

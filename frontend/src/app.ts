@@ -1,5 +1,7 @@
 import htmx from "htmx.org";
 
+import { initLive } from "./live";
+
 window.htmx = htmx;
 
 const SIDEBAR_COLLAPSED_KEY = "ai_knowledge_sidebar_collapsed";
@@ -57,7 +59,8 @@ function applyTreeNodeState(key: string, collapsed: boolean): void {
   syncTreeInert();
 }
 
-function initTreeToggles(): void {
+/** Collapses the saved folders without an animation. */
+function restoreTreeState(): void {
   const collapsedKeys = getCollapsedTreeKeys();
   document.querySelectorAll<HTMLButtonElement>("[data-tree-toggle]").forEach((btn) => {
     const key = btn.dataset.treeToggle;
@@ -74,6 +77,10 @@ function initTreeToggles(): void {
       });
     });
   }
+}
+
+function initTreeToggles(): void {
+  restoreTreeState();
 
   document.addEventListener("click", (event: MouseEvent) => {
     const target = event.target as HTMLElement | null;
@@ -181,8 +188,8 @@ function initTocToggle(): void {
 }
 
 // A jump to a file of a commit also opens it, if it was closed.
-function initFileJump(): void {
-  document.querySelectorAll<HTMLAnchorElement>("[data-file-jump]").forEach((link) => {
+function initFileJump(root: ParentNode): void {
+  root.querySelectorAll<HTMLAnchorElement>("[data-file-jump]").forEach((link) => {
     link.addEventListener("click", () => {
       const details = document.querySelector<HTMLDetailsElement>(`${link.hash} details`);
       if (details) {
@@ -390,25 +397,26 @@ function findFormErrorBox(elt: HTMLElement | undefined): HTMLElement | null {
 let confirmTrigger: HTMLElement | null = null;
 
 function initConfirmDialog(): void {
-  const dialog = document.querySelector<HTMLDialogElement>("[data-confirm-dialog]");
-  if (!dialog) {
-    return;
-  }
-  const part = <T extends HTMLElement>(name: string): T => dialog.querySelector<T>(`[data-${name}]`)!;
-  const accept = part<HTMLButtonElement>("confirm-accept");
-
-  dialog.addEventListener("close", () => {
-    confirmTrigger = null;
-  });
+  // `close` does not bubble. A live update can replace the dialog, so it is looked up each time.
+  document.addEventListener(
+    "close",
+    () => {
+      confirmTrigger = null;
+    },
+    true,
+  );
 
   document.body.addEventListener("htmx:confirm", (event: Event) => {
     const { elt, question, issueRequest } = (
       event as CustomEvent<{ elt: HTMLElement; question?: string; issueRequest: (skip: boolean) => void }>
     ).detail;
     const title = elt.dataset.confirmTitle;
-    if (!question || !title) {
+    const dialog = document.querySelector<HTMLDialogElement>("[data-confirm-dialog]");
+    if (!dialog || !question || !title) {
       return;
     }
+    const part = <T extends HTMLElement>(name: string): T => dialog.querySelector<T>(`[data-${name}]`)!;
+    const accept = part<HTMLButtonElement>("confirm-accept");
     event.preventDefault();
 
     part("confirm-heading").textContent = title;
@@ -656,6 +664,28 @@ function commitOrder(source: HTMLElement, previous: string[]): void {
   pendingOrderSave = pendingOrderSave.then(() => saveOrder(project, parent, paths));
 }
 
+/** Sets up a part that a live update has replaced. */
+function initReplaced(part: HTMLElement): void {
+  if (part.dataset.live === "sidebar") {
+    document.documentElement.classList.add("tree-initializing");
+    restoreTreeState();
+  }
+  if (part.dataset.live === "toc") {
+    const toc = document.getElementById("toc-sidebar");
+    if (toc) {
+      toc.inert = document.documentElement.classList.contains("toc-collapsed");
+    }
+  }
+  // The lists on the page are now the saved ones.
+  savedOrders.clear();
+  // htmx does not see new elements by itself.
+  htmx.process(part);
+  initInlineRename(part);
+  initFileJump(part);
+  updateRelativeTimestamps(part);
+  document.dispatchEvent(new CustomEvent("live:replaced"));
+}
+
 function initOrderDragging(): void {
   let dragged: HTMLElement | null = null;
   let dropTarget: HTMLElement | null = null;
@@ -808,7 +838,7 @@ function initInlineRename(root: ParentNode): void {
 document.addEventListener("DOMContentLoaded", () => {
   initSidebarToggle();
   initTocToggle();
-  initFileJump();
+  initFileJump(document);
   initTreeToggles();
   initMenuControls();
   initModalControls();
@@ -818,6 +848,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initHtmxErrorFeedback();
   initConfirmDialog();
   updateRelativeTimestamps(document);
+  initLive(initReplaced);
 });
 
 document.body?.addEventListener("htmx:afterSwap", (event: Event) => {

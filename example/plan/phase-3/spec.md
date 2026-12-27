@@ -30,7 +30,7 @@ Until now, a save replaces the file and the old text is gone. Phase 3 keeps ever
 | Feature | Reason |
 | --- | --- |
 | Agent access | Phase 7. The engine functions take an author, so MCP tools can call them directly. |
-| Noticing outside edits immediately | Phase 4. Until then they are recorded by a scan, when the document is opened, or within 2 seconds while its draft is open in an editor. |
+| Noticing outside edits immediately | Phase 4, which watches the files. Without it they are recorded by a scan, when the document is opened, or within 2 seconds while its draft is open in an editor. |
 | Automatic merge of a draft with a live document that was changed outside the app | The editor shows a note and the difference (section 6.4). A line-based merge can report a conflict. |
 | Undoing one old commit while keeping the newer ones | A revert goes back to a commit (section 9.4). A single document can be restored without changing the others (section 9.5). |
 | One history for all projects | Every project has its own database. The history is per project. |
@@ -243,7 +243,7 @@ An outside edit is a new version of the live document and automatically gets its
 > The live document was changed outside the app on 27 Dec 2026, 14:05. **Save to Live** replaces that version. It stays in the history. **Show Changes** · **Open Commit**
 
 - **When it is shown**: whenever the live hash differs from `base_blob_hash`. The note is therefore still there after a reload, and disappears if the file gets its old text back. No additional column is needed.
-- **Open editors** get the note through the stream as soon as the app notices the change: after a **Rescan**, when the document or its editor is opened, or when the draft is saved. While an editor is open, the app also compares the live file every 2 seconds, so the note appears without any action of the user. A missing file is left to the scan, because only the scan can tell a rename from a deletion. Phase 4 replaces this check with the file watcher.
+- **Open editors** get the note through the stream as soon as the app notices the change: after a **Rescan**, when the document or its editor is opened, or when the draft is saved. While an editor is open, the app also compares the live file every 2 seconds, so the note appears without any action of the user. A missing file is left to the scan, because only the scan can tell a rename from a deletion. Since Phase 4 the file watcher replaces this check, which runs only while watching does not work (Phase 4 spec, section 6).
 - **Show Changes** compares the live document with the draft, side by side. **Open Commit** shows what was changed outside.
 - **Saving**: the editor sends the live hash from the note as `base_blob_hash`. This tells the server that the user knows this version, so the draft replaces it. If the file was changed after that, or the note was not shown yet, the save returns `409 STALE_VERSION` and changes nothing. The note then appears or is updated, and the user can save again.
 

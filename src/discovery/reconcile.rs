@@ -33,6 +33,7 @@ struct DiskDoc {
     tags_json: String,
     file_id: Option<String>,
     created_at: Option<String>,
+    confluence_page_id: Option<String>,
     content: String,
 }
 
@@ -134,6 +135,7 @@ fn collect_markdown_files(
                 tags_json,
                 file_id: fm.id,
                 created_at: fm.created_at,
+                confluence_page_id: fm.confluence_page_id,
                 content,
             });
         }
@@ -302,6 +304,7 @@ pub fn reconcile_with(
             matched.is_none()
         });
     }
+    rename_by_page_id(&tx, &mut added, &mut deleted, &mut renamed);
 
     for db in deleted.values() {
         released.extend(delete_draft_of(&tx, &db.id)?);
@@ -401,7 +404,17 @@ pub fn reconcile_with(
     }
 
     for disk in added {
-        let id = resolve_id(disk.file_id.as_ref(), None, &mut used_ids);
+        let returned = match disk.file_id {
+            Some(_) => None,
+            None => returned_id(&tx, disk)?.filter(|id| !used_ids.contains(id)),
+        };
+        let id = match returned {
+            Some(id) => {
+                used_ids.insert(id.clone());
+                id
+            }
+            None => resolve_id(disk.file_id.as_ref(), None, &mut used_ids),
+        };
         let subproject_id = subproject_id_of(&disk.rel_path);
         tx.execute(
             "INSERT INTO documents (id, subproject_id, rel_path, title, blob_hash, tags_json, created_at, updated_at)
@@ -439,6 +452,57 @@ pub fn reconcile_with(
     tx.commit()?;
     attachment::remove_files(project_root, &released);
     Ok(stats)
+}
+
+/// The third sign of a rename, checked last. A value that two deleted or two added files have says
+/// nothing.
+fn rename_by_page_id<'a>(
+    tx: &Transaction<'_>,
+    added: &mut Vec<&'a DiskDoc>,
+    deleted: &mut BTreeMap<&str, &'a DbDoc>,
+    renamed: &mut Vec<(&'a DiskDoc, &'a DbDoc)>,
+) {
+    if added.iter().all(|disk| disk.confluence_page_id.is_none()) {
+        return;
+    }
+    let mut old: BTreeMap<String, Vec<&'a DbDoc>> = BTreeMap::new();
+    for &db in deleted.values() {
+        // The old value is in the last text of the document. A damaged one is no match.
+        let Ok(text) = blobs::read_text(tx, &db.blob_hash) else {
+            continue;
+        };
+        let Ok(rel_path) = RelPath::parse(&db.rel_path) else {
+            continue;
+        };
+        if let Some(page) = parse_frontmatter(&text, &rel_path).confluence_page_id {
+            old.entry(page).or_default().push(db);
+        }
+    }
+    let mut new: BTreeMap<&str, usize> = BTreeMap::new();
+    for page in added.iter().filter_map(|d| d.confluence_page_id.as_deref()) {
+        *new.entry(page).or_default() += 1;
+    }
+    added.retain(|disk| {
+        let Some(page) = disk.confluence_page_id.as_deref() else {
+            return true;
+        };
+        match old.get(page).map(Vec::as_slice) {
+            Some(&[db]) if new[page] == 1 => {
+                deleted.remove(db.rel_path.as_str());
+                renamed.push((disk, db));
+                false
+            }
+            _ => true,
+        }
+    });
+}
+
+/// The ID of a file that comes back: the newest change of its path deleted a document with exactly
+/// this content.
+fn returned_id(tx: &Transaction<'_>, disk: &DiskDoc) -> Result<Option<String>> {
+    Ok(history::deleted_at(tx, disk.rel_path.as_str())?
+        .filter(|(_, hash)| *hash == disk.blob_hash)
+        .map(|(id, _)| id))
 }
 
 /// Records changed and missing files of live attachments.
@@ -780,5 +844,139 @@ mod tests {
             let follows = kept.base_blob_hash == Some(compute_blob_hash(&text));
             assert_eq!(follows, !typed);
         }
+    }
+
+    fn with_page(page: &str, body: &str) -> String {
+        format!("---\nconfluence_page_id: {page}\n---\n{body}")
+    }
+
+    /// The kinds of all changes of a document, newest first.
+    fn kinds(project: &Project, id: &str) -> Vec<String> {
+        let filter = history::CommitFilter {
+            document_id: Some(id.to_string()),
+            ..Default::default()
+        };
+        let page = history::list_commits(&project.conn, &filter, 50, None).unwrap();
+        page.commits
+            .iter()
+            .flat_map(|c| history::changes_of(&project.conn, &c.hash).unwrap())
+            .filter(|c| c.document_id.as_deref() == Some(id))
+            .map(|c| c.change_kind)
+            .collect()
+    }
+
+    #[test]
+    fn a_moved_and_edited_file_keeps_its_id_and_draft_by_page_id() {
+        let mut project = Project::new(&[("a.md", &with_page("123", "old"))]);
+        let doc = project.doc("a.md");
+        let (draft, _) = draft::open_for_document(&mut project.conn, &doc, "old").unwrap();
+        project.remove("a.md");
+        project.write("sub/b.md", &with_page("'123'", "new"));
+
+        let stats = project.scan();
+        assert_eq!((stats.renamed, stats.added, stats.deleted), (1, 0, 0));
+        assert_eq!(project.doc("sub/b.md").id, doc.id);
+        assert_eq!(kinds(&project, &doc.id), ["renamed", "added"]);
+        let kept = draft::get(&project.conn, &draft.draft_id).unwrap();
+        assert_eq!(kept.document_id, Some(doc.id));
+    }
+
+    #[test]
+    fn a_page_id_that_is_not_unique_is_no_rename() {
+        let (one, two) = (with_page("1", "one"), with_page("1", "two"));
+        let (three, four) = (with_page("1", "three"), with_page("1", "four"));
+        for (before, after) in [
+            (vec![("a.md", &one), ("b.md", &two)], vec![("c.md", &three)]),
+            (
+                vec![("a.md", &one)],
+                vec![("c.md", &three), ("d.md", &four)],
+            ),
+        ] {
+            let mut project = Project::new(&[]);
+            before
+                .iter()
+                .for_each(|(path, text)| project.write(path, text));
+            project.scan();
+            before.iter().for_each(|(path, _)| project.remove(path));
+            after
+                .iter()
+                .for_each(|(path, text)| project.write(path, text));
+
+            let stats = project.scan();
+            assert_eq!(
+                (stats.renamed, stats.added, stats.deleted),
+                (0, after.len(), before.len())
+            );
+        }
+    }
+
+    #[test]
+    fn the_page_id_is_checked_after_the_id_and_the_content() {
+        let mut project = Project::new(&[
+            ("a.md", &with_page("1", "same")),
+            (
+                "b.md",
+                &format!("---\nid: {ID_A}\nconfluence_page_id: 2\n---\nb"),
+            ),
+        ]);
+        let a = project.doc("a.md").id;
+        project.remove("a.md");
+        project.remove("b.md");
+        // Each file has the page ID of the other document.
+        project.write("c.md", &with_page("1", "same"));
+        project.write(
+            "d.md",
+            &format!("---\nid: {ID_A}\nconfluence_page_id: 1\n---\nnew"),
+        );
+        assert_eq!(project.scan().renamed, 2);
+        assert_eq!(project.doc("c.md").id, a);
+        assert_eq!(project.doc("d.md").id, ID_A);
+    }
+
+    #[test]
+    fn a_file_that_comes_back_unchanged_keeps_its_id_and_history() {
+        let mut project = Project::new(&[("a.md", "text")]);
+        let id = project.doc("a.md").id;
+        // More than once, because the newest change of the path decides.
+        for _ in 0..2 {
+            project.remove("a.md");
+            project.scan();
+            project.write("a.md", "text");
+            assert_eq!(project.scan().added, 1);
+            assert_eq!(project.doc("a.md").id, id);
+        }
+        assert_eq!(
+            kinds(&project, &id),
+            ["added", "deleted", "added", "deleted", "added"]
+        );
+    }
+
+    #[test]
+    fn a_file_that_comes_back_different_or_elsewhere_is_a_new_document() {
+        for (path, text) in [("a.md", "other"), ("b.md", "text")] {
+            let mut project = Project::new(&[("a.md", "text")]);
+            let id = project.doc("a.md").id;
+            project.remove("a.md");
+            project.scan();
+            project.write(path, text);
+            project.scan();
+            assert_ne!(project.doc(path).id, id, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_returning_file_does_not_take_an_id_that_is_in_use() {
+        let mut project = Project::new(&[("a.md", "text")]);
+        let id = project.doc("a.md").id;
+        project.remove("a.md");
+        project.scan();
+        project.write("b.md", &with_id(&id, "b"));
+        project.scan();
+        assert_eq!(project.doc("b.md").id, id);
+
+        project.write("a.md", "text");
+        project.scan();
+        assert_eq!(project.doc("b.md").id, id);
+        assert_ne!(project.doc("a.md").id, id);
     }
 }

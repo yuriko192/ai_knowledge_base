@@ -1,4 +1,4 @@
-use std::{path::PathBuf, process::ExitCode, sync::Arc};
+use std::{path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
 
 use ai_knowledge::{KnowledgeEngine, ProjectHealth, run_server};
 use clap::{Parser, Subcommand};
@@ -52,8 +52,25 @@ fn init_tracing() {
     let _ = fmt().with_env_filter(filter).try_init();
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+/// How long a scan that is still running may take after the server has stopped.
+const EXIT_WAIT: Duration = Duration::from_millis(500);
+
+fn main() -> ExitCode {
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let code = runtime.block_on(run());
+    // Dropping the runtime would wait for a scan, which can wait for a locked database. A scan
+    // that is cut off is repeated at the next start.
+    runtime.shutdown_timeout(EXIT_WAIT);
+    code
+}
+
+async fn run() -> ExitCode {
     init_tracing();
     let cli = Cli::parse();
 
