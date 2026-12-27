@@ -211,7 +211,7 @@ Targets **Confluence Cloud** (`*.atlassian.net`, e.g., `https://borobudur.atlass
 ## 4. Authentication, Request Signing & Encryption
 
 ### 4.1 Single-User Password Login (Persistent Until Logout)
-- **First-run setup**: When accessing the Web UI before a password is configured, the user is prompted to set a master password.
+- **First-run setup**: When accessing the Web UI before a password is configured, the user is prompted to set a master password. The first visitor sets it, so it should be done right after the first start.
 - **Login screen**: Single-user **password-only** login screen (no username field) with brute-force rate limiting / exponential backoff.
 - **No re-prompts until explicit Logout**: Once logged in, the browser stays authenticated across tab closes/reopens—even for sensitive actions like generating merge tokens or publishing to Confluence—until the user explicitly clicks **Logout** (or the server process restarts and needs a one-time login to unlock the in-memory vault).
 - **Logout / Lock**: Clicking **Logout** destroys the browser session, revokes that browser's registered signing public key, wipes the browser's encrypted signing key from `IndexedDB` and RAM, and clears the session cookie. An explicit **"Lock Vault"** action can also zeroize the server's in-memory Master Vault Key and invalidate all active browser sessions.
@@ -221,23 +221,24 @@ To ensure Web UI API calls—especially sensitive actions (**generating merge to
 
 1. **Enrollment on Login (2-of-2 Split-Key Storage)**:
    - On login, the browser generates an **Ed25519 keypair** (`private_key`, `public_key`) using a pure-JS crypto library (`@noble/curves` + `@noble/ciphers` + `@noble/hashes`, which works identically over plain HTTP on LAN IPs without needing WebCrypto/TLS).
-   - The server creates a persistent session (`HttpOnly; SameSite=Strict` cookie), binds `public_key` + `key_id` to that session, and returns a random per-session `wrap_key` (stored encrypted on the server).
+   - The server creates a persistent session (`HttpOnly; SameSite=Strict` cookie), binds `public_key` + `key_id` to that session, and returns a random per-session `wrap_key` (sessions exist only in server memory, never on disk).
    - The browser encrypts `private_key` with `wrap_key` (`XChaCha20-Poly1305`) and persists **only the encrypted blob** in `IndexedDB`. `private_key` is kept decrypted **in JavaScript RAM only**.
-2. **Silent Auto-Unlock on Tab Reopen (`GET /api/auth/session-key`)**:
-   - `GET /api/auth/session-key` is the **sole cookie-only bootstrap endpoint** (since JS RAM is empty after a tab close/reopen, it cannot be signed yet).
-   - It enforces the `HttpOnly; SameSite=Strict` session cookie + `Sec-Fetch-Site: same-origin` and responds with `Cache-Control: no-store`, returning **only `wrap_key`** (never docs, merge tokens, Confluence data, or `private_key`).
+2. **Silent Auto-Unlock on Tab Reopen (`POST /api/auth/session-key`)**:
+   - `POST /api/auth/session-key` is the **sole cookie-only bootstrap endpoint** (since JS RAM is empty after a tab close/reopen, it cannot be signed yet).
+   - It enforces the `HttpOnly; SameSite=Strict` session cookie + a matching `Origin` (browsers send `Sec-Fetch-Site` only over HTTPS or to `localhost`, so it is checked only if present) and responds with `Cache-Control: no-store`, returning **only `wrap_key`** (never docs, merge tokens, Confluence data, or `private_key`).
    - The browser silently decrypts `private_key` from `IndexedDB` back into JS RAM—**zero password prompt**.
    - Even if someone obtained both the cookie and `wrap_key`, `wrap_key` is useless without the encrypted `private_key` blob stored in the browser's `IndexedDB` (and vice versa: `IndexedDB` alone is unreadable without `wrap_key`).
 3. **Proof-of-Possession Signature on Every `/api/*` Request (1-RTT, No Extra Challenge Call)**:
-   - Every `/api/*` request (reads and writes) attaches 4 headers:
+   - Every `/api/*` request (reads and writes) attaches 5 headers:
      - `X-Key-Id`: this browser's registered key ID
      - `X-Timestamp`: Unix timestamp in ms (server rejects if outside a **±30s** skew window)
      - `X-Nonce`: fresh random 128-bit value per request (server caches seen nonces in memory for **60s** and rejects duplicates)
-     - `X-Signature`: `Ed25519.sign(private_key, "<METHOD>|<PATH+QUERY>|<TIMESTAMP>|<NONCE>|<SHA256(BODY)>")`
+     - `X-Content-SHA256`: hash of the body, so the server can check the signature before it reads the body
+     - `X-Signature`: Ed25519 signature of version, method, path + query, timestamp, nonce and body hash, one per line (Phase 5 spec, section 4.2)
    - The Rust server (`ed25519-dalek`) validates the active session cookie, checks `Origin` / `Sec-Fetch-Site` headers, enforces the ±30s timestamp window and 60s nonce dedup cache, and verifies the Ed25519 signature against that session's registered `public_key`.
 4. **Why Forged `curl`, Replays & Stolen Cookies Fail**:
-   - **Forged `curl`**: Without `private_key`, any agent/script request fails Ed25519 verification (`403`).
-   - **Stolen cookie alone**: Even with a captured `HttpOnly` cookie, an attacker cannot call any `/api/*` endpoint (not even `GET` reads) without `private_key` from the browser's `IndexedDB`.
+   - **Forged `curl`**: Without `private_key`, any agent/script request fails Ed25519 verification (`403`, or `401` without a session).
+   - **Stolen cookie alone**: Even with a captured `HttpOnly` cookie, an attacker cannot call any `/api/*` endpoint (not even `GET` reads) without `private_key` from the browser's `IndexedDB`. HTML pages need only the cookie, because a browser cannot sign the opening of a page.
    - **Replay / tampering**: Changing any part of the method, path, query, body, or timestamp invalidates the signature; replaying within 30s hits the nonce dedup cache, and after 30s fails the timestamp window.
    - **Route isolation**: `/mcp` never exposes login, vault unlock, `/api/auth/session-key`, merge-token minting, or Confluence publish endpoints.
 
@@ -250,7 +251,7 @@ To ensure Web UI API calls—especially sensitive actions (**generating merge to
 ### 4.4 Encrypted Data at Rest
 All sensitive artifacts use AEAD (`XChaCha20-Poly1305` / `AES-256-GCM`) with unique random nonces and Additional Authenticated Data (AAD) binding each ciphertext to its record context:
 
-1. **Confluence credentials in `config.yaml`**: `email_enc` and `api_token_enc` per Confluence profile (entered/updated in the Web UI settings—no plaintext secrets or env vars needed).
+1. **Confluence credentials in `config.yaml`**: `email_enc` and `api_token_enc` per Confluence profile (entered/updated in the Web UI settings—no plaintext secrets or env vars needed). The AAD includes the profile name and `base_url`, so a changed address cannot receive the token.
 2. **Cached Confluence page snapshots in `knowledge.db`**: `base_remote_xhtml_enc`, `base_remote_cfm_enc`, `latest_remote_xhtml_enc`, and `latest_remote_cfm_enc` (AAD bound to `document_id` + `remote_version`). Even if an agent or local process opens `knowledge.db` directly, cached remote changes are unreadable.
 3. **Merge tokens in `knowledge.db`**: Looked up via `token_mac = HMAC-SHA256(vault_key, raw_token)` with token metadata, scope and handle MAC encrypted in `payload_enc` (AAD bound to `document_id` + `target_remote_version`). Prevents both reading active tokens from disk **and** forging/tampering with a `merge_tokens` row directly in SQLite.
 
@@ -756,7 +757,7 @@ All tables in 8.1 to 8.3 live inside `<project>/knowledge.db` (WAL mode). The on
 - **Web UI (Server-Rendered + HTMX + TS/SCSS)**:
   - `maud` (compile-time checked HTML-in-Rust macros with `axum` `IntoResponse` support) + **HTMX v2** (`htmx.org` `^2`).
   - Frontend assets authored in **TypeScript** and **SCSS** under `frontend/`, managed exclusively with **`pnpm`** (not `npm`), compiled/minified/watched with **`esbuild` CLI** + **Dart `sass` CLI** (type-checked via `tsc --noEmit`) into `static/dist/{app.js,app.css}` plus one bundle per page in `static/dist/pages/`, and embedded into the single Rust binary via `rust-embed` (zero runtime Node or CDN dependency).
-  - TypeScript client bundle hooks `htmx:configRequest` to automatically sign every `/api/*` HTMX request with the in-memory Ed25519 key (`@noble/curves` + `@noble/ciphers` + `@noble/hashes`).
+  - TypeScript client bundle hooks `htmx:beforeSend` (the final address and body do not exist earlier) to automatically sign every `/api/*` HTMX request with the in-memory Ed25519 key (`@noble/curves` + `@noble/ciphers` + `@noble/hashes`).
   - `axum::extract::Multipart` for image/attachment uploads.
   - Draft editor: CodeMirror 6 (`@codemirror/state`, `view`, `commands`, `lang-markdown`, `collab`). None of these packages is deprecated on npm (checked on 2026-12-27). Their GitHub repositories are archived only because development moved to `code.haverbeke.berlin/codemirror`.
 
@@ -843,11 +844,11 @@ Implementation is broken into **13 incremental phases**, designed so **Phase 1 s
 **What it does:**
 - **First-run setup & persistent single-user login**: First-run master password setup screen, password-only login UI with brute-force rate limiting / exponential backoff, persistent browser login across tab closes until explicit **Logout**, plus Web UI settings for **Change Password** (re-wrapping only the vault key), **"Lock Vault"**, and Confluence profile credential management.
 - **Envelope encryption (Argon2id + AEAD)**: Derive a 256-bit KEK from the master password (`Argon2id` + salt/params in root `config.yaml`) to wrap/unwrap the random 256-bit Master Vault Key (`auth.vault_key_enc`), kept in server RAM only and `zeroize`d on lock/shutdown; AEAD-encrypt Confluence credentials (`email_enc`, `api_token_enc`) in root `config.yaml` with record-bound AAD.
-- **Split-key browser Ed25519 request signing**: On login, enroll a browser-generated Ed25519 keypair (`@noble/curves` + `@noble/ciphers` + `@noble/hashes`, working over plain HTTP on LAN IPs), store `private_key` encrypted with per-session `wrap_key` in `IndexedDB` (decrypted in JS RAM only), silently restore on tab reopen via cookie-only `GET /api/auth/session-key` (`Sec-Fetch-Site: same-origin`, `Cache-Control: no-store`), and hook `htmx:configRequest` to automatically sign every `/api/*` request.
-- **Server-side verification middleware & lock state**: Validate session cookie, `Origin`/`Sec-Fetch-Site`, `X-Key-Id`, `X-Timestamp` (±30s skew), `X-Nonce` (60s in-memory dedup cache), and `X-Signature` (`ed25519-dalek`) on **every `/api/*` request** (reads and writes), cleanly separating unlocked vs. locked runtime behavior for safe LAN hosting.
+- **Split-key browser Ed25519 request signing**: On login, enroll a browser-generated Ed25519 keypair (`@noble/curves` + `@noble/ciphers` + `@noble/hashes`, working over plain HTTP on LAN IPs), store `private_key` encrypted with per-session `wrap_key` in `IndexedDB` (decrypted in JS RAM only), silently restore on tab reopen via cookie-only `POST /api/auth/session-key` (matching `Origin`, `Cache-Control: no-store`), and hook `htmx:beforeSend` to automatically sign every `/api/*` request.
+- **Server-side verification middleware & lock state**: Validate session cookie, `Origin`/`Sec-Fetch-Site`, `X-Key-Id`, `X-Timestamp` (±30s skew), `X-Nonce` (60s in-memory dedup cache), `X-Content-SHA256`, and `X-Signature` (`ed25519-dalek`) on **every `/api/*` request** (reads and writes), cleanly separating unlocked vs. locked runtime behavior for safe LAN hosting.
 
 **Milestone:**
-- Opening the Web UI on first run walks through master password setup; authenticated browsers stay logged in seamlessly across tab reopens without password re-prompts until Logout/Lock; Confluence credentials can be saved encrypted via Web UI settings; and any unsigned, replayed, or cookie-only `curl` request to `/api/*` fails with `403`.
+- Opening the Web UI on first run walks through master password setup; authenticated browsers stay logged in seamlessly across tab reopens without password re-prompts until Logout/Lock; Confluence credentials can be saved encrypted via Web UI settings; and any unsigned, replayed, or cookie-only `curl` request to `/api/*` fails (`401` without a session, otherwise `403`).
 
 ---
 
