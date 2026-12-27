@@ -156,7 +156,7 @@ If something is in the way, the issue keeps the code `missing_subproject_path`. 
 - If only `ensure_project_id` fails, the repair itself worked. Register the project with the UUID that is already in memory, log a warning, and return success. The next **Rescan** updates the name in `global.db`.
 
 **Locks**
-- `recovery_lock` protects the whole `knowledge.db` file: only one repair or **Rescan** runs at a time. The existing `write_lock` stays in the `ProjectHandle` and keeps two saves in one project apart. Phase 4 adds `expected_hash` and locks per file, which protect the text of one document and do not replace these two.
+- `recovery_lock` protects the whole `knowledge.db` file: only one repair or **Rescan** runs at a time. The existing `write_lock` stays in the `ProjectHandle` and keeps two saves in one project apart. Phase 3 adds `expected_hash` and locks per file, which protect the text of one document and do not replace these two.
 - A request that started before a scan can still use the old connection, and a project in `Error` state has no `write_lock` to wait for. The engine therefore keeps a `Weak` reference to every `ProjectHandle` it creates. A rebuild uses them to wait until all old connections are closed (section 3.3). This covers reads and saves, because both hold the handle while they run.
 
 ```rust
@@ -218,7 +218,7 @@ Rules:
 | Subproject IDs | Kept if the old row is readable; otherwise new, so old links return `404` |
 | `created_at`, `updated_at` | Taken from frontmatter, then from the old row; otherwise the rebuild time |
 
-> **Later phases**: This function is the single place to extend with the first Merkle DAG commit (Phase 4) and search indexing with embeddings (Phase 7). Do not add an empty hook now. From Phase 4 on, the database also holds history and drafts that cannot be rebuilt from disk. Phase 4 must therefore also copy the readable ones from the old database, and update the confirmation text in section 4.1.
+> **Later phases**: This function is the single place to extend with the first Merkle DAG commit (Phase 3) and search indexing with embeddings (Phase 6). Do not add an empty hook now. From Phase 3 on, the database also holds history and drafts that cannot be rebuilt from disk. Phase 3 must therefore also copy the readable ones from the old database, and update the confirmation text in section 4.1.
 
 ### 3.4 `RestoreSubproject` and `RemoveSubproject`
 Both read `config.yaml` from disk inside the lock, not the copy in memory, so that edits made since the last scan are kept.
@@ -246,7 +246,7 @@ A database that is damaged while the server runs is rare, so Phase 2 does not de
 - `get_project_summary` returns this error instead of 0 documents and no subprojects, so the project page shows it. `list_project_summaries` logs it and keeps the empty values, so that the other projects stay usable.
 
 ### 3.6 Delete a Project or Subproject
-Until Phase 4 there is no history, so a wrong click could not be undone. Therefore the folder is first moved to the trash, and erased after 30 days:
+Until Phase 3 there is no history, so a wrong click could not be undone. Therefore the folder is first moved to the trash, and erased after 30 days:
 
 ```text
 <data_dir>/.trash/<timestamp>/big-project/            # deleted project

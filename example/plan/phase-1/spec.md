@@ -32,12 +32,12 @@ Shipping the base Web UI in Phase 1 establishes the visual shell used to review 
 | Deferred Capability | Target Phase | Phase 1 Forward-Compatibility Hook |
 | --- | --- | --- |
 | Automated one-click recovery (`init_project_config`, `rebuild_project_db`, missing subproject recreate/remove) | Phase 2 | Discovery already reports structured `HealthIssueCode`s, affected paths, and exact diagnostics in the Project Health banner; Phase 2 attaches one-click recovery actions to those exact issue codes. |
-| Confluence-Flavored Markdown (CFM) extensions (`:::info`, `:::expand`, `:status`, `:jira`, `::toc`, raw HTML complex tables, `confluence-xml` blocks) | Phase 3 | Local Live View and `POST /api/preview` share a single `markdown::render_html` pipeline; Phase 3 upgrades this renderer in place. |
-| BLAKE3 Merkle DAG (`blobs`, `trees`, `commits`, `refs`, `commit_changes`), `expected_hash` + `try_lock` concurrency, `batch_update_documents`, Draft Mode (`document_drafts`), Attachments (`attachments` + `_assets/` uploads), History/Diff/Revert UI | Phase 4 | `documents` already stores `blob_hash = BLAKE3(content)` with `idx_documents_blob_hash` and preserves `documents.id` across renames; discovery reserves and skips `_assets/`; migration runner (`schema_version = 2`) reserves later versions for DAG/draft/attachment tables. |
+| Confluence-Flavored Markdown (CFM) extensions (`:::info`, `:::expand`, `:status`, `:jira`, `::toc`, raw HTML complex tables, `confluence-xml` blocks) | Phase 8 | Local Live View and `POST /api/preview` share a single `markdown::render_html` pipeline; Phase 8 upgrades this renderer in place. |
+| BLAKE3 Merkle DAG (`blobs`, `trees`, `commits`, `refs`, `commit_changes`), `expected_hash` + `try_lock` concurrency, `batch_update_documents`, Draft Mode (`document_drafts`), Attachments (`attachments` + `_assets/` uploads), History/Diff/Revert UI | Phase 3 | `documents` already stores `blob_hash = BLAKE3(content)` with `idx_documents_blob_hash` and preserves `documents.id` across renames; discovery reserves and skips `_assets/`; migration runner (`schema_version = 2`) reserves later versions for DAG/draft/attachment tables. |
 | Password login, Argon2id KDF, AEAD vault encryption, encrypted Confluence credentials, split-key browser Ed25519 request signing on `/api/*` | Phase 5 | Root `config.yaml` accepts and round-trips optional `auth` and encrypted `confluence` fields; Axum router separates `/health` and `/static/*` from `/api/*`; `frontend/` TypeScript + `esbuild` pipeline (`pnpm`) is ready to bundle `@noble/*` and hook `htmx:configRequest` cleanly. |
-| Live debounced `notify` file watcher & `external_fs` commits | Phase 6 | Startup/rescan reconciliation establishes disk-vs-DB sync and rename matching (by frontmatter `id`, then `blob_hash`) that the live watcher reuses. |
-| Text and hybrid search (`chunks`, `chunks_fts`, `chunks_vec`, `grep_documents`), Ollama embeddings, RRF ranking, Web UI Search Bar | Phase 7 | Root and per-project `config.yaml` parse and preserve `embeddings` config; top navigation layout leaves space for the Search Bar. |
-| Streamable HTTP MCP server (`/mcp` via `rmcp`, including `create_project` / `create_subproject` tools) | Phase 8 | `server.mcp_path` is parsed and validated in root `config.yaml`; core `KnowledgeEngine` APIs (`create_project`, `create_subproject`, document CRUD) are decoupled from HTML views so MCP tools invoke the engine directly. |
+| Live debounced `notify` file watcher & `external_fs` commits | Phase 4 | Startup/rescan reconciliation establishes disk-vs-DB sync and rename matching (by frontmatter `id`, then `blob_hash`) that the live watcher reuses. |
+| Text and hybrid search (`chunks`, `chunks_fts`, `chunks_vec`, `grep_documents`), Ollama embeddings, RRF ranking, Web UI Search Bar | Phase 6 | Root and per-project `config.yaml` parse and preserve `embeddings` config; top navigation layout leaves space for the Search Bar. |
+| Streamable HTTP MCP server (`/mcp` via `rmcp`, including `create_project` / `create_subproject` tools) | Phase 7 | `server.mcp_path` is parsed and validated in root `config.yaml`; core `KnowledgeEngine` APIs (`create_project`, `create_subproject`, document CRUD) are decoupled from HTML views so MCP tools invoke the engine directly. |
 | Confluence Cloud sync, drift polling, encrypted remote cache, Confluence Mode (Live/Draft), 3-way diff, merge tokens, Draft/Live publishing | Phase 9 | `confluence.profiles` and per-project `default_confluence_profile` are parsed and cross-validated in Phase 1; frontmatter parser preserves unknown `confluence_*` keys verbatim; document page header leaves room for the Local <-> Confluence mode switcher. |
 | Embedding model switching & zero-downtime background re-embedding *(Low Priority)* | Phase 12 | `project_parameters` table exists in Phase 1 to store `embedding_model` and `embedding_dim` later. |
 | Symlink diagnostics and clear symlink errors *(Last / Low Priority)* | Phase 13 | Scans skip symlinks, and paths that leave the project through a symlink are rejected (section 3.2). |
@@ -128,7 +128,7 @@ ai_knowledge/
 | --- | --- | --- |
 | Async runtime & HTTP | `tokio` (`rt-multi-thread`, `macros`, `signal`, `sync`), `axum` | Single LAN HTTP listener |
 | Web UI HTML & assets | `maud` (`axum`), `rust-embed` | Compile-time HTML-in-Rust macros (`IntoResponse`) + embedded `static/dist/` bundles |
-| Markdown rendering | `pulldown-cmark` | Standard GFM rendering (extended to CFM in Phase 3) |
+| Markdown rendering | `pulldown-cmark` | Standard GFM rendering (extended to CFM in Phase 8) |
 | CLI & logging | `clap` (`derive`, `env`), `tracing`, `tracing-subscriber` | Structured logs + CLI flags |
 | Serialization & YAML | `serde` (`derive`), `serde_json`, `serde-saphyr` | Pure-Rust YAML with rich error diagnostics + JSON API payloads |
 | SQLite | `rusqlite` (`bundled`) | WAL mode, zero system SQLite dependency |
@@ -192,7 +192,7 @@ All stored relative paths (`subprojects.relative_path`, `documents.rel_path`) MU
 1. Forward slashes (`/`) only; no leading `/` and no trailing `/`.
 2. Non-empty; no empty segments (`//`), no `.` or `..` segments, and no null bytes.
 3. No path segment may start with `.` (blocks `.git`, `.jj`, `.DS_Store`, hidden files/dirs).
-4. First path segment MUST NOT be `_assets` (reserved for Phase 4 attachments).
+4. First path segment MUST NOT be `_assets` (reserved for Phase 3 attachments).
 5. **Project slugs**: Immediate directory names under `<data_dir>/`. Must be a single non-hidden directory segment containing no path separators (`/` or `\`) and not equal to `.` or `..`.
 6. **Document paths**: Must end with `.md` (lowercase `.md` enforced for app-created documents; discovery recognizes `.md` files). Cannot equal `config.yaml`, `knowledge.db*`, or the project-root `_index.md`.
 7. **Symlink & traversal safety**: Before disk reads/writes, resolved parent paths are checked to remain strictly within `<project_root>`. Symlinks escaping `<project_root>` are rejected.
@@ -375,7 +375,7 @@ Runs for every healthy project during startup discovery and whenever the user tr
      - Insert remaining added files as new `documents` rows, using the frontmatter `id` if it is an unused UUID and a fresh UUIDv4 otherwise. This is also how a rebuilt `knowledge.db` keeps document IDs.
      - Remove remaining deleted rows from `documents`.
    - Reconciliation never writes to `.md` files.
-3. Commit transaction. *(Phase 4 extends this step to also record an `external_fs` commit in the Merkle DAG; Phase 6 triggers it automatically from the `notify` file watcher.)*
+3. Commit transaction. *(Phase 3 extends this step to also record an `external_fs` commit in the Merkle DAG; Phase 4 triggers it automatically from the `notify` file watcher.)*
 
 ---
 
@@ -402,7 +402,7 @@ PRAGMA temp_store = MEMORY;
   - Apply DDL for version `m`.
   - Upsert `project_parameters(key='schema_version', value=m.to_string())`.
   - Commit transaction.
-- **Phase 1 sets `CURRENT_SCHEMA_VERSION = 2`**. Version 1 creates only `project_parameters`, `subprojects`, and `documents`. Version 2 replaces the path-based `subprojects.id` values with UUIDs and updates `parent_id` and `documents.subproject_id` to match. Later phases append migrations for Merkle DAG, drafts, and attachments (Phase 4), hybrid search (Phase 7), and Confluence sync (Phase 9).
+- **Phase 1 sets `CURRENT_SCHEMA_VERSION = 2`**. Version 1 creates only `project_parameters`, `subprojects`, and `documents`. Version 2 replaces the path-based `subprojects.id` values with UUIDs and updates `parent_id` and `documents.subproject_id` to match. Later phases append migrations for Merkle DAG, drafts, and attachments (Phase 3), hybrid search (Phase 6), and Confluence sync (Phase 9).
 
 ### 5.3 Migration v1 DDL (Phase 1 Tables & Indexes Only)
 ```sql
@@ -484,7 +484,7 @@ When creating, updating, moving, or reconciling a live `.md` file:
 - **No hidden comments in Markdown**: There is no concept of hidden/invisible "code comments" in `.md` files (e.g., HTML `<!-- ... -->` comments). Comment syntax in Markdown body text is treated as ordinary visible document content—never stripped or skipped during scanning or rendering.
 
 ### 6.2 Core Document Engine API
-Each `ProjectHandle` serializes mutations via a per-project async write mutex paired with SQLite `BEGIN IMMEDIATE` transactions and atomic disk temp-file renames, ensuring disk and `knowledge.db` remain consistent under concurrent HTTP requests. *(Full optimistic locking with `expected_hash` and per-file non-blocking `try_lock` are added in Phase 4 alongside the Merkle DAG. Until then, saving in the editor replaces any change made to the file on disk since the editor was opened, without a warning.)*
+Each `ProjectHandle` serializes mutations via a per-project async write mutex paired with SQLite `BEGIN IMMEDIATE` transactions and atomic disk temp-file renames, ensuring disk and `knowledge.db` remain consistent under concurrent HTTP requests. *(Full optimistic locking with `expected_hash` and per-file non-blocking `try_lock` are added in Phase 3 alongside the Merkle DAG. Until then, saving in the editor replaces any change made to the file on disk since the editor was opened, without a warning.)*
 
 | Operation | Preconditions | Behavior & Output |
 | --- | --- | --- |
@@ -523,7 +523,7 @@ Phase 1 provides a clean, shared `markdown::render_html(raw_markdown: &str) -> R
    - Sanitize link and image destinations (`Tag::Link`, `Tag::Image`): permit only safe schemes (`http://`, `https://`, `mailto:`, relative paths, `#anchors`) and neutralize unsafe schemes (`javascript:`, `vbscript:`, `data:`).
    - **Script content warning**: Whenever raw HTML/inline HTML outside code blocks/inline code contains `<script` tags or inline event handler attributes (e.g., `onerror=`, `onload=`, `onclick=`), or any link/image uses `javascript:` / `vbscript:`, neutralize/escape it as above **and** emit a `RenderWarning` (e.g., `ScriptContentDetected` with a concise message) in `RenderedMarkdown.warnings`. Code examples inside fenced/indented code blocks or inline `` `code` `` spans do **not** trigger false-positive script warnings.
 4. **Local links**: `render_html_with_links` also rewrites links. A relative link to a `.md` document or subproject folder in the same project becomes its app URL (`/projects/{project_id}/doc/{id}` or `/projects/{project_id}/subprojects/{subproject_id}`), keeping any `?query` or `#fragment`. Other links and all images keep their destination.
-5. **Shared rendering path**: Both **Local Live View** (`GET /projects/{project_id}/doc/{id}`) and **HTMX live preview** (`POST /api/preview`) use this renderer, guaranteeing identical HTML output and warning banners. The preview rewrites local links only when it gets `project_id` and `doc_id`, so links on the New Document page are not rewritten. *(Phase 3 upgrades this exact function to render Confluence-Flavored Markdown macros, panels, complex HTML tables, and `confluence-xml` blocks.)*
+5. **Shared rendering path**: Both **Local Live View** (`GET /projects/{project_id}/doc/{id}`) and **HTMX live preview** (`POST /api/preview`) use this renderer, guaranteeing identical HTML output and warning banners. The preview rewrites local links only when it gets `project_id` and `doc_id`, so links on the New Document page are not rewritten. *(Phase 8 upgrades this exact function to render Confluence-Flavored Markdown macros, panels, complex HTML tables, and `confluence-xml` blocks.)*
 
 ---
 
@@ -582,7 +582,7 @@ pub struct AppState {
      - **Preview**: Full-width `#preview-pane` (triggers an immediate `POST /api/preview` refresh when switching into **Preview** or **Side by Side** so the rendered output—including any Script Warning Banner—is always current).
    - **"Save"** (`PUT /api/projects/{project_id}/documents/{id}`): writes directly to live `.md` on disk, updates `knowledge.db`, and redirects (`HX-Redirect`) back to Local Live View.
    - **"Cancel"**: returns to Local Live View without modifying disk.
-   - *(No draft auto-save or image upload in Phase 1; upgraded to Draft / Editor Mode in Phase 4.)*
+   - *(No draft auto-save or image upload in Phase 1; upgraded to Draft / Editor Mode in Phase 3.)*
 7. **New Document Page (`GET /projects/{project_id}/new`)**:
    - Optional `?subproject=<id>` pre-selection, target subproject dropdown (root or any subproject), filename input (`.md` suffix appended automatically if omitted), the same 3-mode Markdown editor (**Code Only** / **Side by Side** / **Preview**) with HTMX live preview (`POST /api/preview`), and **"Create Document"** (`POST /api/projects/{project_id}/documents`).
 
@@ -648,7 +648,7 @@ pub struct AppState {
 | `RollbackFailed` | `ROLLBACK_FAILED` | `500` | A failed rebuild could not move the old database back (Phase 2, CLI exit code 6) |
 | `Io` / `Database` | `INTERNAL_ERROR` | `500` | Unexpected filesystem or SQLite failure |
 
-*(Phase 4 adds `CommitNotFound`, `StaleVersion`, `WriteInProgress`, and `BlobIntegrityError` when introducing the Merkle DAG and two-layer concurrency control.)*
+*(Phase 3 adds `CommitNotFound`, `StaleVersion`, `WriteInProgress`, and `BlobIntegrityError` when introducing the Merkle DAG and two-layer concurrency control.)*
 
 ---
 

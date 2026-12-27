@@ -99,12 +99,12 @@ Development is organized into 13 incremental phases so the base Web UI ships in 
 | --- | --- | --- |
 | **Phase 1** | Core Storage, Discovery & Base Web UI | [`plan/phase-1/spec.md`](example/plan/phase-1/spec.md) — Implemented |
 | **Phase 2** | Automated Project Health Recovery | [`plan/phase-2/spec.md`](example/plan/phase-2/spec.md) — Implemented |
-| **Phase 3** | Confluence-Flavored Markdown (CFM) Renderer | Planned |
-| **Phase 4** | Merkle DAG History, Concurrency, Drafts & Attachments | Planned |
+| **Phase 3** | Merkle DAG History, Concurrency, Drafts & Attachments | Planned |
+| **Phase 4** | Live File Watcher (`external_fs` commits & rename detection) | Planned |
 | **Phase 5** | Auth, Request Signing & Vault Encryption | Planned |
-| **Phase 6** | Live File Watcher (`external_fs` commits & rename detection) | Planned |
-| **Phase 7** | Text & Hybrid Search (FTS5 + Ollama `sqlite-vec` + RRF) | Planned |
-| **Phase 8** | MCP Server (Streamable HTTP `/mcp`) | Planned |
+| **Phase 6** | Text & Hybrid Search (FTS5 + Ollama `sqlite-vec` + RRF) | Planned |
+| **Phase 7** | MCP Server (Streamable HTTP `/mcp`) | Planned |
+| **Phase 8** | Confluence-Flavored Markdown (CFM) Renderer | Planned |
 | **Phase 9** | Confluence Cloud Sync, Drift & Publishing | Planned |
 | **Phase 10** | Performance: Partial Page Rendering & Sidebar Refresh | Planned |
 | **Phase 11** | Custom Web UI Themes | Planned |
