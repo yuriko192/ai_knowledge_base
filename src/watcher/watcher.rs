@@ -128,6 +128,14 @@ fn reason(err: &notify::Error) -> String {
     }
 }
 
+/// Whether nothing is watched any more. An error about one folder, such as one without permission,
+/// names it, and the other folders are still watched.
+fn stops_watching(err: &notify::Error, data_dir: &Path) -> bool {
+    matches!(err.kind, ErrorKind::MaxFilesWatch)
+        || err.paths.is_empty()
+        || err.paths.iter().any(|path| path == data_dir)
+}
+
 /// Runs for as long as the server does.
 pub async fn watch_data_dir(engine: Arc<KnowledgeEngine>) {
     let data_dir = engine.data_dir().to_path_buf();
@@ -220,7 +228,14 @@ async fn run(engine: &KnowledgeEngine, data_dir: &Path, mut events: Events) -> S
 }
 
 fn take(queue: &mut Queue, data_dir: &Path, event: notify::Result<Event>) -> Result<(), String> {
-    let event = event.map_err(|err| reason(&err))?;
+    let event = match event {
+        Ok(event) => event,
+        Err(err) if stops_watching(&err, data_dir) => return Err(reason(&err)),
+        Err(err) => {
+            tracing::warn!(error = %err, "a folder is not watched");
+            return Ok(());
+        }
+    };
     let now = Instant::now();
     if event.need_rescan() {
         queue.everything.get_or_insert(now);
@@ -353,6 +368,26 @@ mod tests {
         assert!(start(&data_dir).is_err());
     }
 
+    #[test]
+    fn an_error_about_one_folder_does_not_stop_the_watcher() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut queue = Queue::default();
+        let denied =
+            || notify::Error::io(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        let folder = dir.path().join("proj/private");
+        take(
+            &mut queue,
+            dir.path(),
+            Err(denied().add_path(folder.clone())),
+        )
+        .unwrap();
+
+        let limit = notify::Error::new(ErrorKind::MaxFilesWatch).add_path(folder);
+        for fatal in [denied(), denied().add_path(dir.path().to_path_buf()), limit] {
+            assert!(take(&mut queue, dir.path(), Err(fatal)).is_err());
+        }
+    }
+
     #[tokio::test]
     async fn an_outside_change_is_recorded_once_without_a_click() {
         let (dir, engine) = engine().await;
@@ -401,5 +436,86 @@ mod tests {
         fs::write(&file, "b").unwrap();
         let written = tokio::time::timeout(5 * SECOND, events.recv()).await;
         assert_eq!(written.unwrap().unwrap().unwrap().paths, [file]);
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_is_gone_waits_for_a_new_one() {
+        let (dir, engine) = engine().await;
+        let data_dir = engine.data_dir();
+        fs::rename(dir.path().join("loaded"), dir.path().join("moved")).unwrap();
+        let start = Instant::now();
+        let mut queue = Queue::default();
+        queue.add(data_dir, &data_dir.join("loaded"), start);
+        queue.add(data_dir, &data_dir.join("moved"), start + SECOND);
+        assert_eq!(due(&queue, &engine, "loaded").await, None);
+        assert_eq!(
+            due(&queue, &engine, "moved").await,
+            Some(start + SECOND + SCAN_AFTER)
+        );
+
+        engine.scan_outside_changes("moved").await;
+        queue.projects.remove("moved");
+        assert_eq!(
+            due(&queue, &engine, "loaded").await,
+            Some(start + SCAN_AFTER)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_changed_root_config_is_taken_over_and_an_ended_watcher_is_reported() {
+        let (dir, engine) = engine().await;
+        let data_dir = engine.data_dir().to_path_buf();
+        let config = dir.path().join("config.yaml");
+        let text = fs::read_to_string(&config).unwrap();
+        fs::write(&config, text.replace("6900", "6901")).unwrap();
+
+        let (sender, events) = mpsc::unbounded_channel();
+        let changed =
+            Event::new(EventKind::Modify(ModifyKind::Any)).add_path(data_dir.join("config.yaml"));
+        sender.send(Ok(changed)).unwrap();
+        let running = tokio::spawn({
+            let engine = Arc::clone(&engine);
+            async move { run(&engine, &data_dir, events).await }
+        });
+        let deadline = Instant::now() + 2 * SCAN_AFTER;
+        while engine.root_config().await.server.port != 6901 && Instant::now() < deadline {
+            sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(engine.root_config().await.server.port, 6901);
+
+        drop(sender);
+        let problem = tokio::time::timeout(SCAN_AFTER, running).await;
+        assert_eq!(problem.unwrap().unwrap(), "the watcher ended");
+    }
+
+    #[tokio::test]
+    async fn a_busy_database_is_scanned_again_without_another_event() {
+        let (dir, engine) = engine().await;
+        let data_dir = engine.data_dir().to_path_buf();
+        fs::write(dir.path().join("loaded/a.md"), "x").unwrap();
+        let other = rusqlite::Connection::open(dir.path().join("loaded/knowledge.db")).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+        let (_sender, events) = mpsc::unbounded_channel();
+        let running = tokio::spawn({
+            let engine = Arc::clone(&engine);
+            async move { run(&engine, &data_dir, events).await }
+        });
+        let documents = async || {
+            let listed = engine.list_documents("loaded", None, true).await;
+            listed.unwrap().len()
+        };
+        // Longer than SQLite waits for the lock, so the first scan has failed.
+        sleep(6 * SECOND).await;
+        assert!(engine.is_loaded("loaded").await);
+        assert_eq!(documents().await, 0);
+
+        other.execute_batch("ROLLBACK").unwrap();
+        let deadline = Instant::now() + 3 * SCAN_AFTER;
+        while documents().await == 0 && Instant::now() < deadline {
+            sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(documents().await, 1);
+        running.abort();
     }
 }

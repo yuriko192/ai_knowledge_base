@@ -31,42 +31,42 @@ pub fn build_router(state: AppState) -> Router {
         // Public & static routes
         .route("/health", get(api::health))
         .route("/static/{*path}", get(assets::serve_static))
-        .merge(page_router().route_layer(middleware::from_fn_with_state(
-            state.clone(),
-            pages::with_revision,
-        )))
+        .merge(page_router(state.clone()))
         .merge(api_router())
         .with_state(state)
 }
 
 // Server-rendered HTML pages (Maud)
-fn page_router() -> Router<AppState> {
-    Router::new().route("/", get(pages::dashboard)).nest(
-        "/projects/{project_id}",
-        Router::new()
-            .route("/", get(pages::project_overview))
-            .route("/settings", get(pages::project_settings))
-            .route("/new", get(pages::new_document_page))
-            .route(
-                "/subprojects/{subproject_id}",
-                get(pages::subproject_overview),
-            )
-            .route("/doc/{id}", get(pages::document_view))
-            .route("/doc/{id}/edit", get(history_pages::document_edit))
-            .route("/drafts/{draft_id}/edit", get(history_pages::draft_edit))
-            .route("/doc/{id}/history", get(history_pages::document_history))
-            .route(
-                "/doc/{id}/history/{commit_hash}",
-                get(history_pages::document_version),
-            )
-            .route("/history", get(history_pages::project_history))
-            .route("/commits/{commit_hash}", get(history_pages::commit))
-            .route(
-                "/commits/{commit_hash}/revert",
-                get(history_pages::revert_preview),
-            )
-            .route("/assets/{*path}", get(assets::serve_attachment)),
-    )
+fn page_router(state: AppState) -> Router<AppState> {
+    Router::new()
+        .route("/", get(pages::dashboard))
+        .nest(
+            "/projects/{project_id}",
+            Router::new()
+                .route("/", get(pages::project_overview))
+                .route("/settings", get(pages::project_settings))
+                .route("/new", get(pages::new_document_page))
+                .route(
+                    "/subprojects/{subproject_id}",
+                    get(pages::subproject_overview),
+                )
+                .route("/doc/{id}", get(pages::document_view))
+                .route("/doc/{id}/edit", get(history_pages::document_edit))
+                .route("/drafts/{draft_id}/edit", get(history_pages::draft_edit))
+                .route("/doc/{id}/history", get(history_pages::document_history))
+                .route(
+                    "/doc/{id}/history/{commit_hash}",
+                    get(history_pages::document_version),
+                )
+                .route("/history", get(history_pages::project_history))
+                .route("/commits/{commit_hash}", get(history_pages::commit))
+                .route(
+                    "/commits/{commit_hash}/revert",
+                    get(history_pages::revert_preview),
+                )
+                .route("/assets/{*path}", get(assets::serve_attachment)),
+        )
+        .route_layer(middleware::from_fn_with_state(state, pages::with_revision))
 }
 
 // API & HTMX endpoints (Phase 5 wraps /api/* with Cookie + Ed25519 signing)
@@ -1430,5 +1430,42 @@ mod tests {
         }
         s.engine.set_watch_problem(None);
         assert!(!s.get("/").await.body.contains("not noticed automatically"));
+    }
+
+    #[tokio::test]
+    async fn a_change_in_another_project_updates_the_move_dialog_but_not_the_content() {
+        let s = TestServer::start().await;
+        let doc = s.create("a.md", "x").await;
+        let path = s.page(&format!("/doc/{}", doc["id"].as_str().unwrap()));
+        let hashes = |page: &str| ["dialogs", "main"].map(|name| live_hash(page, name));
+        let before = hashes(&s.get(&path).await.body);
+        s.engine.create_project("two", "Two", None).await.unwrap();
+        let after = hashes(&s.get(&path).await.body);
+        assert_ne!(before[0], after[0]);
+        assert_eq!(before[1], after[1]);
+    }
+
+    #[tokio::test]
+    async fn the_page_of_something_deleted_still_lists_what_is_left() {
+        let s = TestServer::start().await;
+        let doc = s.create("a.md", "x").await;
+        let path = s.page(&format!("/doc/{}", doc["id"].as_str().unwrap()));
+        let link = format!("href=\"{}\"", s.page(""));
+
+        // The bar of an open page links to the project if the sidebar still has it.
+        std::fs::remove_file(s.dir.path().join("proj/a.md")).unwrap();
+        s.engine.scan_outside_changes("proj").await;
+        let page = s.get(&path).await;
+        assert_eq!(page.status, 404);
+        live_hash(&page.body, "counters");
+        live_hash(&page.body, "sidebar");
+        assert!(page.body.contains(&link));
+
+        std::fs::remove_dir_all(s.dir.path().join("proj")).unwrap();
+        s.engine.scan_outside_changes("proj").await;
+        let page = s.get(&path).await;
+        assert_eq!(page.status, 404);
+        live_hash(&page.body, "sidebar");
+        assert!(!page.body.contains(&link));
     }
 }

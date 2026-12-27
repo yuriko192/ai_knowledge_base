@@ -44,6 +44,12 @@ export function initLive(replaced: (part: HTMLElement) => void): void {
     return true;
   };
 
+  /** The styles, scripts and parts of a page. */
+  const layout = (root: Document): string =>
+    [...root.querySelectorAll("link[rel=stylesheet], script[src], [data-live]")]
+      .map((el) => el.getAttribute("href") ?? el.getAttribute("src") ?? el.getAttribute("data-live"))
+      .join("\n");
+
   const sidebarInUse = (): boolean =>
     Boolean(part(document, "sidebar")?.querySelector(".is-dragging, .dropdown-menu:not([hidden])"));
 
@@ -137,6 +143,12 @@ export function initLive(replaced: (part: HTMLElement) => void): void {
       }
       if (dialogOpen() || formChanged(main) || textSelected(main)) {
         showChanged();
+        return;
+      }
+      // Such as a document whose project was broken: the page of the error has no styles, scripts or
+      // table of contents for it.
+      if (layout(document) !== layout(next)) {
+        window.location.reload();
         return;
       }
       replace(next, "main");

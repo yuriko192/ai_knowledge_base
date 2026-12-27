@@ -191,6 +191,7 @@ The server marks five parts with `data-live` and a hash of their HTML: the issue
 If the main content cannot be replaced, a bar appears above it: `This page has changed.` **Reload**. The user decides when.
 
 - Scroll position and collapsed folders stay. Relative times, the move dialog and the rename field are set up again after the replacement.
+- **Different kind of page**: if the new page needs other styles, scripts or parts, for example because a broken project was fixed, the browser reloads it completely. The conditions for replacing the main content apply here too.
 - Only one request runs at a time. If a newer revision arrives meanwhile, the page is loaded once more.
 - **Page is gone** (`404`): the content stays readable, and the bar says `This document was deleted.` or `This page no longer exists.` with a link to the project, or to the dashboard if the project is gone.
 - Changes in the app are shown in other tabs in the same way.
@@ -203,6 +204,7 @@ If the main content cannot be replaced, a bar appears above it: `This page has c
 The watcher can fail to start or stop later, for example when the system limit for watched folders is reached (`MaxFilesWatch`).
 
 - The server keeps running. Every page shows a notice: `Changes made outside the app are not noticed automatically: <reason>. Click Rescan after you change files.`
+- A single folder that cannot be watched, for example without permission to read it, is only logged. The other folders are still watched.
 - For `MaxFilesWatch`, the notice names the setting `fs.inotify.max_user_watches`.
 - The app tries again every 60 seconds. After a successful start it scans everything, and the notice disappears.
 - The check of open drafts every 2 seconds (`check_open_drafts`, Phase 3 spec, section 6.4) runs only during this time. Otherwise the watcher replaces it. The note then appears after about 5 seconds instead of 2. **Save to Live** still compares the file first, so it cannot replace an unseen version.

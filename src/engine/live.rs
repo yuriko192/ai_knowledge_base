@@ -513,4 +513,90 @@ mod tests {
         assert_eq!(e.root_config().await.server.port, 6901);
         assert!(e.notices().is_empty());
     }
+
+    #[tokio::test]
+    async fn moves_restores_reverts_and_settings_publish() {
+        let f = Fixture::new().await;
+        let e = &f.engine;
+        e.create_project("two", "Two", None).await.unwrap();
+        let doc = f.create("a.md", "x").await;
+        let id = doc.id.as_str();
+        let first = e.head("proj").await.unwrap();
+
+        let rename = async || drop(e.rename_document("proj", id, "b", None).await.unwrap());
+        assert!(f.publishes(rename()).await);
+        let to_folder = async || {
+            let moved = e.move_document("proj", id, "sub/b.md", None).await;
+            moved.unwrap();
+        };
+        assert!(f.publishes(to_folder()).await);
+        let restore = async || {
+            let restored = e.restore_document("proj", id, &first, None, &[]).await;
+            restored.unwrap();
+        };
+        f.engine
+            .update_document("proj", id, "y", None, "")
+            .await
+            .unwrap();
+        assert!(f.publishes(restore()).await);
+        let head = e.head("proj").await.unwrap();
+        let revert = async || drop(e.revert("proj", &first, &head, &[]).await.unwrap());
+        assert!(f.publishes(revert()).await);
+
+        let project = async || drop(e.rename_project("proj", "New").await.unwrap());
+        assert!(f.publishes(project()).await);
+        assert!(!f.publishes(project()).await);
+        let sub = f.subproject("sub").await.id;
+        let rename = async || drop(e.rename_subproject("proj", &sub, "S").await.unwrap());
+        assert!(f.publishes(rename()).await);
+        let delete = async || drop(e.delete_subproject("proj", &sub).await.unwrap());
+        assert!(f.publishes(delete()).await);
+    }
+
+    #[tokio::test]
+    async fn a_move_to_another_project_publishes_both() {
+        let f = Fixture::new().await;
+        let e = &f.engine;
+        e.create_project("two", "Two", None).await.unwrap();
+        let doc = f.create("a.md", "x").await;
+        let moved = e.move_document_across_projects("proj", &doc.id, "two", "a.md", None);
+        moved.await.unwrap();
+        // Nothing is left to publish for either of them.
+        for slug in ["proj", "two"] {
+            assert!(!f.publishes(e.publish(slug)).await, "{slug}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_draft_publishes_only_when_it_is_saved() {
+        let f = Fixture::new().await;
+        let doc = f.create("a.md", "x").await;
+        let draft = f.open_draft(&doc.id).await.draft.draft_id;
+        let typing = async || drop(f.type_text(&draft, "!").await);
+        assert!(!f.publishes(typing()).await);
+        assert!(
+            f.publishes(async { drop(f.save(&draft).await.unwrap()) })
+                .await
+        );
+
+        let draft = f.open_draft(&doc.id).await.draft.draft_id;
+        f.type_text(&draft, "?").await;
+        let discard = async || drop(f.engine.discard_draft("proj", &draft).await.unwrap());
+        assert!(!f.publishes(discard()).await);
+    }
+
+    #[tokio::test]
+    async fn a_rescan_by_hand_publishes_and_clears_the_config_problem() {
+        let f = Fixture::new().await;
+        let e = &f.engine;
+        e.create_project("two", "Two", None).await.unwrap();
+        let rescan = async || drop(e.refresh_all().await.unwrap());
+        assert!(!f.publishes(rescan()).await);
+        fs::remove_dir_all(f.path("two")).unwrap();
+        assert!(f.publishes(rescan()).await);
+
+        e.set_config_problem(Some("invalid".to_string()));
+        assert!(f.publishes(rescan()).await);
+        assert!(e.notices().is_empty());
+    }
 }
