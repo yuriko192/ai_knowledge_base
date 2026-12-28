@@ -104,6 +104,7 @@ All global settings and project knowledge live under a single root directory (`-
 ├── config.yaml                 # Global settings (server, UI theme, auth vault, Ollama, Confluence profiles)
 ├── global.db                   # Local-only project folder to UUID mapping
 ├── themes/                     # Optional custom Web UI theme definitions (*.yaml)
+├── _index.md                   # Optional order of the projects
 ├── big-project/
 │   ├── config.yaml             # Project marker + durable project/subproject configuration
 │   ├── knowledge.db            # Local-only SQLite DB (WAL mode; holds history and drafts)
@@ -149,7 +150,8 @@ Development is organized into 13 incremental phases so the base Web UI ships in 
 | **Phase 5** | Auth, Request Signing & Vault Encryption | [`plan/phase-5/spec.md`](example/plan/phase-5/spec.md) — Implemented |
 | **Phase 6** | Text & Hybrid Search (FTS5 + Ollama `sqlite-vec` + RRF) | [`plan/phase-6/spec.md`](example/plan/phase-6/spec.md) — Implemented |
 | **Phase 7** | MCP Server (Streamable HTTP `/mcp`) | [`plan/phase-7/spec.md`](example/plan/phase-7/spec.md) — Implemented |
-| **Phase 8** | Confluence-Flavored Markdown (CFM) Renderer | Planned |
+| **Phase 8** | Confluence-Flavored Markdown (CFM) Renderer | [`plan/phase-8/spec.md`](example/plan/phase-8/spec.md) — Implemented, not yet compared with real pages |
+| **Phase 8.5** | Mermaid Diagram Rendering | [`plan/phase-8/spec.md`](example/plan/phase-8/spec.md), section 7 — Implemented |
 | **Phase 9** | Confluence Cloud Sync, Drift & Publishing | Planned |
 | **Phase 10** | Performance: Partial Page Rendering & Sidebar Refresh | Planned |
 | **Phase 11** | Custom Web UI Themes | Planned |

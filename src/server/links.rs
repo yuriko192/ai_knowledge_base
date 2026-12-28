@@ -1,7 +1,7 @@
 use crate::{
     discovery::DiscoveredProjectSummary,
     engine::KnowledgeEngine,
-    markdown::{RenderedMarkdown, render_html_with, resolve_relative_link},
+    markdown::{RenderContext, RenderedMarkdown, render_html_with, resolve_relative_link},
     path::RESERVED_ASSETS_DIR,
 };
 
@@ -47,26 +47,31 @@ pub async fn render_document_html(
         asset_url(project_id, &target, commit)
     };
 
-    render_html_with(
-        content,
-        |href| {
-            if let Some(url) = asset(href) {
-                return Some(url);
-            }
-            let (target, suffix) = resolve_relative_link(doc_rel_path, href)?;
-            if let Some(doc) = documents.iter().find(|doc| doc.rel_path == target) {
-                let doc_id = &doc.id;
-                return Some(format!("/projects/{project_id}/doc/{doc_id}{suffix}"));
-            }
-            project
-                .subprojects
-                .iter()
-                .find(|sub| sub.relative_path == target)
-                .map(|sub| {
-                    let sub_id = &sub.id;
-                    format!("/projects/{project_id}/subprojects/{sub_id}{suffix}")
-                })
-        },
-        asset,
-    )
+    let link = |href: &str| {
+        if let Some(url) = asset(href) {
+            return Some(url);
+        }
+        let (target, suffix) = resolve_relative_link(doc_rel_path, href)?;
+        if let Some(doc) = documents.iter().find(|doc| doc.rel_path == target) {
+            let doc_id = &doc.id;
+            return Some(format!("/projects/{project_id}/doc/{doc_id}{suffix}"));
+        }
+        project
+            .subprojects
+            .iter()
+            .find(|sub| sub.relative_path == target)
+            .map(|sub| {
+                let sub_id = &sub.id;
+                format!("/projects/{project_id}/subprojects/{sub_id}{suffix}")
+            })
+    };
+
+    // Before the context, which is not `Send` and so cannot live across an await.
+    let jira_site = engine.jira_site(&project.slug).await;
+    let context = RenderContext {
+        rewrite_link: Some(&link),
+        rewrite_image: Some(&asset),
+        jira_site,
+    };
+    render_html_with(content, &context)
 }

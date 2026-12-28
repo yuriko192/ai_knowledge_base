@@ -269,6 +269,43 @@ mod tests {
     }
 
     #[test]
+    fn directives_keep_the_anchors_the_text_and_the_line_numbers() {
+        let raw = "---\ntitle: T\n---\n::toc\n\n:::info[A long title]\n## Plan :status[DRAFT]{color=red}\n\n:mention[@Ann]{id=1}\n:::\n\n# Last\n\nend\n";
+        let chunks = split(raw);
+        let found: Vec<_> = chunks
+            .iter()
+            .map(|c| (c.heading_id.as_deref(), c.start_line, c.end_line))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (None, 4, 6),
+                (Some("h-plan-draft"), 7, 10),
+                (Some("h-last"), 12, 14),
+            ]
+        );
+        assert_eq!(chunks[1].content, ":mention[@Ann]{id=1}\n:::");
+        let toc: Vec<String> = render_html(raw).toc.into_iter().map(|e| e.id).collect();
+        assert_eq!(toc, ["h-plan-draft", "h-last"]);
+    }
+
+    #[test]
+    fn a_long_panel_is_split_between_its_blocks() {
+        let blocks = ["a", "b", "c"].map(|c| c.repeat(900));
+        let parts = sections(&format!(":::info\n{}\n:::\n", blocks.join("\n\n")));
+        let expected = [
+            section(
+                "",
+                &format!(":::info\n{}\n\n{}", blocks[0], blocks[1]),
+                1,
+                4,
+            ),
+            section("", &format!("{}\n:::", blocks[2]), 6, 7),
+        ];
+        assert_eq!(parts, expected);
+    }
+
+    #[test]
     fn long_sections_are_split_between_blocks_first() {
         let blocks = ["a", "b", "c"].map(|c| c.repeat(900));
         let raw = format!("# H\n\n{}\n", blocks.join("\n\n"));

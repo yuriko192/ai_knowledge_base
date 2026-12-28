@@ -48,6 +48,8 @@ Shipping the base Web UI in Phase 1 establishes the visual shell used to review 
 
 ### 2.1 Recommended Module Layout
 
+> Phase 8 adds `markdown/cfm.rs` and `markdown/table.rs`, and Phase 8.5 adds `frontend/src/rendered.ts` and `frontend/src/mermaid.ts`. See [Phase 8](../phase-8/spec.md).
+>
 > Phase 3 adds `history/`, `draft/`, `attachment/` and more. See [Phase 3, section 12](../phase-3/spec.md).
 ```text
 ai_knowledge/
@@ -526,8 +528,9 @@ Phase 1 provides a clean, shared `markdown::render_html(raw_markdown: &str) -> R
    - Wrap block-level `Event::Html(raw)` in a visible HTML-escaped block (e.g., `<p class="visible-raw-html">...</p>` with `&`, `<`, `>`, `"`, `'` escaped) so standalone comments like `<!-- note -->` render visibly rather than disappearing into the DOM.
    - Sanitize link and image destinations (`Tag::Link`, `Tag::Image`): permit only safe schemes (`http://`, `https://`, `mailto:`, relative paths, `#anchors`) and neutralize unsafe schemes (`javascript:`, `vbscript:`, `data:`).
    - **Script content warning**: Whenever raw HTML/inline HTML outside code blocks/inline code contains `<script` tags or inline event handler attributes (e.g., `onerror=`, `onload=`, `onclick=`), or any link/image uses `javascript:` / `vbscript:`, neutralize/escape it as above **and** emit a `RenderWarning` (e.g., `ScriptContentDetected` with a concise message) in `RenderedMarkdown.warnings`. Code examples inside fenced/indented code blocks or inline `` `code` `` spans do **not** trigger false-positive script warnings.
-4. **Local links**: `render_html_with_links` also rewrites links. A relative link to a `.md` document or subproject folder in the same project becomes its app URL (`/projects/{project_id}/doc/{id}` or `/projects/{project_id}/subprojects/{subproject_id}`), keeping any `?query` or `#fragment`. Other links and all images keep their destination.
+4. **Local links**: `render_html_with` also rewrites links, through `RenderContext::rewrite_link`. A relative link to a `.md` document or subproject folder in the same project becomes its app URL (`/projects/{project_id}/doc/{id}` or `/projects/{project_id}/subprojects/{subproject_id}`), keeping any `?query` or `#fragment`. Other links and all images keep their destination.
 5. **Shared rendering path**: Both **Local Live View** (`GET /projects/{project_id}/doc/{id}`) and **HTMX live preview** (`POST /api/preview`) use this renderer, guaranteeing identical HTML output and warning banners. The preview rewrites local links only when it gets `project_id` and `doc_id`, so links on the New Document page are not rewritten. *(Phase 8 upgrades this exact function to render Confluence-Flavored Markdown macros, panels, complex HTML tables, and `confluence-xml` blocks.)*
+6. **Later phases**: [Phase 8](../phase-8/spec.md) adds Confluence-Flavored Markdown (`markdown/cfm.rs`, `markdown/table.rs`), and Phase 8.5 draws `mermaid` blocks in the browser (`rendered.ts`, `mermaid.ts`).
 
 ---
 

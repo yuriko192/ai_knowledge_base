@@ -66,6 +66,7 @@ async function initEditor(root: HTMLElement): Promise<void> {
   // What the stream reported meanwhile. Shown if the save or discard fails.
   let closedMeanwhile: (() => void) | null = null;
   let previewTimer: number | undefined;
+  let previewsSent = 0;
   const editable = new Compartment();
   let loggedOut = false;
   const showStatus = (text: string): void => {
@@ -88,10 +89,22 @@ async function initEditor(root: HTMLElement): Promise<void> {
       return;
     }
     const query = new URLSearchParams({ project_id: projectId, draft_id: connection.draftId });
+    const sent = ++previewsSent;
     try {
       const response = await apiFetch(`/api/preview?${query}`, json("POST", { content: view.state.doc.toString() }));
-      if (response.ok) {
-        preview.innerHTML = await response.text();
+      if (!response.ok) {
+        return;
+      }
+      const next = document.createElement("div");
+      next.innerHTML = await response.text();
+      // Drawn before they are shown, so that nothing flickers.
+      await window.akDrawDiagrams?.(next);
+      // An answer to an older request must not replace a newer preview.
+      if (sent === previewsSent) {
+        const replace = (): void => {
+          preview.replaceChildren(...next.childNodes);
+        };
+        (window.akKeepOpen ?? ((_, run) => run()))(preview, replace);
       }
     } catch {
       // The next change tries again.

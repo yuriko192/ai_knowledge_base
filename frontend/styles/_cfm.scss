@@ -1,0 +1,405 @@
+// The Confluence elements of CFM. The colors are tokens, so that a dark theme only changes those.
+
+@mixin icon($name) {
+  content: "";
+  display: inline-block;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  background-color: currentcolor;
+  mask: url("../icons/#{$name}.svg") center / contain no-repeat;
+}
+
+.gfm-body {
+  .cfm-sized {
+    width: var(--cfm-width);
+    max-width: 100%;
+  }
+
+  // An element with its own width extends on both sides of the text column. After the rule above,
+  // which has the same specificity.
+  > .cfm-sized {
+    width: min(var(--cfm-width), 100cqw);
+    max-width: none;
+    margin-inline: calc((100% - min(var(--cfm-width), 100cqw)) / 2);
+  }
+
+  .cfm-panel-body,
+  .cfm-expand-body,
+  .cfm-column {
+    > :first-child {
+      margin-top: 0;
+    }
+
+    > :last-child {
+      margin-bottom: 0;
+    }
+  }
+
+  .cfm-panel {
+    display: flex;
+    flex-wrap: wrap;
+    align-content: flex-start;
+    column-gap: 8px;
+    margin: 0.75rem 0 0;
+    padding: 12px;
+    border: 1px solid var(--cfm-panel-border, transparent);
+    border-radius: 8px;
+    background-color: var(--cfm-panel-bg, var(--cfm-neutral));
+
+    &::before,
+    > .cfm-panel-icon {
+      width: 24px;
+      height: 1.714em;
+      flex: none;
+    }
+
+    > .cfm-panel-title {
+      flex: 1;
+      margin: 0;
+      font-weight: 600;
+    }
+
+    > .cfm-panel-title + .cfm-panel-body {
+      flex-basis: 100%;
+      padding-left: 32px;
+    }
+
+    > .cfm-panel-body {
+      flex: 1;
+      min-width: 0;
+    }
+
+    > .cfm-panel-icon {
+      text-align: center;
+    }
+  }
+
+  // Each panel type and the color it uses.
+  @each $type, $color in (
+    "info": "info",
+    "note": "note",
+    "success": "success",
+    "warning": "warning",
+    "error": "error",
+    "tip": "success"
+  ) {
+
+    .cfm-panel-#{$type} {
+      --cfm-panel-bg: var(--cfm-#{$color}-bg);
+      --cfm-panel-border: var(--cfm-#{$color}-border);
+
+      &:not(.cfm-panel-emoji)::before {
+        @include icon($type);
+        width: 24px;
+        height: 1.714em;
+        mask-size: 16px;
+        background-color: var(--cfm-#{$color}-icon);
+      }
+    }
+  }
+
+  .cfm-expand {
+    margin: 0.75rem 0 0;
+    border: 1px solid transparent;
+    border-radius: 4px;
+
+    > summary {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 8px 4px 0;
+      color: var(--cfm-text-subtlest);
+      font-size: 0.875em;
+      font-weight: 600;
+      cursor: pointer;
+      list-style: none;
+
+      &::-webkit-details-marker {
+        display: none;
+      }
+
+      &::before {
+        @include icon(chevron);
+      }
+    }
+
+    &[open] {
+      border-color: var(--cfm-border);
+      padding: 0 8px 8px;
+
+      > summary::before {
+        transform: rotate(90deg);
+      }
+    }
+  }
+
+  .cfm-expand-body {
+    padding: 4px 0 0 24px;
+  }
+
+  .cfm-status,
+  .cfm-jira,
+  .cfm-mention,
+  .cfm-date,
+  .cfm-card {
+    border-radius: 4px;
+  }
+
+  .cfm-status {
+    display: inline-block;
+    padding: 0 4px;
+    border: 1px solid var(--cfm-status-border);
+    background-color: var(--cfm-status-bg);
+    color: var(--cfm-status-text);
+    font-size: 0.75rem;
+    font-weight: 653;
+    line-height: 1rem;
+    vertical-align: text-bottom;
+  }
+
+  @each $color in "grey", "red", "yellow", "green", "blue", "purple" {
+    .cfm-status-#{$color} {
+      --cfm-status-bg: var(--cfm-#{$color}-bg);
+      --cfm-status-border: var(--cfm-#{$color}-border);
+      --cfm-status-text: var(--cfm-#{$color}-text);
+    }
+  }
+
+  .cfm-mention {
+    display: inline-block;
+    padding: 0 0.3em 0 0.23em;
+    border: 1px solid var(--cfm-mention-border);
+    border-radius: 20px;
+    background: var(--cfm-mention-bg);
+    color: var(--cfm-mention-text);
+    line-height: 1.5;
+    white-space: nowrap;
+  }
+
+  .cfm-date {
+    padding: 2px 4px;
+    background: var(--cfm-neutral);
+    white-space: nowrap;
+  }
+
+  .cfm-jira,
+  .cfm-card {
+    // Keeps the icon on the line of its text.
+    display: inline-block;
+    max-width: 100%;
+    padding: 1px 4px;
+    border: 1px solid var(--cfm-border);
+    color: var(--cfm-link);
+
+    &::before {
+      @include icon(link);
+      margin-right: 4px;
+      vertical-align: text-bottom;
+    }
+  }
+
+  .cfm-card-block {
+    margin: 0.75rem 0 0;
+  }
+
+  .cfm-card-large {
+    display: block;
+    padding: 16px;
+    border-radius: 8px;
+  }
+
+  .cfm-toc {
+    ul {
+      margin: 0.75rem 0 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    li {
+      padding-left: calc(var(--toc-depth) * 24px);
+    }
+  }
+
+  .cfm-xml {
+    margin: 0.75rem 0 0;
+    border: 1px solid var(--cfm-border);
+    border-radius: 4px;
+
+    p {
+      margin: 0;
+      padding: 4px 12px;
+    }
+
+    pre {
+      max-height: 240px;
+      margin: 8px 0 0;
+      overflow: auto;
+    }
+  }
+
+  .cfm-xml-header {
+    font-weight: 600;
+  }
+
+  .cfm-xml-note {
+    color: var(--cfm-text-subtlest);
+    font-size: 0.875em;
+  }
+
+  .cfm-mermaid {
+    margin: 0.75rem 0 0;
+  }
+
+  .cfm-mermaid-drawing {
+    overflow-x: auto;
+
+    > svg {
+      display: block;
+      margin-inline: auto;
+    }
+  }
+
+  .cfm-mermaid-error {
+    margin: 0 0 4px;
+    color: var(--cfm-error-icon);
+    white-space: pre-wrap;
+  }
+
+  .cfm-wrap pre {
+    white-space: pre-wrap;
+  }
+
+  .cfm-figure {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: fit-content;
+    max-width: 100%;
+    margin: 0.75rem auto 0;
+
+    img {
+      display: block;
+    }
+
+    figcaption {
+      // Keeps a long caption from making the figure wider than its image.
+      width: 0;
+      min-width: 100%;
+      margin-top: 8px;
+      color: var(--cfm-text-subtlest);
+      font-size: 0.875em;
+      text-align: center;
+    }
+  }
+
+  .cfm-image.cfm-alone {
+    display: block;
+    width: fit-content;
+    margin: 0.75rem auto 0;
+  }
+
+  .cfm-image.cfm-sized {
+    display: inline-block;
+  }
+
+  .cfm-image.cfm-alone.cfm-sized {
+    display: block;
+    width: var(--cfm-width);
+  }
+
+  .cfm-figure.cfm-sized > img,
+  .cfm-image.cfm-sized > img {
+    width: 100%;
+  }
+
+  > .cfm-figure.cfm-sized,
+  > .cfm-image.cfm-alone.cfm-sized {
+    width: min(var(--cfm-width), 100cqw);
+    max-width: none;
+    margin-inline: calc((100% - min(var(--cfm-width), 100cqw)) / 2);
+  }
+
+  .cfm-figure,
+  .cfm-image.cfm-alone {
+    &.cfm-align-left {
+      margin-inline: 0 auto;
+    }
+
+    &.cfm-align-right {
+      margin-inline: auto 0;
+    }
+  }
+
+  > .cfm-figure.cfm-align-wide,
+  > .cfm-image.cfm-align-wide {
+    width: min(var(--cfm-width-wide), 100cqw);
+    max-width: none;
+    margin-inline: calc((100% - min(var(--cfm-width-wide), 100cqw)) / 2);
+  }
+
+  > .cfm-figure.cfm-align-full,
+  > .cfm-image.cfm-align-full {
+    width: 100cqw;
+    max-width: none;
+    margin-inline: calc(50% - 50cqw);
+  }
+
+  :is(.cfm-figure, .cfm-image):is(.cfm-align-wide, .cfm-align-full) > img {
+    width: 100%;
+  }
+
+  .cfm-table.cfm-align-center {
+    margin-inline: auto;
+  }
+
+  .cfm-table.cfm-align-right {
+    margin-inline: auto 0;
+  }
+
+  // A table that is wider than the text column needs negative margins.
+  > .cfm-table.cfm-sized.cfm-align-center {
+    margin-inline: calc((100% - min(var(--cfm-width), 100cqw)) / 2);
+  }
+
+  > .cfm-table.cfm-sized.cfm-align-right {
+    margin-inline: calc(100% - min(var(--cfm-width), 100cqw)) 0;
+  }
+
+  > .cfm-table.cfm-align-left,
+  > .cfm-table[data-layout="align-start"] {
+    margin-left: 0;
+  }
+
+  // A width in pixels wins over the older `data-layout` values.
+  > .cfm-table.cfm-align-wide,
+  > .cfm-table[data-layout="wide"]:not(.cfm-sized) {
+    width: min(var(--cfm-width-wide), 100cqw);
+    margin-inline: calc((100% - min(var(--cfm-width-wide), 100cqw)) / 2);
+  }
+
+  > .cfm-table.cfm-align-full,
+  > .cfm-table[data-layout="full-width"]:not(.cfm-sized) {
+    width: 100cqw;
+    margin-inline: calc(50% - 50cqw);
+  }
+
+  .cfm-columns {
+    display: flex;
+    gap: 32px;
+    margin: 0.75rem 0 0;
+  }
+
+  // Grows in proportion to its percentage, so that the gaps do not push a column out.
+  .cfm-column {
+    flex: var(--cfm-column, 50) 1 0;
+    min-width: 0;
+  }
+
+  @container (max-width: 600px) {
+    .cfm-columns {
+      flex-direction: column;
+      gap: 0.75rem;
+    }
+  }
+}

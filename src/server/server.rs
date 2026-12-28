@@ -129,6 +129,7 @@ fn api_router(state: AppState) -> Router<AppState> {
         .route("/search/reindex", post(search_api::reindex))
         .route("/system/projects", get(api::list_projects))
         .route("/system/projects/refresh", post(api::refresh_projects))
+        .route("/system/projects/order", put(api::reorder_projects))
         .route("/events", get(api::events))
         .route("/preview", post(api::preview_markdown))
         .route("/projects", post(api::create_project))
@@ -148,6 +149,10 @@ fn project_router() -> Router<AppState> {
             .route(
                 "/subprojects/{subproject_id}",
                 delete(api::delete_subproject),
+            )
+            .route(
+                "/subprojects/{subproject_id}/move",
+                post(api::move_subproject),
             )
             .route("/config", put(api::update_project_config))
             .route("/rename", post(api::rename_project))
@@ -695,6 +700,43 @@ mod tests {
 
         let unlinked = s.json("POST", "/api/preview", body).await;
         assert!(unlinked.body.contains("href=\"target.md#top\""));
+    }
+
+    #[tokio::test]
+    async fn jira_badges_lead_to_the_site_of_the_project_on_every_page() {
+        let s = TestServer::start().await;
+        let doc = s.create("a.md", ":jira[AB-1]").await;
+        let id = doc["id"].as_str().unwrap();
+        let commit = doc["commit_hash"].as_str().unwrap();
+        let live = s.page(&format!("/doc/{id}"));
+        let link = "href=\"https://example.atlassian.net/browse/AB-1\"";
+        let unlinked = s.get(&live).await.body;
+        assert!(unlinked.contains("<span class=\"cfm-jira\">AB-1</span>"));
+
+        let profile = json!({
+            "base_url": "https://example.atlassian.net/wiki/",
+            "email": "me@example.com",
+            "api_token": "token-1234",
+        });
+        let saved = s
+            .json("PUT", "/api/settings/confluence/profiles/work", profile)
+            .await;
+        assert_eq!(saved.status, 200, "{}", saved.body);
+        let config = "name=Proj&default_confluence_profile=work";
+        assert_eq!(s.htmx("PUT", &s.api("/config"), config).await.status, 200);
+
+        for path in [live.clone(), format!("{live}/history/{commit}")] {
+            let page = s.get(&path).await.body;
+            assert!(page.contains(link), "{path}");
+        }
+        let draft = s.engine.create_new_draft("proj", "new.md").await.unwrap();
+        let preview = format!(
+            "/api/preview?project_id={}&draft_id={}",
+            s.project, draft.draft.draft_id
+        );
+        let body = json!({ "content": ":jira[AB-1]" });
+        let preview = s.json("POST", &preview, body).await.body;
+        assert!(preview.contains(link), "{preview}");
     }
 
     #[tokio::test]

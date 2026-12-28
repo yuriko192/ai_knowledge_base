@@ -149,6 +149,11 @@ All documents are stored as `.md` files using **Confluence-Flavored Markdown**â€
    - Image captions use the Markdown title, and sizes follow the image: `![alt](path "Caption"){width=278 align=left}`.
    - Link cards (`:card[https://...]`), dates (`:date[2026-12-28]`), columns (`:::columns`), synced blocks (`:::synced{id=...}`), and widths of tables, panels and code blocks. Underline, colors, and raised and lowered text use a few inline HTML tags.
    - **Goal**: an imported Confluence page looks the same in this app as in Confluence. Everything visible on a page has a CFM syntax. The exact rules and the remaining differences are in the [Phase 8 spec](phase-8/spec.md).
+   - **Closing and nesting**: a line of only colons closes the innermost open container that was opened with the same number of colons. Nesting works with the same or a different number.
+   - **Escaping**: `\:status[x]` is text. Titles and labels are plain text, and brackets inside them are balanced or escaped as `\[` and `\]`.
+   - **Invalid input**: anything that is not valid CFM, such as a container without a closing line, stays visible as written.
+   - **Markdown in table cells**: in a raw HTML table, Markdown works in a cell between blank lines. Inline directives also work without them.
+   - **Diagrams**: a ` ```mermaid ` block is drawn in the browser, without internet access. ` ```mermaid source ` stays a code block, as Confluence shows a code block with this language.
    - Rendered with Confluence-like styling in the Web UI preview so local preview closely matches Confluence.
 4. **Lossless Escape Hatch for Complex / Unknown Confluence Markup**:
    - Complex tables (merged cells, cell shading) are preserved as raw HTML `<table>...</table>` blocks inside the `.md` file.
@@ -455,7 +460,7 @@ Exposed on the local server as `POST /mcp`, per the Streamable HTTP transport of
 - **Single-User Password Login & Vault Controls**: First-run master password setup, password-only login screen, change password (re-wraps vault key), manual **"Lock Vault"** button, and Confluence profile credential management (encrypts email & API token into `config.yaml`).
 - **Breadcrumbs**: Shown above the page title on every project page, linking to the project and every parent subproject by display name.
 - **Visible errors**: A failed action shows its error in its own form, or as a toast that closes by itself if it has no form (from Phase 2; Phase 1 shows it at the top of the page).
-- **Project & Child Tree Sidebar**: Switch discovered projects, browse parent + subproject trees, drag items to reorder them (saved in `_index.md`), create/configure projects and subprojects via UI (writes `<project>/config.yaml` atomically).
+- **Project & Child Tree Sidebar**: Switch discovered projects, browse parent + subproject trees, drag items to reorder them (saved in `_index.md`), drag documents and subprojects onto a project or subproject to move them there (a subproject keeps its IDs within a project; in another project everything gets new IDs and the source folder goes to `.trash/`), create/configure projects and subprojects via UI (writes `<project>/config.yaml` atomically).
 - **Project Health & Error Banner**: Surfaces invalid directories (missing `config.yaml`, YAML parse errors, broken subproject paths, corrupted `knowledge.db`) with exact error messages and one-click recovery actions.
 - **Document Page Modes (2-Level Switcher: Source -> Live / Draft)**:
   - **Primary Mode**: **Local Mode** (default) <-> **Confluence Mode** (available on Confluence-linked pages).

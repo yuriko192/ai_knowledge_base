@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// Increased when the rules for splitting change.
-pub const INDEX_VERSION: i64 = 1;
+pub const INDEX_VERSION: i64 = 2;
 
 pub const TABLES_SQL: &str = "
 CREATE TABLE IF NOT EXISTS chunks (

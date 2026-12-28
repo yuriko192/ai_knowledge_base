@@ -3,11 +3,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "pnpm run build:js && pnpm run build:css",
+    "build": "pnpm run build:js && pnpm run build:mermaid && pnpm run build:css && pnpm run build:assets",
+    "build:assets": "mkdir -p ../static/dist && cp -R fonts icons ../static/dist/",
     "build:js": "esbuild src/app.ts src/pages/*.ts --bundle --minify --target=es2022 --outdir=../static/dist --outbase=src",
+    "build:mermaid": "esbuild src/mermaid.ts --bundle --minify --format=esm --target=es2022 --outfile=../static/dist/mermaid.js",
     "build:css": "sass styles/app.scss:../static/dist/app.css styles/pages:../static/dist/pages --style=compressed --no-source-map",
-    "dev": "pnpm run \"/^dev:/\"",
+    "dev": "pnpm run build:assets && pnpm run \"/^dev:/\"",
     "dev:js": "esbuild src/app.ts src/pages/*.ts --bundle --sourcemap --target=es2022 --outdir=../static/dist --outbase=src --watch=forever",
+    "dev:mermaid": "esbuild src/mermaid.ts --bundle --format=esm --target=es2022 --outfile=../static/dist/mermaid.js --watch=forever",
     "dev:css": "sass styles/app.scss:../static/dist/app.css styles/pages:../static/dist/pages --watch",
     "typecheck": "tsc --noEmit",
     "test": "esbuild test/*.test.ts --bundle --platform=node --format=esm --out-extension:.js=.mjs --outdir=../target/frontend-test && node --test \"../target/frontend-test/*.mjs\""
@@ -21,7 +24,8 @@
     "@noble/ciphers": "~2.5.0",
     "@noble/curves": "~2.5.2",
     "@noble/hashes": "~2.5.1",
-    "htmx.org": "^2.0.4"
+    "htmx.org": "^2.0.4",
+    "mermaid": "13.0.0"
   },
   "devDependencies": {
     "esbuild": "^0.25.0",

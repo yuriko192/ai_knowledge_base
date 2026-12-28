@@ -107,6 +107,16 @@ pub fn parse_order(text: &str) -> Vec<String> {
 /// Replaces only the items directly inside `parent`, so other folders and any notes the user
 /// wrote in the file survive.
 pub fn with_folder_order(text: &str, parent: Option<&str>, entries: &[ProjectEntry<'_>]) -> String {
+    let items = entries.iter().map(|entry| entry.to_list_item());
+    with_items(text, parent, items)
+}
+
+/// The list of projects lives in the `_index.md` of the data directory, one `slug/` bullet each.
+pub fn with_project_order<'a>(text: &str, slugs: impl Iterator<Item = &'a str>) -> String {
+    with_items(text, None, slugs.map(|slug| format!("- {slug}/")))
+}
+
+fn with_items(text: &str, parent: Option<&str>, items: impl Iterator<Item = String>) -> String {
     let source = if text.trim().is_empty() {
         format!("{NEW_FILE_HEADER}\n")
     } else {
@@ -122,7 +132,7 @@ pub fn with_folder_order(text: &str, parent: Option<&str>, entries: &[ProjectEnt
         }
     }
     let at = insert_at.unwrap_or(lines.len());
-    lines.splice(at..at, entries.iter().map(|entry| entry.to_list_item()));
+    lines.splice(at..at, items);
     join_lines(&lines)
 }
 
@@ -182,6 +192,22 @@ pub fn without_folder(text: &str, folder: &str) -> Option<String> {
         .map(ToString::to_string)
         .collect();
     Some(join_lines(&lines))
+}
+
+/// The entries inside a moved folder, under its new path.
+pub fn carried_lines(text: &str, old: &str, new: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| {
+            let rest = item_path(line)?.strip_prefix(old)?;
+            let slash = if line.trim_end().ends_with('/') {
+                "/"
+            } else {
+                ""
+            };
+            rest.starts_with('/')
+                .then(|| format!("- {new}{rest}{slash}"))
+        })
+        .collect()
 }
 
 pub fn read_index_file(project_root: &Path) -> Result<String> {

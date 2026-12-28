@@ -44,6 +44,10 @@
     opacity: 0.45;
   }
 
+  &.is-drop-into td {
+    background: var(--bg-active);
+  }
+
   &.is-drop-before td {
     box-shadow: inset 0 2px 0 var(--accent);
   }

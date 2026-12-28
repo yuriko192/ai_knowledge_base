@@ -9,7 +9,8 @@ use crate::{
     ordering::{ProjectEntry, ordered_children},
     server::views::{
         components::{
-            delete_folder_button, health_issue, inline_rename_name_heading, new_drafts_in,
+            delete_folder_button, health_issue, inline_rename_name_heading, move_hash, move_id,
+            move_kind, new_drafts_in,
         },
         icons,
         layout::{WebpageContext, render_webpage, render_webpage_without_banner_for},
@@ -127,14 +128,28 @@ fn render_contents_section(
                                     )
                                 }
                             };
-                            tr class="clickable-row" data-href=(href) data-order-item=(entry.path()) {
+                            @let folder = match entry {
+                                ProjectEntry::Subproject(sub) => Some(sub),
+                                ProjectEntry::Document(_) => None,
+                            };
+                            tr
+                                class="clickable-row"
+                                data-href=(href)
+                                data-order-item=(entry.path())
+                                data-move-kind=(move_kind(entry))
+                                data-move-id=(move_id(entry))
+                                data-move-hash=[move_hash(entry)]
+                                data-drop-project=[folder.map(|_| project_id)]
+                                data-drop-parent=[folder.map(|sub| &sub.id)]
+                                data-drop-path=[folder.map(|sub| &sub.relative_path)]
+                            {
                                 td {
                                     div class="entry-cell" {
                                         span
                                             class="entry-drag-handle"
                                             draggable="true"
                                             data-order-handle
-                                            title="Drag to reorder"
+                                            title="Drag to reorder or move"
                                             aria-hidden="true"
                                         {
                                             "⠿"

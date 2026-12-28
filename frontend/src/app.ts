@@ -5,16 +5,20 @@ import { signedFetch } from "./auth/fetch";
 import { initHtmxSigning } from "./auth/htmx";
 import { initAccountMenu } from "./auth/menu";
 import { initLive } from "./live";
+import { drawDiagrams, initDiagrams, initJumps, keepOpen } from "./rendered";
 import { initSearch } from "./search";
 
 window.htmx = htmx;
 // Page scripts run after this file, and HTMX can send a request before `DOMContentLoaded` ends.
 window.akFetch = signedFetch;
+window.akKeepOpen = keepOpen;
+window.akDrawDiagrams = drawDiagrams;
 initHtmxSigning();
 
 const SIDEBAR_COLLAPSED_KEY = "ai_knowledge_sidebar_collapsed";
 const SIDEBAR_TREE_COLLAPSED_KEY = "ai_knowledge_sidebar_tree_collapsed";
 const TOC_COLLAPSED_KEY = "ai_knowledge_toc_collapsed";
+const PAGE_WIDTH_KEY = "ai_knowledge_page_width";
 const OLLAMA_DISMISSED_KEY = "ai_knowledge_ollama_dismissed";
 
 function getCollapsedTreeKeys(): Set<string> {
@@ -193,6 +197,93 @@ function initTocToggle(): void {
       // Ignore storage access errors
     }
     updateTocToggleUI(toggleBtn, collapsed);
+  });
+}
+
+const PAGE_WIDTHS = ["default", "wide", "full"];
+
+function pageWidthPixels(surface: HTMLElement, width: string): number {
+  const style = getComputedStyle(surface);
+  const available = surface.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  if (width === "full") {
+    return available;
+  }
+  return Math.min(parseFloat(style.getPropertyValue(`--cfm-width-${width}`)), available);
+}
+
+function setPageWidth(width: string): void {
+  document.documentElement.dataset.pageWidth = width;
+  try {
+    window.localStorage.setItem(PAGE_WIDTH_KEY, width);
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+function startPageResize(surface: HTMLElement): void {
+  // The column is centered, so both edges move with the pointer.
+  const box = surface.getBoundingClientRect();
+  const center = box.left + box.width / 2;
+  const stops = PAGE_WIDTHS.map((width) => ({ width, pixels: pageWidthPixels(surface, width) }));
+  const guides = stops.flatMap(({ pixels }) =>
+    [-1, 1].map((side) => {
+      const guide = document.createElement("div");
+      guide.className = "page-guide";
+      guide.style.left = `calc(50% + ${side * (pixels / 2 + 12)}px)`;
+      surface.append(guide);
+      return guide;
+    }),
+  );
+
+  const move = (event: PointerEvent): void => {
+    const target = Math.abs(event.clientX - center) * 2;
+    const nearest = stops.reduce((best, stop) =>
+      Math.abs(stop.pixels - target) < Math.abs(best.pixels - target) ? stop : best,
+    );
+    setPageWidth(nearest.width);
+  };
+  const stop = (): void => {
+    document.documentElement.classList.remove("is-resizing-page");
+    guides.forEach((guide) => guide.remove());
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", stop);
+    window.removeEventListener("pointercancel", stop);
+  };
+
+  document.documentElement.classList.add("is-resizing-page");
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", stop);
+  window.addEventListener("pointercancel", stop);
+}
+
+// Listens on the document, because a live update replaces the handles.
+function initPageWidth(): void {
+  const handle = (event: Event): HTMLElement | null =>
+    (event.target as Element).closest<HTMLElement>("[data-page-resizer]");
+
+  document.addEventListener("pointerdown", (event) => {
+    const surface = handle(event)?.parentElement;
+    if (surface && event.button === 0) {
+      event.preventDefault();
+      startPageResize(surface);
+    }
+  });
+  document.addEventListener("dblclick", (event) => {
+    if (handle(event)) {
+      setPageWidth("default");
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+    if (!step || !handle(event)) {
+      return;
+    }
+    event.preventDefault();
+    const current = PAGE_WIDTHS.indexOf(document.documentElement.dataset.pageWidth ?? "default");
+    const next = PAGE_WIDTHS[current + step];
+    if (next) {
+      setPageWidth(next);
+    }
   });
 }
 
@@ -636,7 +727,11 @@ async function saveOrder(project: string, parent: string, paths: string[]): Prom
   const key = `${project}/${parent}`;
   let failure: string;
   try {
-    const response = await signedFetch(`/api/projects/${encodeURIComponent(project)}/order`, {
+    // The list of projects itself belongs to no project.
+    const url = project
+      ? `/api/projects/${encodeURIComponent(project)}/order`
+      : "/api/system/projects/order";
+    const response = await signedFetch(url, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ parent, paths }),
@@ -748,6 +843,7 @@ function initReplaced(part: HTMLElement): void {
   }
   if (part.dataset.live === "main") {
     hideDismissedBanner();
+    void drawDiagrams(part);
   }
   // The lists on the page are now the saved ones.
   savedOrders.clear();
@@ -759,13 +855,79 @@ function initReplaced(part: HTMLElement): void {
   document.dispatchEvent(new CustomEvent("live:replaced"));
 }
 
+interface MoveTarget {
+  project: string;
+  parent: string;
+  path: string;
+}
+
+/** `null` where the dragged entry already is, and inside the folder that is dragged. */
+function moveTarget(dragged: HTMLElement, element: HTMLElement): MoveTarget | null {
+  const { dropProject: project, dropParent: parent = "", dropPath: path = "" } = element.dataset;
+  const list = dragged.parentElement;
+  if (!project || !list) {
+    return null;
+  }
+  if (project === list.dataset.orderProject) {
+    const own = dragged.dataset.orderItem ?? "";
+    const inside =
+      dragged.dataset.moveKind === "subproject" && (path === own || path.startsWith(`${own}/`));
+    if (parent === list.dataset.orderParent || inside) {
+      return null;
+    }
+  }
+  return { project, parent, path };
+}
+
+async function moveEntry(entry: HTMLElement, target: MoveTarget): Promise<void> {
+  const project = entry.parentElement?.dataset.orderProject ?? "";
+  const { moveKind: kind, moveId: id = "", moveHash: hash, orderItem: path = "" } = entry.dataset;
+  const isDocument = kind === "document";
+  const collection = isDocument ? "documents" : "subprojects";
+  const body = isDocument
+    ? {
+        target_project_id: target.project,
+        subproject_id: target.parent,
+        filename: path.slice(path.lastIndexOf("/") + 1),
+        expected_hash: hash,
+      }
+    : { target_project_id: target.project, target_parent_id: target.parent };
+  let failure: string;
+  try {
+    const response = await signedFetch(
+      `/api/projects/${encodeURIComponent(project)}/${collection}/${encodeURIComponent(id)}/move`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }
+    );
+    if (response.ok) {
+      const moved = (await response.json()) as { id: string };
+      const route = isDocument ? "doc" : "subprojects";
+      const shown = `/projects/${project}/${route}/${id}`;
+      const next = `/projects/${target.project}/${route}/${moved.id}`;
+      if (window.location.pathname === shown && next !== shown) {
+        window.location.assign(next);
+      }
+      return;
+    }
+    failure = readError(response.status, await response.text()).message;
+  } catch {
+    failure = "Could not reach the server.";
+  }
+  showToast(failure);
+}
+
 function initOrderDragging(): void {
   let dragged: HTMLElement | null = null;
   let dropTarget: HTMLElement | null = null;
+  let moveInto: MoveTarget | null = null;
 
   const clearDropTarget = (): void => {
-    dropTarget?.classList.remove("is-drop-before", "is-drop-after");
+    dropTarget?.classList.remove("is-drop-before", "is-drop-after", "is-drop-into");
     dropTarget = null;
+    moveInto = null;
   };
 
   const findSibling = (target: EventTarget | null): HTMLElement | null => {
@@ -797,8 +959,26 @@ function initOrderDragging(): void {
     if (!dragged) {
       return;
     }
-    const item = findSibling(event.target);
     clearDropTarget();
+    const item = findSibling(event.target);
+    const folder =
+      event.target instanceof Element
+        ? event.target.closest<HTMLElement>("[data-drop-project]")
+        : null;
+    const target = folder ? moveTarget(dragged, folder) : null;
+    if (folder && target) {
+      const rect = folder.getBoundingClientRect();
+      const at = (event.clientY - rect.top) / rect.height;
+      // The edges of a sibling folder still reorder.
+      const reorders = item !== null && folder.closest("[data-order-item]") === item && (at < 0.25 || at > 0.75);
+      if (!reorders) {
+        event.preventDefault();
+        dropTarget = folder;
+        moveInto = target;
+        folder.classList.add("is-drop-into");
+        return;
+      }
+    }
     if (!item) {
       return;
     }
@@ -820,6 +1000,10 @@ function initOrderDragging(): void {
       return;
     }
     event.preventDefault();
+    if (moveInto) {
+      void moveEntry(dragged, moveInto);
+      return;
+    }
     const list = dragged.parentElement;
     if (!dropTarget || !list) {
       return;
@@ -911,6 +1095,7 @@ function initInlineRename(root: ParentNode): void {
 document.addEventListener("DOMContentLoaded", () => {
   initSidebarToggle();
   initTocToggle();
+  initPageWidth();
   initFileJump(document);
   initTreeToggles();
   initMenuControls();
@@ -926,6 +1111,8 @@ document.addEventListener("DOMContentLoaded", () => {
   initSearch();
   initOllamaBanner();
   initFloatingCrumbs();
+  initJumps();
+  initDiagrams();
   initLive(initReplaced);
 });
 

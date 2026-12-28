@@ -2,7 +2,7 @@
 
 > **Source design**: [`notes.md`](../notes.md) (Section 3.2, and Section 10 — *Phase 8: Confluence-Flavored Markdown (CFM) Renderer* and *Phase 8.5: Mermaid Diagram Rendering*)
 > **Builds on**: [`phase-1/spec.md`](../phase-1/spec.md) (Section 7), and the code after [`phase-7/spec.md`](../phase-7/spec.md)
-> **Status**: Not implemented. Plan approved by the user on 2026-12-28. On the same day the user set the goal in section 1.0. The changes that follow from it are not reviewed yet.
+> **Status**: Phase 8 (section 9, steps 1 to 8) is implemented, but not yet compared with real pages (section 11, item 13). Phase 8.5 (steps 9 to 11) and the steps for both phases (12 and 13) are implemented and were checked in Chrome on 2026-12-29, not in Firefox. Plan approved by the user on 2026-12-28. On the same day the user set the goal in section 1.0. The changes that follow from it are not reviewed yet.
 
 ---
 
@@ -239,16 +239,16 @@ An image that is alone in its paragraph and has a Markdown title becomes a figur
 
 - The caption is plain text. The image has no `title` attribute then, because it would repeat the caption.
 - An image inside a sentence, a list item without its own paragraph, or a GFM table cell keeps its title as a tooltip, as in Phase 1.
-- **Size and alignment** follow the image directly: `![flow.png](./_assets/design/a1b2c3d4-flow.png "High Level Diagram"){width=278 align=left}`. `width` is in pixels. `align` is `center` (default), `left`, `right`, `wide` or `full`. Text after an image that is not valid here stays visible.
+- **Size and alignment** follow the image directly: `![flow.png](./_assets/design/a1b2c3d4-flow.png "High Level Diagram"){width=278 align=left}`. `width` is in pixels. `align` is `center` (default), `left`, `right`, `wide` or `full`. Text after an image that is not valid here stays visible, and so does an escaped `\{`.
 - The parser delivers this `{...}` as normal text after the image. It is read from the events, without a placeholder.
 
 ### 3.9 Sizes
 Confluence stores widths in pixels. They are kept, because a table of 1800 pixels looks wrong in a narrow text column.
 
 - **Panels, expand blocks and rules**: `width`, as in `:::info{width=1800}`.
-- **Code blocks**: attributes after the language, as in ` ```json {width=760 wrap=true} `. Confluence wraps long lines only with `wrap=true`.
-- **GFM tables**: a `::table{...}` line directly before the table, with blank lines allowed between them. `cols` lists the width of every column. Without a table after it, or with a wrong number of columns, the line is shown as text. So a simple table with a width stays a readable GFM table.
-- **Raw tables**: `data-table-width` and `data-layout` on `table`, and `col` for the columns (section 4.2).
+- **Code blocks**: attributes after the language, as in ` ```json {width=760 wrap=true} `. Without a language, they stand alone: ` ``` {width=760} `. Confluence wraps long lines only with `wrap=true`.
+- **GFM tables**: a `::table{...}` line directly before the table, with blank lines allowed between them. `cols` lists the width of every column. Without a table after it, or with a wrong number of columns, the line is shown as text. So a simple table with a width stays a readable GFM table. `align` takes the values of images. `wide` and `full` win over `width`.
+- **Raw tables**: `data-table-width` and `data-layout` on `table`, and `col` for the columns (section 4.2). The layouts `wide`, `full-width` and `align-start` have an effect. `data-table-width` wins over `wide` and `full-width`.
 - **Rendering**: the width becomes the CSS property `--cfm-width`. An element that is wider than the text column extends on both sides, up to the available space. Beyond that, tables and code scroll inside their own box. Without a width, an element is as wide as the text column.
 - The text column has the width of a normal Confluence page. A page set to full width in Confluence uses all the available space. Phase 9 stores this as `confluence_width: full` in the frontmatter.
 
@@ -378,11 +378,11 @@ Splitting the text at `:::` lines would need its own detection of code blocks, a
 
 Therefore directives are replaced before parsing, and the whole document is parsed once:
 
-1. Remove the frontmatter, and choose a private-use character that does not occur in the text, starting at `U+E000`. It is called `S` below.
+1. Remove the frontmatter, and choose a private-use character that does not occur in the text, starting at `U+E000`. A numeric reference such as `&#xE000;` counts as an occurrence. It is called `S` below.
 2. Go through each line. Replace every valid directive with a placeholder, and remember its source text and values in a list. `N` is the index in that list.
-   - Container line or `::toc`: `<!--SNS-->`. The indentation, `>` and list marker before it stay.
-   - Inline directive: `SNS`.
-3. Parse with `pulldown-cmark` and the options from Phase 1. An HTML comment is a block of its own that ends on the same line, and it also ends a paragraph, list or table. This gives exactly the rules in section 2.1.
+   - Container line or `::toc`: `<?SNS?>`. The indentation, `>` and list marker before it stay. A comment as the placeholder would end a comment of the document that is around the directive.
+   - Inline directive: `,SNS,`. The punctuation keeps `**` next to a directive working.
+3. Parse with `pulldown-cmark` and the options from Phase 1. A `<?...?>` line is an HTML block of its own that ends on the same line, and it also ends a paragraph, list or table. This gives exactly the rules in section 2.1.
 4. Find complete raw tables (section 4.1).
 5. Match containers. Every list item, quote, footnote and open tag of a raw table is a separate scope, and a container must open and close in the same one. Tables are found first, so a container that closes inside a table cell stays text.
 6. Create the `CfmEvent` list:
@@ -453,7 +453,7 @@ The rendered document uses the fonts and icons of Confluence. The rest of the ap
 | What | Source | License |
 | --- | --- | --- |
 | Atlassian Sans (text), Atlassian Mono (code) | Font files (`woff2`) that Atlassian publishes for its own products | SIL Open Font License 1.1, as written inside both font files |
-| Icons for panels, expand blocks, links and dates | SVG code in the npm package `@atlaskit/icon` 38.5.1 | Apache License 2.0 (`LICENSE` in the package) |
+| Icons for panels, expand blocks and links | SVG code in the npm package `@atlaskit/icon` 38.5.1 | Apache License 2.0 (`LICENSE` in the package) |
 
 - **Copied, not installed**: only the needed files are copied into `frontend/fonts/` and `frontend/icons/`. No package is added, and the page never loads anything from Atlassian. The license texts are copied next to them.
 - The font files are not changed, because the license has rules for changed versions and for the names.
@@ -490,7 +490,7 @@ The server does not check or draw the diagram. Without JavaScript, the source st
 - **Preview**: diagrams are drawn in the new content before it replaces the old one, so nothing flickers while the user types or an agent changes the draft.
 - **Cache**: a drawing is kept by its source and its number among equal diagrams on the page. Equal diagrams need their own drawing, because the IDs inside an SVG must be unique. Drawings that the page no longer shows are removed from the cache.
 - **IDs** start with `mermaid-`, so they cannot collide with headings (`h-`).
-- **Size**: a diagram is at most as wide as the text. A larger one scrolls inside its own box.
+- **Size**: a diagram is at most as wide as the text. A larger one keeps its size and scrolls inside its own box. A Gantt chart is drawn for the width of the text (`gantt.useWidth`), because Mermaid would otherwise take the width of the window.
 - **Hidden diagrams**: `render(id, text)` takes no element of the page, so a diagram in a closed expand block should be drawn correctly too. If step 10 shows that this is wrong, draw it when the block opens.
 
 ### 7.4 Errors

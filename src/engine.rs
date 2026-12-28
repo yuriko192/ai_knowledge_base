@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{Arc, OnceLock, PoisonError, Weak},
     time::Duration,
@@ -50,7 +50,7 @@ use crate::{
     history::{self, CommitInfo},
     ordering::{
         load_order, ordered_children, read_index_file, with_documents_moved, with_folder_order,
-        without_folder, write_index_file,
+        with_project_order, without_folder, write_index_file,
     },
     path::{PROJECT_DB_FILE, RelPath, ensure_within_root, validate_project_slug},
     trash::move_to_trash,
@@ -58,6 +58,7 @@ use crate::{
 
 mod agent;
 mod drafts;
+mod folder_move;
 mod history_ops;
 mod live;
 mod search;
@@ -218,6 +219,17 @@ impl KnowledgeEngine {
         self.root_config.read().await.clone()
     }
 
+    /// Where the Jira issues of a project are, from its Confluence profile.
+    pub async fn jira_site(&self, slug: &str) -> Option<String> {
+        let handle = self.get_project_handle(slug).await.ok()?;
+        let profile = handle.config.default_confluence_profile.as_ref()?;
+        let config = self.root_config.read().await;
+        let url = &config.confluence.profiles.get(profile)?.base_url;
+        let url = url.trim().trim_end_matches('/');
+        let url = url.strip_suffix("/wiki").unwrap_or(url);
+        (url.starts_with("http://") || url.starts_with("https://")).then(|| url.to_string())
+    }
+
     pub async fn confluence_profile_names(&self) -> Vec<String> {
         self.root_config
             .read()
@@ -333,7 +345,31 @@ impl KnowledgeEngine {
                 issues,
             });
         }
+        let order = load_order(&self.data_dir);
+        // The sort is stable, so unlisted projects stay sorted by folder name.
+        out.sort_by_cached_key(|p| {
+            order
+                .iter()
+                .position(|s| *s == p.slug)
+                .unwrap_or(usize::MAX)
+        });
         out
+    }
+
+    /// Saves the order of the projects and returns their IDs in that order. Like
+    /// `reorder_entries`, it tolerates a page that is older than the data directory.
+    pub async fn reorder_projects(&self, ids: &[String]) -> Result<Vec<String>> {
+        let _recovery_guard = self.recovery_lock.lock().await;
+        let mut projects = self.list_project_summaries().await;
+        projects
+            .sort_by_cached_key(|p| ids.iter().position(|id| *id == p.id).unwrap_or(usize::MAX));
+        let current = read_index_file(&self.data_dir)?;
+        let updated = with_project_order(&current, projects.iter().map(|p| p.slug.as_str()));
+        if updated != current {
+            write_index_file(&self.data_dir, &updated)?;
+            self.live.bump();
+        }
+        Ok(projects.into_iter().map(|p| p.id).collect())
     }
 
     pub async fn get_project_summary(&self, slug: &str) -> Result<DiscoveredProjectSummary> {

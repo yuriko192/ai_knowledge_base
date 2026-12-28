@@ -2,6 +2,7 @@
 // replaces the parts that changed.
 
 import { requireLogin } from "./auth/dialog";
+import { keepOpen } from "./rendered";
 import { LineStream } from "./stream";
 
 const RELOAD_AGAIN_MS = 5000;
@@ -39,7 +40,7 @@ export function initLive(replaced: (part: HTMLElement) => void): void {
     }
     const [current, incoming] = found;
     // A copy, because `next` is read again afterwards.
-    current.replaceChildren(...incoming.cloneNode(true).childNodes);
+    keepOpen(current, () => current.replaceChildren(...incoming.cloneNode(true).childNodes));
     current.dataset.hash = incoming.dataset.hash;
     replaced(current);
     return true;

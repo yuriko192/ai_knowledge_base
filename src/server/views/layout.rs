@@ -60,7 +60,7 @@ pub struct WebpageContext {
 }
 
 /// The only script inside a page. The content security policy allows it by its hash.
-pub const INLINE_SCRIPT: &str = r#"try{if(localStorage.getItem("ai_knowledge_sidebar_collapsed")==="true"){document.documentElement.classList.add("sidebar-collapsed","sidebar-initializing")}}catch(e){}try{if(localStorage.getItem("ai_knowledge_toc_collapsed")==="true"){document.documentElement.classList.add("toc-collapsed")}}catch(e){}try{var t=JSON.parse(localStorage.getItem("ai_knowledge_sidebar_tree_collapsed")||"[]");if(Array.isArray(t)&&t.length){document.documentElement.classList.add("tree-initializing");var c=t.map(function(k){var s=String(k).replace(/\\/g,"\\\\").replace(/"/g,'\\"');return '[data-tree-panel="'+s+'"]:not(:has(.is-active)){grid-template-rows:0fr}[data-tree-panel="'+s+'"]:not(:has(.is-active))>.tree-children-inner{opacity:0}[data-tree-panel="'+s+'"]:has(.is-active) li:not(:has(.is-active))>.tree-item-slot{grid-template-rows:0fr;opacity:0}[data-tree-toggle="'+s+'"] .tree-chevron-icon{transform:rotate(-90deg)}'}).join("");var e=document.createElement("style");e.id="tree-initial-state";e.textContent=c;document.head.appendChild(e)}}catch(e){}"#;
+pub const INLINE_SCRIPT: &str = r#"try{if(localStorage.getItem("ai_knowledge_sidebar_collapsed")==="true"){document.documentElement.classList.add("sidebar-collapsed","sidebar-initializing")}}catch(e){}try{var w=localStorage.getItem("ai_knowledge_page_width");if(w==="wide"||w==="full"){document.documentElement.dataset.pageWidth=w}}catch(e){}try{if(localStorage.getItem("ai_knowledge_toc_collapsed")==="true"){document.documentElement.classList.add("toc-collapsed")}}catch(e){}try{var t=JSON.parse(localStorage.getItem("ai_knowledge_sidebar_tree_collapsed")||"[]");if(Array.isArray(t)&&t.length){document.documentElement.classList.add("tree-initializing");var c=t.map(function(k){var s=String(k).replace(/\\/g,"\\\\").replace(/"/g,'\\"');return '[data-tree-panel="'+s+'"]:not(:has(.is-active)){grid-template-rows:0fr}[data-tree-panel="'+s+'"]:not(:has(.is-active))>.tree-children-inner{opacity:0}[data-tree-panel="'+s+'"]:has(.is-active) li:not(:has(.is-active))>.tree-item-slot{grid-template-rows:0fr;opacity:0}[data-tree-toggle="'+s+'"] .tree-chevron-icon{transform:rotate(-90deg)}'}).join("");var e=document.createElement("style");e.id="tree-initial-state";e.textContent=c;document.head.appendChild(e)}}catch(e){}"#;
 
 /// A part that an open page replaces by itself once its hash differs.
 fn live_part(name: &str, content: Markup) -> Markup {
@@ -97,7 +97,7 @@ fn render_sidebar_projects(ctx: &WebpageContext) -> Markup {
             @if ctx.projects.is_empty() {
                 p class="page-subtitle" style="padding: 0 6px;" { "No projects yet." }
             } @else {
-                ul class="sidebar-list" {
+                ul class="sidebar-list" data-order-list data-order-project="" data-order-parent="" {
                     @for p in &ctx.projects {
                         @let project_id = &p.id;
                         @let project_name = &p.name;
@@ -107,8 +107,13 @@ fn render_sidebar_projects(ctx: &WebpageContext) -> Markup {
                         @let p_docs = ctx.project_docs.get(&p.id).map(Vec::as_slice).unwrap_or(&[]);
                         @let p_drafts = ctx.project_drafts.get(&p.id).map(Vec::as_slice).unwrap_or(&[]);
                         @let has_tree = p.health != ProjectHealth::Error && (!p.subprojects.is_empty() || !p_docs.is_empty() || p_drafts.iter().any(|d| d.document_id.is_none()));
-                        li class="sidebar-project-node" {
-                            div class=(if is_project_active { "sidebar-item is-active" } else { "sidebar-item" }) {
+                        li class="sidebar-project-node" draggable="true" data-order-item=(p.id) {
+                            div
+                                class=(if is_project_active { "sidebar-item is-active" } else { "sidebar-item" })
+                                data-drop-project=[(p.health != ProjectHealth::Error).then_some(project_id)]
+                                data-drop-parent=""
+                                data-drop-path=""
+                            {
                                 @if p.health != ProjectHealth::Error {
                                     button
                                         type="button"
@@ -123,6 +128,7 @@ fn render_sidebar_projects(ctx: &WebpageContext) -> Markup {
                                 a
                                     href=(format!("/projects/{project_id}"))
                                     class="sidebar-item-link"
+                                    draggable="false"
                                 {
                                     span class="tree-item-label" { (p.name) }
                                 }

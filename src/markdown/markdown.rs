@@ -1,8 +1,12 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, ops::Range};
 
-use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, TagEnd, html};
+use pulldown_cmark::{CowStr, Event, Tag, TagEnd, html};
 use serde::Serialize;
 
+use super::{
+    cfm::{self, Align, CfmEvent, ContainerAttributes, ContainerKind},
+    table::TableToken,
+};
 use crate::document::split_frontmatter;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -31,22 +35,28 @@ pub struct RenderedMarkdown {
     pub toc: Vec<TocEntry>,
 }
 
-fn assign_heading_ids(events: &mut [Event]) -> Vec<TocEntry> {
+fn assign_heading_ids(events: &mut [(CfmEvent, Range<usize>)]) -> Vec<TocEntry> {
     let mut toc: Vec<TocEntry> = Vec::new();
     let mut used = HashSet::new();
 
     for start in 0..events.len() {
-        let Event::Start(Tag::Heading { level, .. }) = &events[start] else {
+        let CfmEvent::Markdown(Event::Start(Tag::Heading { level, .. })) = &events[start].0 else {
             continue;
         };
         let level = *level as u8;
         let title: String = events[start + 1..]
             .iter()
-            .take_while(|event| !matches!(event, Event::End(TagEnd::Heading(_))))
+            .map(|(event, _)| event)
+            .take_while(|event| {
+                !matches!(event, CfmEvent::Markdown(Event::End(TagEnd::Heading(_))))
+            })
             .filter_map(|event| match event {
-                Event::Text(text) | Event::Code(text) => Some(text.as_ref()),
-                Event::SoftBreak | Event::HardBreak => Some(" "),
-                _ => None,
+                // The renderer shows other inline HTML as text, so it is part of the anchor.
+                CfmEvent::Markdown(
+                    Event::Text(text) | Event::Code(text) | Event::InlineHtml(text),
+                ) => Some(text.as_ref()),
+                CfmEvent::Markdown(Event::SoftBreak | Event::HardBreak) => Some(" "),
+                other => other.label(),
             })
             .collect();
 
@@ -69,7 +79,7 @@ fn assign_heading_ids(events: &mut [Event]) -> Vec<TocEntry> {
             suffix += 1;
         }
 
-        if let Event::Start(Tag::Heading { id, .. }) = &mut events[start] {
+        if let CfmEvent::Markdown(Event::Start(Tag::Heading { id, .. })) = &mut events[start].0 {
             *id = Some(CowStr::from(unique.clone()));
         }
         toc.push(TocEntry {
@@ -82,15 +92,6 @@ fn assign_heading_ids(events: &mut [Event]) -> Vec<TocEntry> {
     toc
 }
 
-fn parser_options() -> Options {
-    let mut options = Options::empty();
-    options.insert(Options::ENABLE_TABLES);
-    options.insert(Options::ENABLE_STRIKETHROUGH);
-    options.insert(Options::ENABLE_TASKLISTS);
-    options.insert(Options::ENABLE_FOOTNOTES);
-    options
-}
-
 /// A heading with the same anchor as in the rendered page, at its byte range in the body.
 pub(crate) struct Heading {
     pub level: u8,
@@ -101,20 +102,12 @@ pub(crate) struct Heading {
 }
 
 pub(crate) fn headings(body: &str) -> Vec<Heading> {
-    let mut events = Vec::new();
-    let mut ranges = Vec::new();
-    for (event, range) in Parser::new_ext(body, parser_options()).into_offset_iter() {
-        if matches!(event, Event::Start(Tag::Heading { .. })) {
-            ranges.push(range);
-        }
-        // The renderer shows inline HTML as text, so it is part of the anchor.
-        events.push(match event {
-            Event::InlineHtml(raw) => Event::Text(raw),
-            other => other,
-        });
-    }
-    assign_heading_ids(&mut events)
-        .into_iter()
+    let mut events = cfm::parse(body).events;
+    let toc = assign_heading_ids(&mut events);
+    let ranges = events.iter().filter_map(|(event, range)| {
+        matches!(event, CfmEvent::Markdown(Event::Start(Tag::Heading { .. }))).then_some(range)
+    });
+    toc.into_iter()
         .zip(ranges)
         .map(|(entry, range)| Heading {
             level: entry.level,
@@ -126,24 +119,24 @@ pub(crate) fn headings(body: &str) -> Vec<Heading> {
         .collect()
 }
 
-/// Where the blocks of the top level start.
+/// Where the blocks of the top level start. A container line is a block of its own.
 pub(crate) fn block_starts(body: &str) -> Vec<usize> {
     let mut depth = 0usize;
     let mut starts = Vec::new();
-    for (event, range) in Parser::new_ext(body, parser_options()).into_offset_iter() {
-        if depth == 0 && !matches!(event, Event::End(_)) {
+    for (event, range) in cfm::parse(body).events {
+        if depth == 0 && !matches!(event, CfmEvent::Markdown(Event::End(_))) {
             starts.push(range.start);
         }
         match event {
-            Event::Start(_) => depth += 1,
-            Event::End(_) => depth = depth.saturating_sub(1),
+            CfmEvent::Markdown(Event::Start(_)) => depth += 1,
+            CfmEvent::Markdown(Event::End(_)) => depth = depth.saturating_sub(1),
             _ => {}
         }
     }
     starts
 }
 
-fn escape_html(input: &str) -> String {
+pub(super) fn escape_html(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
         match ch {
@@ -262,120 +255,507 @@ fn contains_script_markup(raw: &str) -> bool {
     false
 }
 
-/// Shared standard GFM renderer used by both Local Live View and `POST /api/preview`.
+type Rewrite<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+/// What only the server knows about the place of a document.
+#[derive(Default)]
+pub struct RenderContext<'a> {
+    pub rewrite_link: Option<Rewrite<'a>>,
+    pub rewrite_image: Option<Rewrite<'a>>,
+    /// For example `https://acme.atlassian.net`.
+    pub jira_site: Option<String>,
+}
+
+/// Shared renderer used by both Local Live View and `POST /api/preview`.
 ///
 /// Guarantees:
 /// - Leading YAML frontmatter is stripped.
-/// - All HTML comments (`<!-- ... -->`) and raw HTML are escaped and rendered visibly.
+/// - HTML comments (`<!-- ... -->`) and raw HTML are escaped and rendered visibly. The only HTML
+///   that is drawn are complete tables and a few formatting tags, both written again from a list.
 /// - Active script markup (`<script>`, inline `on*=`, `javascript:`/`vbscript:` URLs) outside
 ///   code blocks/inline code is neutralized and reported in `warnings`.
 pub fn render_html(raw_markdown: &str) -> RenderedMarkdown {
-    render_html_with_links(raw_markdown, |_| None)
+    render_html_with(raw_markdown, &RenderContext::default())
 }
 
-/// Same as [`render_html`], but lets the caller replace link destinations, because
-/// only the server knows which URL a local file is served from.
-pub fn render_html_with_links(
-    raw_markdown: &str,
-    rewrite_link: impl Fn(&str) -> Option<String>,
-) -> RenderedMarkdown {
-    render_html_with(raw_markdown, rewrite_link, |_| None)
-}
-
-/// Same as [`render_html_with_links`], but also for the sources of images.
-pub fn render_html_with(
-    raw_markdown: &str,
-    rewrite_link: impl Fn(&str) -> Option<String>,
-    rewrite_image: impl Fn(&str) -> Option<String>,
-) -> RenderedMarkdown {
+pub fn render_html_with(raw_markdown: &str, context: &RenderContext) -> RenderedMarkdown {
     let (_frontmatter, body) = split_frontmatter(raw_markdown);
+    let cfm::Document {
+        mut events,
+        checked,
+    } = cfm::parse(body);
+    let toc = assign_heading_ids(&mut events);
 
-    let parser = Parser::new_ext(body, parser_options());
+    let mut writer = Writer {
+        context,
+        toc: &toc,
+        script_warning: checked.iter().any(|source| contains_script_markup(source)),
+        out: Vec::with_capacity(events.len()),
+        links: 0,
+    };
+    writer.write(events.into_iter().map(|(event, _)| event).collect());
 
-    let mut script_warning = false;
     let mut warnings = Vec::new();
-    let mut events = Vec::new();
-
-    for event in parser {
-        match event {
-            Event::Html(raw) => {
-                if contains_script_markup(&raw) {
-                    script_warning = true;
-                }
-                let trimmed = raw.trim_end_matches(['\r', '\n']);
-                if !trimmed.is_empty() {
-                    let escaped = escape_html(trimmed);
-                    events.push(Event::Html(CowStr::Boxed(
-                        format!(r#"<p class="visible-raw-html">{escaped}</p>"#).into_boxed_str(),
-                    )));
-                }
-            }
-            Event::InlineHtml(raw) => {
-                if contains_script_markup(&raw) {
-                    script_warning = true;
-                }
-                // Convert inline HTML to plain text so pulldown_cmark escapes it visibly inline.
-                events.push(Event::Text(raw));
-            }
-            Event::Start(Tag::Link {
-                dest_url, title, ..
-            }) => {
-                let safe_dest = sanitize_url(&dest_url, &mut script_warning);
-                let safe_dest = rewrite_link(&safe_dest).unwrap_or(safe_dest);
-                let escaped_href = escape_html(&safe_dest);
-                let title_attr = if title.is_empty() {
-                    String::new()
-                } else {
-                    let escaped_title = escape_html(&title);
-                    format!(r#" title="{escaped_title}""#)
-                };
-                let open_tag = if is_external_url(&safe_dest) {
-                    format!(
-                        r#"<a href="{escaped_href}"{title_attr} target="_blank" rel="noopener noreferrer">"#
-                    )
-                } else {
-                    format!(r#"<a href="{escaped_href}"{title_attr}>"#)
-                };
-                events.push(Event::Html(CowStr::Boxed(open_tag.into_boxed_str())));
-            }
-            Event::End(TagEnd::Link) => {
-                events.push(Event::Html(CowStr::Borrowed("</a>")));
-            }
-            Event::Start(Tag::Image {
-                link_type,
-                dest_url,
-                title,
-                id,
-            }) => {
-                let safe_dest = sanitize_url(&dest_url, &mut script_warning);
-                let safe_dest = rewrite_image(&safe_dest).unwrap_or(safe_dest);
-                events.push(Event::Start(Tag::Image {
-                    link_type,
-                    dest_url: CowStr::Boxed(safe_dest.into_boxed_str()),
-                    title,
-                    id,
-                }));
-            }
-            other => events.push(other),
-        }
-    }
-
-    if script_warning {
+    if writer.script_warning {
         warnings.push(RenderWarning {
             code: RenderWarningCode::ScriptContentDetected,
             message: "This document contains script tags, inline event handlers, or unsafe link schemes outside code blocks. The content has been escaped/neutralized and was not executed.".to_string(),
         });
     }
 
-    let toc = assign_heading_ids(&mut events);
-
     let mut out = String::new();
-    html::push_html(&mut out, events.into_iter());
+    html::push_html(&mut out, writer.out.into_iter());
 
     RenderedMarkdown {
         html: out,
         warnings,
         toc,
+    }
+}
+
+/// The `class` and `style` of an element that can have its own width.
+fn sized(classes: &str, width: Option<u32>) -> String {
+    match width {
+        Some(width) => format!(r#" class="{classes} cfm-sized" style="--cfm-width:{width}px""#),
+        None => format!(r#" class="{classes}""#),
+    }
+}
+
+fn container_start(
+    kind: ContainerKind,
+    title: Option<&str>,
+    attributes: &ContainerAttributes,
+) -> String {
+    let width = attributes.width.as_deref().and_then(|w| w.parse().ok());
+    let title = title.map(escape_html);
+    let (name, label) = match kind {
+        ContainerKind::Info => ("info", "Info"),
+        ContainerKind::Note => ("note", "Note"),
+        ContainerKind::Success => ("success", "Success"),
+        ContainerKind::Warning => ("warning", "Warning"),
+        ContainerKind::Error => ("error", "Error"),
+        ContainerKind::Tip => ("tip", "Tip"),
+        ContainerKind::Panel => ("custom", "Panel"),
+        ContainerKind::Expand => {
+            let title = title.as_deref().unwrap_or("Click here to expand...");
+            return format!(
+                "<details{}><summary>{title}</summary><div class=\"cfm-expand-body\">\n",
+                sized("cfm-expand", width)
+            );
+        }
+        ContainerKind::Columns => return "<div class=\"cfm-columns\">\n".to_string(),
+        ContainerKind::Column => {
+            let style = attributes
+                .width
+                .as_ref()
+                .map(|w| format!(r#" style="--cfm-column:{w}""#))
+                .unwrap_or_default();
+            return format!("<div class=\"cfm-column\"{style}>\n");
+        }
+        ContainerKind::Synced => return format!("<div{}>\n", sized("cfm-synced", width)),
+    };
+
+    let mut classes = format!("cfm-panel cfm-panel-{name}");
+    let mut icon = String::new();
+    if let Some(emoji) = &attributes.icon {
+        classes.push_str(" cfm-panel-emoji");
+        icon = format!(
+            r#"<span class="cfm-panel-icon" aria-hidden="true">{}</span>"#,
+            escape_html(emoji)
+        );
+    }
+    let mut style: Vec<String> = Vec::new();
+    if let Some(width) = width {
+        classes.push_str(" cfm-sized");
+        style.push(format!("--cfm-width:{width}px"));
+    }
+    if let Some(color) = &attributes.color {
+        style.push(format!("background-color:{}", escape_html(color)));
+    }
+    let style = if style.is_empty() {
+        String::new()
+    } else {
+        format!(r#" style="{}""#, style.join(";"))
+    };
+    let title = title
+        .map(|title| format!(r#"<p class="cfm-panel-title">{title}</p>"#))
+        .unwrap_or_default();
+    format!(
+        "<div class=\"{classes}\" role=\"note\" aria-label=\"{label}\"{style}>{icon}{title}<div class=\"cfm-panel-body\">\n"
+    )
+}
+
+fn container_end(kind: ContainerKind) -> &'static str {
+    match kind {
+        ContainerKind::Columns | ContainerKind::Column | ContainerKind::Synced => "</div>\n",
+        ContainerKind::Expand => "</div></details>\n",
+        _ => "</div></div>\n",
+    }
+}
+
+fn xml_card(xml: &str) -> String {
+    let name = xml
+        .split_once("ac:name=\"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map_or_else(
+            || "Confluence content".to_string(),
+            |(name, _)| format!("Confluence macro: {name}"),
+        );
+    format!(
+        "<div class=\"cfm-xml\"><p class=\"cfm-xml-header\">{}</p><p class=\"cfm-xml-note\">Not rendered here. The XML is kept unchanged.</p><pre><code>{}</code></pre></div>\n",
+        escape_html(&name),
+        escape_html(xml)
+    )
+}
+
+/// The image that is alone in the paragraph at `start`, as the indices of its start and end.
+fn lone_image(events: &[CfmEvent], start: usize) -> Option<(usize, usize)> {
+    let mut at = start + 1;
+    if matches!(events.get(at), Some(CfmEvent::ImageSize { .. })) {
+        at += 1;
+    }
+    if !matches!(
+        events.get(at),
+        Some(CfmEvent::Markdown(Event::Start(Tag::Image { .. })))
+    ) {
+        return None;
+    }
+    let mut depth = 0;
+    for (index, event) in events.iter().enumerate().skip(at) {
+        match event {
+            CfmEvent::Markdown(Event::Start(Tag::Image { .. })) => depth += 1,
+            CfmEvent::Markdown(Event::End(TagEnd::Image)) => {
+                depth -= 1;
+                if depth == 0 {
+                    return matches!(
+                        events.get(index + 1),
+                        Some(CfmEvent::Markdown(Event::End(TagEnd::Paragraph)))
+                    )
+                    .then_some((at, index));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+struct Writer<'a> {
+    context: &'a RenderContext<'a>,
+    toc: &'a [TocEntry],
+    script_warning: bool,
+    out: Vec<Event<'static>>,
+    /// How many links are around the current event, because links cannot be nested.
+    links: usize,
+}
+
+impl Writer<'_> {
+    fn html(&mut self, html: impl Into<String>) {
+        self.out.push(Event::Html(CowStr::from(html.into())));
+    }
+
+    fn link_start(&mut self, href: &str, title: &str) {
+        let safe = sanitize_url(href, &mut self.script_warning);
+        let safe = self
+            .context
+            .rewrite_link
+            .and_then(|rewrite| rewrite(&safe))
+            .unwrap_or(safe);
+        let href = escape_html(&safe);
+        let title = if title.is_empty() {
+            String::new()
+        } else {
+            format!(r#" title="{}""#, escape_html(title))
+        };
+        let new_tab = if is_external_url(&safe) {
+            r#" target="_blank" rel="noopener noreferrer""#
+        } else {
+            ""
+        };
+        self.links += 1;
+        self.html(format!(r#"<a href="{href}"{title}{new_tab}>"#));
+    }
+
+    fn link_end(&mut self) {
+        self.links = self.links.saturating_sub(1);
+        self.html("</a>");
+    }
+
+    /// A badge that leads to `href`, unless it is inside another link.
+    fn badge(&mut self, class: &str, href: Option<&str>, text: &str) {
+        let text = escape_html(text);
+        match href {
+            Some(href) if self.links == 0 => {
+                let href = escape_html(&sanitize_url(href, &mut self.script_warning));
+                self.html(format!(
+                    r#"<a class="{class}" href="{href}" target="_blank" rel="noopener noreferrer">{text}</a>"#
+                ));
+            }
+            _ => self.html(format!(r#"<span class="{class}">{text}</span>"#)),
+        }
+    }
+
+    fn image_start(&mut self, event: Event<'static>, caption: bool) {
+        let Event::Start(Tag::Image {
+            link_type,
+            dest_url,
+            title,
+            id,
+        }) = event
+        else {
+            return;
+        };
+        let safe = sanitize_url(&dest_url, &mut self.script_warning);
+        let safe = self
+            .context
+            .rewrite_image
+            .and_then(|rewrite| rewrite(&safe))
+            .unwrap_or(safe);
+        self.out.push(Event::Start(Tag::Image {
+            link_type,
+            dest_url: safe.into(),
+            // A caption would only be repeated as a tooltip.
+            title: if caption { CowStr::from("") } else { title },
+            id,
+        }));
+    }
+
+    fn toc(&mut self, min_level: u8, max_level: u8) {
+        let entries: Vec<&TocEntry> = self
+            .toc
+            .iter()
+            .filter(|entry| (min_level..=max_level).contains(&entry.level))
+            .collect();
+        let top = entries.iter().map(|entry| entry.level).min().unwrap_or(1);
+        let list = if entries.is_empty() {
+            "<p>No headings in this document.</p>".to_string()
+        } else {
+            let items: String = entries
+                .iter()
+                .map(|entry| {
+                    format!(
+                        "<li style=\"--toc-depth: {}\"><a href=\"#{}\">{}</a></li>\n",
+                        entry.level - top,
+                        escape_html(&entry.id),
+                        escape_html(&entry.title)
+                    )
+                })
+                .collect();
+            format!("<ul>\n{items}</ul>")
+        };
+        self.html(format!(
+            "<nav class=\"cfm-toc\" aria-label=\"Table of contents\">{list}</nav>\n"
+        ));
+    }
+
+    fn write(&mut self, events: Vec<CfmEvent>) {
+        // What has to follow the end of the image, table or code block that is being written.
+        let mut image_close: Vec<String> = Vec::new();
+        let mut code_close: Option<&str> = None;
+        let mut columns: Vec<u32> = Vec::new();
+        let mut size: Option<(Option<u32>, Option<Align>)> = None;
+        // The end of a paragraph that became a figure or a block, and the start of its image.
+        let mut figure: Option<(usize, usize, usize)> = None;
+
+        for index in 0..events.len() {
+            match &events[index] {
+                CfmEvent::Markdown(Event::Start(Tag::Paragraph)) => {
+                    let lone = lone_image(&events, index).filter(|(start, _)| {
+                        let sized = *start > index + 1;
+                        sized
+                            || matches!(
+                                &events[*start],
+                                CfmEvent::Markdown(Event::Start(Tag::Image { title, .. }))
+                                    if !title.is_empty()
+                            )
+                    });
+                    match lone {
+                        Some((start, end)) => figure = Some((end + 1, start, end)),
+                        None => self.out.push(Event::Start(Tag::Paragraph)),
+                    }
+                }
+                CfmEvent::Markdown(Event::End(TagEnd::Paragraph))
+                    if figure.is_some_and(|(end, ..)| end == index) =>
+                {
+                    figure = None;
+                }
+                CfmEvent::ImageSize { width, align } => size = Some((*width, *align)),
+                CfmEvent::Markdown(event @ Event::Start(Tag::Image { title, .. })) => {
+                    let lone = figure.filter(|(_, start, _)| *start == index);
+                    let caption = lone.is_some() && !title.is_empty();
+                    let size = size.take();
+                    let mut close = String::new();
+                    if lone.is_some() || size.is_some() {
+                        let (width, align) = size.unwrap_or_default();
+                        let align = align.unwrap_or(Align::Center).name();
+                        if caption {
+                            self.html(format!(
+                                "<figure{}>",
+                                sized(&format!("cfm-figure cfm-align-{align}"), width)
+                            ));
+                            close = format!(
+                                "<figcaption>{}</figcaption></figure>\n",
+                                escape_html(title)
+                            );
+                        } else {
+                            let alone = if lone.is_some() { " cfm-alone" } else { "" };
+                            self.html(format!(
+                                "<span{}>",
+                                sized(&format!("cfm-image cfm-align-{align}{alone}"), width)
+                            ));
+                            close = "</span>".to_string();
+                        }
+                    }
+                    image_close.push(close);
+                    self.image_start(event.clone(), caption);
+                }
+                CfmEvent::Markdown(Event::End(TagEnd::Image)) => {
+                    self.out.push(Event::End(TagEnd::Image));
+                    if let Some(close) = image_close.pop()
+                        && !close.is_empty()
+                    {
+                        self.html(close);
+                    }
+                }
+                CfmEvent::Markdown(Event::Start(Tag::Link {
+                    dest_url, title, ..
+                })) => self.link_start(dest_url, title),
+                CfmEvent::Markdown(Event::End(TagEnd::Link)) => self.link_end(),
+                CfmEvent::Markdown(Event::InlineHtml(raw)) => {
+                    self.script_warning |= contains_script_markup(raw);
+                    // Text is escaped, so the tag stays visible.
+                    self.out.push(Event::Text(raw.clone()));
+                }
+                CfmEvent::Markdown(Event::Html(raw)) => self.raw_html(raw),
+                CfmEvent::RawHtml(raw) => self.raw_html(raw),
+                CfmEvent::Markdown(event @ Event::Start(Tag::Table(_))) => {
+                    // A table with its own size already has its box.
+                    if !matches!(
+                        index.checked_sub(1).map(|i| &events[i]),
+                        Some(CfmEvent::TableSize { .. })
+                    ) {
+                        self.html("<div class=\"cfm-table\">");
+                    }
+                    self.out.push(event.clone());
+                    if !columns.is_empty() {
+                        let cols: String = columns
+                            .drain(..)
+                            .map(|width| format!(r#"<col style="width:{width}px">"#))
+                            .collect();
+                        self.html(format!("<colgroup>{cols}</colgroup>"));
+                    }
+                }
+                CfmEvent::Markdown(event @ Event::End(TagEnd::Table)) => {
+                    self.out.push(event.clone());
+                    self.html("</div>\n");
+                }
+                CfmEvent::Markdown(event @ Event::End(TagEnd::CodeBlock)) => {
+                    self.out.push(event.clone());
+                    if let Some(close) = code_close.take() {
+                        self.html(close);
+                    }
+                }
+                CfmEvent::Markdown(event) => self.out.push(event.clone()),
+                CfmEvent::ContainerStart {
+                    kind,
+                    title,
+                    attributes,
+                } => self.html(container_start(*kind, title.as_deref(), attributes)),
+                CfmEvent::ContainerEnd(kind) => self.html(container_end(*kind)),
+                CfmEvent::Status { text, color } => {
+                    let class = format!("cfm-status cfm-status-{}", color.name());
+                    self.badge(&class, None, text);
+                }
+                CfmEvent::Jira { key } => {
+                    let href = self
+                        .context
+                        .jira_site
+                        .as_ref()
+                        .map(|site| format!("{site}/browse/{key}"));
+                    self.badge("cfm-jira", href.as_deref(), key);
+                }
+                CfmEvent::Mention { name, .. } => self.badge("cfm-mention", None, name),
+                CfmEvent::Card { url, large: false } => self.badge("cfm-card", Some(url), url),
+                CfmEvent::Card { url, large: true } => {
+                    self.html("<div class=\"cfm-card-block\">");
+                    self.badge("cfm-card cfm-card-large", Some(url), url);
+                    self.html("</div>\n");
+                }
+                CfmEvent::Date(date) => {
+                    let shown = date
+                        .parse::<jiff::civil::Date>()
+                        .map_or_else(|_| date.clone(), |d| d.strftime("%-d %b %Y").to_string());
+                    self.html(format!(
+                        r#"<time class="cfm-date" datetime="{}">{}</time>"#,
+                        escape_html(date),
+                        escape_html(&shown)
+                    ));
+                }
+                CfmEvent::Toc {
+                    min_level,
+                    max_level,
+                } => self.toc(*min_level, *max_level),
+                CfmEvent::Rule { width } => {
+                    self.html(format!("<hr{}>\n", sized("cfm-rule", *width)));
+                }
+                CfmEvent::TableSize { width, cols, align } => {
+                    columns.clone_from(cols);
+                    let align = align
+                        .map(|a| format!(" cfm-align-{}", a.name()))
+                        .unwrap_or_default();
+                    self.html(format!(
+                        "<div{}>",
+                        sized(&format!("cfm-table{align}"), *width)
+                    ));
+                }
+                CfmEvent::CodeAttributes { width, wrap } => {
+                    let wrap = if *wrap { " cfm-wrap" } else { "" };
+                    self.html(format!(
+                        "<div{}>",
+                        sized(&format!("cfm-code{wrap}"), *width)
+                    ));
+                    code_close = Some("</div>\n");
+                }
+                CfmEvent::ConfluenceXml(xml) => self.html(xml_card(xml)),
+                CfmEvent::Mermaid(source) => self.html(format!(
+                    "<div class=\"cfm-mermaid\"><pre><code class=\"language-mermaid\">{}</code></pre></div>\n",
+                    escape_html(source)
+                )),
+                CfmEvent::Table(token) => match token {
+                    // The attributes of a table go on its box, which has its width.
+                    TableToken::Open {
+                        name: "table",
+                        attributes,
+                    } => {
+                        let sized = if attributes.contains("--cfm-width") {
+                            " cfm-sized"
+                        } else {
+                            ""
+                        };
+                        self.html(format!(
+                            "<div class=\"cfm-table{sized}\"{attributes}><table>"
+                        ));
+                    }
+                    TableToken::Close("table") => self.html("</table></div>"),
+                    TableToken::Open { name, attributes } => {
+                        self.html(format!("<{name}{attributes}>"));
+                    }
+                    TableToken::Link { href, title } => self.link_start(href, title),
+                    TableToken::Close("a") => self.link_end(),
+                    TableToken::Close(name) => self.html(format!("</{name}>")),
+                    TableToken::Text(text) => self.html(text.clone()),
+                },
+            }
+        }
+    }
+
+    fn raw_html(&mut self, raw: &str) {
+        self.script_warning |= contains_script_markup(raw);
+        let trimmed = raw.trim_end_matches(['\r', '\n']);
+        if !trimmed.is_empty() {
+            let escaped = escape_html(trimmed);
+            self.html(format!("<p class=\"visible-raw-html\">{escaped}</p>\n"));
+        }
     }
 }
 
@@ -525,10 +905,12 @@ mod tests {
 
     #[test]
     fn link_rewriting_does_not_touch_images() {
-        let html = super::render_html_with_links("[x](a.md) ![y](a.md)", |href| {
-            (href == "a.md").then(|| "/doc/1".to_string())
-        })
-        .html;
+        let rewrite = |href: &str| (href == "a.md").then(|| "/doc/1".to_string());
+        let context = super::RenderContext {
+            rewrite_link: Some(&rewrite),
+            ..Default::default()
+        };
+        let html = super::render_html_with("[x](a.md) ![y](a.md)", &context).html;
         assert!(html.contains("href=\"/doc/1\""), "{html}");
         assert!(html.contains("src=\"a.md\""), "{html}");
     }

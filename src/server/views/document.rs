@@ -112,6 +112,16 @@ pub fn render_document_view(
         }
 
         article class="doc-surface" {
+            div class="page-resizer is-left" data-page-resizer="left" aria-hidden="true" {}
+            div
+                class="page-resizer is-right"
+                data-page-resizer="right"
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Page width"
+                tabindex="0"
+                title="Drag to change the page width. Double-click to reset."
+            {}
             (render_preview_fragment(rendered))
         }
     };

@@ -39,6 +39,59 @@
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
 
+  // Rendered documents, with the values of the Confluence renderer and the Atlassian light theme.
+  --cfm-font: "Atlassian Sans", var(--font-sans);
+  --cfm-font-mono: "Atlassian Mono", var(--font-mono);
+  --cfm-text: #292a2e;
+  --cfm-text-subtle: #505258;
+  --cfm-text-subtlest: #6b6e76;
+  --cfm-link: #1868db;
+  --cfm-border: #0b120e24;
+  --cfm-neutral: #0515240f;
+  --cfm-surface-sunken: #f8f8f8;
+  --cfm-table-header: #f0f1f2;
+  --cfm-width-default: 760px;
+  --cfm-width-wide: 960px;
+
+  --cfm-info-bg: #e9f2fe;
+  --cfm-info-border: transparent;
+  --cfm-info-icon: #357de8;
+  --cfm-note-bg: #f8eefe;
+  --cfm-note-border: transparent;
+  --cfm-note-icon: #af59e1;
+  --cfm-success-bg: #efffd6;
+  --cfm-success-border: transparent;
+  --cfm-success-icon: #6a9a23;
+  --cfm-warning-bg: #fff5db;
+  --cfm-warning-border: transparent;
+  --cfm-warning-icon: #e06c00;
+  --cfm-error-bg: #ffeceb;
+  --cfm-error-border: transparent;
+  --cfm-error-icon: #c9372c;
+
+  --cfm-grey-bg: #dddee1;
+  --cfm-grey-border: transparent;
+  --cfm-grey-text: #1e1f21;
+  --cfm-red-bg: #ffd5d2;
+  --cfm-red-border: transparent;
+  --cfm-red-text: #5d1f1a;
+  --cfm-yellow-bg: #f5e989;
+  --cfm-yellow-border: transparent;
+  --cfm-yellow-text: #533f04;
+  --cfm-green-bg: #baf3db;
+  --cfm-green-border: transparent;
+  --cfm-green-text: #164b35;
+  --cfm-blue-bg: #cfe1fd;
+  --cfm-blue-border: transparent;
+  --cfm-blue-text: #123263;
+  --cfm-purple-bg: #eed7fc;
+  --cfm-purple-border: transparent;
+  --cfm-purple-text: #48245d;
+
+  --cfm-mention-bg: var(--cfm-neutral);
+  --cfm-mention-border: transparent;
+  --cfm-mention-text: var(--cfm-text-subtle);
+
   --topbar-height: 54px;
   --sidebar-width: 280px;
   --toc-width: 240px;

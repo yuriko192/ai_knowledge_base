@@ -412,6 +412,21 @@ pub async fn create_subproject(
 }
 
 #[derive(Deserialize)]
+struct ReorderProjectsRequest {
+    paths: Vec<String>,
+}
+
+pub async fn reorder_projects(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response> {
+    let req: ReorderProjectsRequest = parse_payload(&headers, &body)?;
+    let paths = state.engine.reorder_projects(&req.paths).await?;
+    Ok(Json(serde_json::json!({ "paths": paths })).into_response())
+}
+
+#[derive(Deserialize)]
 struct ReorderEntriesRequest {
     #[serde(default)]
     parent: Option<String>,
@@ -721,6 +736,47 @@ pub async fn delete_subproject(
         }));
     }
     Ok(Json(serde_json::json!({ "trash_path": trash_path })).into_response())
+}
+
+#[derive(Deserialize)]
+struct MoveSubprojectRequest {
+    #[serde(default)]
+    target_project_id: Option<String>,
+    #[serde(default)]
+    target_parent_id: Option<String>,
+}
+
+pub async fn move_subproject(
+    State(state): State<AppState>,
+    Path((project_id, subproject_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response> {
+    let slug = state.engine.resolve_project_slug(&project_id).await?;
+    let req: MoveSubprojectRequest = parse_payload(&headers, &body)?;
+    let target_project_id = req
+        .target_project_id
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(|| project_id.clone());
+    let target_slug = state
+        .engine
+        .resolve_project_slug(&target_project_id)
+        .await?;
+    let parent = req.target_parent_id.filter(|id| !id.is_empty());
+    let engine = Arc::clone(&state.engine);
+    let moved = run_to_end(async move {
+        engine
+            .move_subproject(&slug, &subproject_id, &target_slug, parent.as_deref())
+            .await
+    })
+    .await?;
+    if is_htmx(&headers) {
+        return Ok(hx_redirect(&format!(
+            "/projects/{target_project_id}/subprojects/{}",
+            moved.id
+        )));
+    }
+    Ok(Json(moved).into_response())
 }
 
 #[derive(Deserialize)]

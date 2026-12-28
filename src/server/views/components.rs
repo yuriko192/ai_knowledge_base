@@ -191,6 +191,27 @@ pub fn new_drafts_in<'a>(
         .collect()
 }
 
+pub fn move_kind(entry: ProjectEntry<'_>) -> &'static str {
+    match entry {
+        ProjectEntry::Document(_) => "document",
+        ProjectEntry::Subproject(_) => "subproject",
+    }
+}
+
+pub fn move_id(entry: ProjectEntry<'_>) -> &str {
+    match entry {
+        ProjectEntry::Document(doc) => &doc.id,
+        ProjectEntry::Subproject(sub) => &sub.id,
+    }
+}
+
+pub fn move_hash(entry: ProjectEntry<'_>) -> Option<&str> {
+    match entry {
+        ProjectEntry::Document(doc) => Some(&doc.hash),
+        ProjectEntry::Subproject(_) => None,
+    }
+}
+
 /// Renders the entries directly inside `parent` (`None` for the project root), recursing into
 /// subprojects.
 pub fn sidebar_entry_tree(
@@ -210,7 +231,13 @@ pub fn sidebar_entry_tree(
             data-order-parent=(parent.unwrap_or_default())
         {
             @for entry in ordered_children(parent, &project.subprojects, docs, &project.order) {
-                li draggable="true" data-order-item=(entry.path()) {
+                li
+                    draggable="true"
+                    data-order-item=(entry.path())
+                    data-move-kind=(move_kind(entry))
+                    data-move-id=(move_id(entry))
+                    data-move-hash=[move_hash(entry)]
+                {
                     div class="tree-item-slot" {
                         div class="tree-item-slot-inner" {
                             @match entry {
@@ -230,7 +257,12 @@ pub fn sidebar_entry_tree(
                                     @let sub_name = &sub.name;
                                     @let node_key = format!("sub:{project_id}:{sub_id}");
                                     @let is_active = active_doc_id.is_none() && active_subproject_id == Some(sub.id.as_str());
-                                    div class="tree-folder-row" {
+                                    div
+                                        class="tree-folder-row"
+                                        data-drop-project=(project_id)
+                                        data-drop-parent=(sub.id)
+                                        data-drop-path=(sub.relative_path)
+                                    {
                                         button
                                             type="button"
                                             class="tree-chevron-btn"

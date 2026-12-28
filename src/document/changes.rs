@@ -67,6 +67,8 @@ pub struct Extra {
     pub release: BTreeSet<String>,
     /// Drafts that a revert removes. They do not block the changes.
     pub discard_drafts: BTreeSet<String>,
+    /// A folder that moves with its documents, so that its subprojects keep their IDs.
+    pub moved_folder: Option<(RelPath, RelPath)>,
     /// Gets the position of the change whose path was refused, so that an error can name it.
     pub refused: Arc<OnceLock<usize>>,
 }
@@ -537,6 +539,14 @@ fn apply_in(
         {
             tx.execute("DELETE FROM documents WHERE id = ?1", [&old.id])?;
         }
+    }
+    if let Some((old, new)) = &extra.moved_folder {
+        tx.execute(
+            "UPDATE subprojects
+             SET relative_path = ?2 || substr(relative_path, length(?1) + 1), updated_at = ?3
+             WHERE relative_path = ?1 OR substr(relative_path, 1, length(?1) + 1) = ?1 || '/'",
+            params![old.as_str(), new.as_str(), now],
+        )?;
     }
     let mut documents = Vec::new();
     let mut changed = false;

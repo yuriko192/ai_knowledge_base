@@ -275,7 +275,8 @@ html.sidebar-initializing {
   border-left: 1px solid var(--border);
 }
 
-.tree-list > [data-order-item] {
+.tree-list > [data-order-item],
+.sidebar-list > [data-order-item] {
   position: relative;
 
   &.is-dragging {
@@ -300,6 +301,15 @@ html.sidebar-initializing {
 
   &.is-drop-after::after {
     bottom: 0;
+  }
+}
+
+.sidebar-item,
+.tree-folder-row {
+  &.is-drop-into {
+    border-radius: var(--radius-sm);
+    background: var(--bg-active);
+    box-shadow: inset 0 0 0 2px var(--accent);
   }
 }
 
