@@ -159,7 +159,7 @@ function target(hash: string): HTMLElement | null {
 }
 
 /** Opens every closed expand block around the element. */
-function reveal(element: HTMLElement): boolean {
+export function reveal(element: Element): boolean {
   let opened = false;
   for (let block = element.closest<HTMLDetailsElement>(EXPAND); block; block = block.parentElement?.closest(EXPAND) ?? null) {
     opened ||= !block.open;
@@ -195,13 +195,13 @@ export function initJumps(): void {
 }
 
 /** The diagrams of a new page move what is below them, so an address with an anchor is followed again. */
-export function initDiagrams(): void {
+export function initDiagrams(): Promise<void> {
   const user = new AbortController();
   for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) {
     window.addEventListener(type, () => user.abort(), { signal: user.signal, passive: true });
   }
   const hasDiagrams = document.querySelector(".cfm-mermaid") !== null;
-  void drawDiagrams(document).then(() => {
+  return drawDiagrams(document).then(() => {
     if (hasDiagrams && !user.signal.aborted) {
       target(window.location.hash)?.scrollIntoView();
     }

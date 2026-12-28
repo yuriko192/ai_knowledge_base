@@ -4,6 +4,7 @@ import { initLoginDialog } from "./auth/dialog";
 import { signedFetch } from "./auth/fetch";
 import { initHtmxSigning } from "./auth/htmx";
 import { initAccountMenu } from "./auth/menu";
+import { initFlash } from "./flash";
 import { initLive } from "./live";
 import { drawDiagrams, initDiagrams, initJumps, keepOpen } from "./rendered";
 import { initSearch } from "./search";
@@ -1113,7 +1114,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initOllamaBanner();
   initFloatingCrumbs();
   initJumps();
-  initDiagrams();
+  initFlash(initDiagrams());
   initLive(initReplaced);
 });
 

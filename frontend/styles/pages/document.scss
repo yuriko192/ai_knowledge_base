@@ -341,3 +341,8 @@ html.toc-collapsed {
     display: none;
   }
 }
+
+::highlight(search-flash) {
+  background-color: #ffe16a;
+  color: #172b4d;
+}

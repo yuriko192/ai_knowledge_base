@@ -1,6 +1,7 @@
 // The search dialog. HTMX sends the requests and fills in the results.
 
 import htmx from "htmx.org";
+import { flash, rememberSpot, spotOf } from "./flash";
 
 const MODE_KEY = "ai_knowledge_search_mode";
 const RETRY_MS = 2000;
@@ -81,10 +82,33 @@ export function initSearch(): void {
 
   dialog.addEventListener("click", (event) => {
     const target = event.target instanceof Element ? event.target : null;
+    const hit = target?.closest<HTMLAnchorElement>("[data-search-hit]");
     // A click on the backdrop has the dialog itself as its target. A link to the page that is open
-    // only scrolls, so the dialog has to close.
-    if (target === dialog || target?.closest("[data-search-hit]")) {
+    // does not load it again, so the dialog has to close.
+    if (target === dialog || hit) {
       dialog.close();
+    }
+    if (!hit) {
+      return;
+    }
+    const newTab = event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
+    if (newTab || hit.pathname !== window.location.pathname) {
+      rememberSpot(hit, spotOf(hit));
+      return;
+    }
+    event.preventDefault();
+    const spot = spotOf(hit);
+    if (hit.hash) {
+      window.location.hash = hit.hash;
+    }
+    // After the dialog gave the focus back and the anchor was followed.
+    window.setTimeout(() => flash(spot, hit.hash.slice(1)));
+  });
+
+  dialog.addEventListener("auxclick", (event) => {
+    const hit = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("[data-search-hit]") : null;
+    if (hit && event.button === 1) {
+      rememberSpot(hit, spotOf(hit));
     }
   });
 
