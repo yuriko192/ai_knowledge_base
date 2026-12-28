@@ -32,12 +32,16 @@ use crate::{
     error::EngineError,
     history::{Commit, CommitFilter, CommitInfo},
     path::RelPath,
+    search::chunks::outline,
     server::{AppState, links::encode_path},
 };
 
 const INSTRUCTIONS: &str = "\
 AI Knowledge holds the project documentation of the user as Markdown documents. Start with \
 search_knowledge. Use grep_documents for exact text, then read_document.
+
+Read only the lines you need: pass the line of a match to read_document as offset, with a limit. \
+A document over 50 KB is not returned without them. You get a list of its sections instead.
 
 Live and draft: change the live document by default. Change the draft (target \"draft\") if the \
 user asks for a draft, or if a tool returns DRAFT_EXISTS.
@@ -67,6 +71,9 @@ const MODEL_CHECK_EVERY: Duration = Duration::from_millis(500);
 const MAX_IMAGE_BYTES: usize = 3 * 1024 * 1024;
 const MAX_PATHS: usize = 20;
 const DEFAULT_PAGE_LINES: usize = 2000;
+/// About 22,000 tokens. Agents should not load more than this by accident.
+const MAX_UNASKED_BYTES: usize = output::MAX_BYTES;
+const MAX_SECTIONS: usize = 100;
 
 type ToolResult = Result<CallToolResult, ToolError>;
 
@@ -472,6 +479,48 @@ fn paged(
     Ok(with_text(Value::Object(meta), page.text))
 }
 
+/// Refuses a whole document that is too large, and lists the sections to read instead.
+fn too_large(path: &str, content: &str) -> ToolError {
+    let kb = |bytes: usize| bytes.div_ceil(1000);
+    let mut text = format!(
+        "413 PAYLOAD_TOO_LARGE: '{path}' has {} lines and {} KB, too much for one read. Read only \
+         the section you need with offset and limit, or find the lines with grep_documents. Only \
+         if you need all of it, read it in parts from offset 1.",
+        content.split_inclusive('\n').count(),
+        kb(content.len()),
+    );
+    let sections = outline(content);
+    let deepest = (1..=6)
+        .rev()
+        .find(|&level| sections.iter().filter(|s| s.level <= level).count() <= MAX_SECTIONS)
+        .unwrap_or(6);
+    let shown: Vec<_> = sections
+        .iter()
+        .filter(|s| s.level <= deepest)
+        .take(MAX_SECTIONS)
+        .collect();
+    if !shown.is_empty() {
+        text.push_str("\n\noffset, limit, size, section:");
+    }
+    for section in &shown {
+        text.push_str(&format!(
+            "\n{}, {}, {} KB, {} {}",
+            section.start_line,
+            section.end_line - section.start_line + 1,
+            kb(section.bytes),
+            "#".repeat(section.level.into()),
+            shortened(&section.title, 100).unwrap_or_default(),
+        ));
+    }
+    if shown.len() < sections.len() {
+        text.push_str(&format!(
+            "\n{} more headings are not listed. grep_documents finds them.",
+            sections.len() - shown.len()
+        ));
+    }
+    ToolError(text)
+}
+
 fn object(value: Value) -> Map<String, Value> {
     match value {
         Value::Object(map) => map,
@@ -853,21 +902,39 @@ impl Tools {
                 limit: p.limit,
             })
             .await?;
-        let (matches, cut) = output::fit(
+        let mut last = None;
+        let (entries, cut) = output::fit(
             response.matches.into_iter().map(|m| {
+                let line = json!({
+                    "line": m.line,
+                    "text": m.text,
+                    "heading_path": m.heading_path,
+                });
+                let document = Some((m.project_id.clone(), m.rel_path.clone()));
+                if last == document {
+                    return line;
+                }
+                last = document;
                 json!({
                     "project_id": m.project_id,
                     "document_id": m.document_id,
                     "path": m.rel_path,
                     "title": m.title,
-                    "line": m.line,
-                    "text": m.text,
-                    "heading_path": m.heading_path,
+                    "matches": [line],
                 })
             }),
             usize::MAX,
         );
-        let mut out = object(json!({ "matches": matches }));
+        let mut documents: Vec<Value> = Vec::new();
+        for entry in entries {
+            match documents.last_mut().map(|d| &mut d["matches"]) {
+                Some(Value::Array(matches)) if entry.get("matches").is_none() => {
+                    matches.push(entry);
+                }
+                _ => documents.push(entry),
+            }
+        }
+        let mut out = object(json!({ "documents": documents }));
         if cut || response.more {
             out.insert("more".into(), true.into());
         }
@@ -878,7 +945,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Read a document, or its draft. Lines are numbered; the number and the tab are not part of the text.",
+        description = "Read a document, or its draft. Pass offset and limit to read only one section; a document over 50 KB needs them. Lines are numbered; the number and the tab are not part of the text.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn read_document(&self, Parameters(p): Parameters<ReadDocument>) -> ToolResult {
@@ -918,6 +985,10 @@ impl Tools {
                 (meta, draft.content)
             }
         };
+        if p.offset.is_none() && p.limit.is_none() && content.len() > MAX_UNASKED_BYTES {
+            let path = meta["path"].as_str().unwrap_or_default();
+            return Err(too_large(path, &content));
+        }
         paged(meta, &content, p.offset, p.limit, true)
     }
 

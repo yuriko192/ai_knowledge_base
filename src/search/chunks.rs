@@ -150,6 +150,41 @@ pub fn anchors(raw: &str) -> Vec<Anchor> {
         .collect()
 }
 
+/// A heading with everything below it, including lower headings.
+#[derive(Debug, Clone)]
+pub struct Section {
+    pub level: u8,
+    pub title: String,
+    /// Counted from the first line of the file.
+    pub start_line: i64,
+    pub end_line: i64,
+    pub bytes: usize,
+}
+
+pub fn outline(raw: &str) -> Vec<Section> {
+    let (body, lines) = body_lines(raw);
+    let headings = headings(body);
+    headings
+        .iter()
+        .enumerate()
+        .map(|(index, heading)| {
+            let start = line_start(body, heading.start);
+            let end = headings[index + 1..]
+                .iter()
+                .find(|next| next.level <= heading.level)
+                .map_or(body.len(), |next| line_start(body, next.start));
+            let bytes = body[start..end.max(start)].trim_end().len();
+            Section {
+                level: heading.level,
+                title: heading.title.clone(),
+                start_line: lines.of(start),
+                end_line: lines.of(start + bytes),
+                bytes,
+            }
+        })
+        .collect()
+}
+
 pub fn split(raw: &str) -> Vec<Chunk> {
     let (body, lines) = body_lines(raw);
     let headings = headings(body);
