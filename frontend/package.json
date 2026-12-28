@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "pnpm run build:js && pnpm run build:mermaid && pnpm run build:css && pnpm run build:assets",
-    "build:assets": "mkdir -p ../static/dist && cp -R fonts icons ../static/dist/",
+    "build:assets": "mkdir -p ../static/dist && cp -R fonts icons logo.svg ../static/dist/",
     "build:js": "esbuild src/app.ts src/pages/*.ts --bundle --minify --target=es2022 --outdir=../static/dist --outbase=src",
     "build:mermaid": "esbuild src/mermaid.ts --bundle --minify --format=esm --target=es2022 --outfile=../static/dist/mermaid.js",
     "build:css": "sass styles/app.scss:../static/dist/app.css styles/pages:../static/dist/pages --style=compressed --no-source-map",

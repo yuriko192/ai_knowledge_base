@@ -233,7 +233,7 @@ fn render_topbar(error_count: usize, warning_count: usize, has_toc: bool) -> Mar
                     (icons::sidebar_toggle())
                 }
                 a href="/" class="brand" {
-                    span class="brand-mark" { "ak" }
+                    img class="brand-mark" src="/static/logo.svg" alt="" width="24" height="24";
                     span { "Cowrite" }
                 }
             }
@@ -508,6 +508,7 @@ fn render_document(
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { (ctx.page_title) " — Cowrite" }
                 script { (PreEscaped(INLINE_SCRIPT)) }
+                link rel="icon" type="image/svg+xml" href="/static/logo.svg";
                 link rel="stylesheet" href="/static/app.css";
                 @for href in &ctx.page_styles {
                     link rel="stylesheet" href=(href);

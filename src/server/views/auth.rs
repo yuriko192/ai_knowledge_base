@@ -12,6 +12,7 @@ fn small_page(title: &str, content: Markup) -> Markup {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { (title) " — Cowrite" }
+                link rel="icon" type="image/svg+xml" href="/static/logo.svg";
                 link rel="stylesheet" href="/static/app.css";
                 link rel="stylesheet" href="/static/pages/auth.css";
                 script src="/static/pages/login.js" defer {}
