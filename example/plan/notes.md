@@ -143,9 +143,12 @@ All documents are stored as `.md` files using **Confluence-Flavored Markdown**â€
 2. **Standard GFM (1:1 lossless mapping)**:
    - Headings, paragraphs, emphasis, bullet/numbered lists, task lists (`- [x]` <-> `<ac:task-list>`), fenced code blocks (mapped to Confluence `code` macro with language/title), links, simple tables, and images/attachments.
 3. **Structured Directives for Common Confluence Macros**:
-   - Panels (`info`, `note`, `warning`, `tip`, `success`): `:::info[Title] ... :::`
+   - Panels (`info`, `note`, `success`, `warning`, `error`, and `tip` for old pages): `:::info[Title] ... :::`. The names are those of the Confluence Cloud editor, not of the storage macros, where `note` is the yellow panel and `warning` the red one.
    - Expand/collapse blocks: `:::expand[Title] ... :::`
-   - Inline macros: status badges (`:status[APPROVED]{color=green}`), Jira issues (`:jira[KEY-123]`), table of contents (`::toc`).
+   - Inline macros: status badges (`:status[APPROVED]{color=green}`), Jira issues (`:jira[KEY-123]`), mentions (`:mention[@Name]{id=ACCOUNT_ID}`), table of contents (`::toc`, `::toc{maxLevel=3}`).
+   - Image captions use the Markdown title, and sizes follow the image: `![alt](path "Caption"){width=278 align=left}`.
+   - Link cards (`:card[https://...]`), dates (`:date[2026-12-28]`), columns (`:::columns`), synced blocks (`:::synced{id=...}`), and widths of tables, panels and code blocks. Underline, colors, and raised and lowered text use a few inline HTML tags.
+   - **Goal**: an imported Confluence page looks the same in this app as in Confluence. Everything visible on a page has a CFM syntax. The exact rules and the remaining differences are in the [Phase 8 spec](phase-8/spec.md).
    - Rendered with Confluence-like styling in the Web UI preview so local preview closely matches Confluence.
 4. **Lossless Escape Hatch for Complex / Unknown Confluence Markup**:
    - Complex tables (merged cells, cell shading) are preserved as raw HTML `<table>...</table>` blocks inside the `.md` file.
@@ -792,7 +795,7 @@ Implementation is broken into **14 incremental phases**, designed so **Phase 1 s
 | **Phase 5** | Auth, Request Signing & Vault Encryption | Single-user browser login, Argon2id vault encryption, encrypted Confluence credential settings, and per-request Ed25519 signing protecting all `/api/*` routes. |
 | **Phase 6** | Text & Hybrid Search | Web UI Search Bar with FTS5 keyword search, Ollama `sqlite-vec` semantic search and hybrid ranking (RRF), plus exact text search, with incremental re-indexing and offline backfill. |
 | **Phase 7** | MCP Server (Streamable HTTP) | Concurrent AI agents connect to `/mcp` for project/subproject creation & discovery, text and hybrid search, Live/Draft read/write with `expected_hash`, attachments, and historyâ€”all reviewable in the Web UI. |
-| **Phase 8** | Confluence-Flavored Markdown (CFM) Renderer | Web UI Live View and live editor preview render all CFM extensions (panels, expands, status/Jira/TOC macros, complex HTML tables, `confluence-xml` blocks) with Confluence-like styling. |
+| **Phase 8** | Confluence-Flavored Markdown (CFM) Renderer | Web UI Live View and live editor preview render all CFM extensions (panels, expands, status/Jira/mention/TOC macros, image captions, complex HTML tables, `confluence-xml` blocks) with Confluence-like styling. |
 | **Phase 8.5** | Mermaid Diagram Rendering | ` ```mermaid ` blocks render as diagrams in Web UI Live View and live editor preview, fully offline. |
 | **Phase 9** | Confluence Cloud Sync, Drift & Publishing | Lossless CFM <-> Storage XHTML sync, encrypted Live/Draft drift polling, Confluence Mode previews, 3-way diff, single-agent merge tokens, and Draft/Live publishing in the Web UI. |
 | **Phase 10** | Performance: Partial Page Rendering & Sidebar Refresh | Navigation re-renders only the page content; the sidebar loads separately and refreshes on rescan and after in-app changes. |
@@ -902,13 +905,14 @@ Implementation is broken into **14 incremental phases**, designed so **Phase 1 s
 
 ### Phase 8: Confluence-Flavored Markdown (CFM) Renderer
 **What it does:**
-- **Structured Confluence directives**: Extend the Rust Markdown renderer with Confluence-styled rendering for panel blocks (`:::info`, `:::note`, `:::warning`, `:::tip`, `:::success`) and collapsible `:::expand[Title] ... :::` blocks.
-- **Inline macros & TOC**: Render status badges (`:status[APPROVED]{color=green}`), Jira issue badges (`:jira[KEY-123]`), and auto-generated table of contents (`::toc`) derived from document headings.
+- **Structured Confluence directives**: Extend the Rust Markdown renderer with Confluence-styled rendering for panel blocks (`:::info`, `:::note`, `:::success`, `:::warning`, `:::error`, `:::tip`) and collapsible `:::expand[Title] ... :::` blocks.
+- **Inline macros & TOC**: Render status badges (`:status[APPROVED]{color=green}`), Jira issue badges (`:jira[KEY-123]`), mentions (`:mention[@Name]{id=ACCOUNT_ID}`), and auto-generated table of contents (`::toc`) derived from document headings. Show image titles as captions.
 - **Lossless fallback block rendering**: Render raw HTML complex `<table>` blocks (merged cells, cell shading) cleanly and display verbatim ` ```confluence-xml ` escape-hatch blocks as distinct styled cards in the preview.
 - **Consistent shared rendering**: Apply the CFM renderer uniformly across Local Live View and the Draft Editor's HTMX live preview (`POST /api/preview`, Phase 3), preserving the visible HTML-escaped comment rule (no hidden comments) and establishing the shared rendering pipeline reused by Confluence Mode (Phase 9).
+- **Same look as Confluence**: The rendered document uses the original Atlassian fonts and icons, which are included in the app, and the sizes and colors of a real page.
 
 **Milestone:**
-- Opening any CFM document in Local Live View or editing it in the Web UI preview renders panels, expand blocks, status badges, Jira links, TOC, complex HTML tables, `confluence-xml` blocks, and visible comment text with Confluence-like fidelity directly in the browser.
+- Opening any CFM document in Local Live View or editing it in the Web UI preview renders panels, expand blocks, status badges, Jira links, mentions, TOC, image captions, complex HTML tables, `confluence-xml` blocks, and visible comment text with Confluence-like fidelity directly in the browser.
 
 ---
 
@@ -926,7 +930,7 @@ Implementation is broken into **14 incremental phases**, designed so **Phase 1 s
 
 ### Phase 9: Confluence Cloud Sync, Drift & Publishing
 **What it does:**
-- **Lossless CFM <-> Confluence Storage XHTML converter**: Bidirectional conversion (`pulldown-cmark` + `quick-xml` / `scraper` / `html5ever`) supporting GFM, task lists, code macros, structured directives (`:::info`, `:::expand`, `:status`, `:jira`, `::toc`), raw HTML complex tables, verbatim `confluence-xml` blocks, and `<ac:image>` / `<ac:link>` `<ri:attachment>` mapping.
+- **Lossless CFM <-> Confluence Storage XHTML converter**: Bidirectional conversion (`pulldown-cmark` + `quick-xml` / `scraper` / `html5ever`) supporting GFM, task lists, code macros, structured directives (`:::info`, `:::expand`, `:status`, `:jira`, `:mention`, `::toc`), raw HTML complex tables, verbatim `confluence-xml` blocks, and `<ac:image>` / `<ac:link>` `<ri:attachment>` mapping.
 - **Single-page URL import & attachment sync**: Paste a Confluence Cloud page URL in the Web UI to fetch that single page and its Live/Draft attachments via REST API v2 (`/wiki/api/v2/pages/{id}`), write the page `title` and link metadata to frontmatter, and store AEAD-encrypted baselines in `confluence_pages` and remote attachments in `confluence_attachments`.
 - **Encrypted non-destructive drift polling**: Periodic (30-min) and manual checks fetch both Confluence Live (`?body-format=storage`) and Draft (`?get-draft=true&body-format=storage`) while unlocked, encrypt snapshots at rest, never auto-overwrite local `.md`, raise drift alerts in Web UI and MCP `read_document` metadata (never exposing remote body without a token), and keep local editing unblocked during drift.
 - **Search integration**: Add the `confluence_synced` filter to search and the `confluence_drift` flag to `search_knowledge` results.
@@ -936,6 +940,7 @@ Implementation is broken into **14 incremental phases**, designed so **Phase 1 s
 - **Exact error for a locked project (postponed from Phase 2)**: If a project has an unknown Confluence profile and a database error, requests name the profile warning instead of the database error ([Phase 2 review](phase-2/review.md), finding 1.4).
 
 **Milestone:**
+- The six test pages in `test-pages/` (not in Git, because they are internal) are imported by URL. Each looks the same in Local Live View and Preview as in Confluence, except for the differences listed in the [Phase 8 spec](phase-8/spec.md), section 1.0.
 - Directly from the Web UI, the user can import/link individual Confluence Cloud pages by URL, inspect encrypted remote Live and Draft previews in Confluence Mode, review drift alerts and 3-way diffs, resolve drift manually or mint/revoke a single-agent MCP merge token, and publish **Local Live** documents and attachments back to Confluence as Draft or Live with lossless format fidelity.
 
 ---
