@@ -1,4 +1,4 @@
-# AI Knowledge — Project Design Notes
+# Cowrite — Project Design Notes
 
 ## 1. Vision & Goals
 
@@ -17,7 +17,7 @@ A local-first knowledge and document management application built in **Rust** fo
 ## 2. Project Hierarchy & Storage Model
 
 ### 2.1 Single Data Directory Layout
-All configuration and project knowledge live inside a **single root directory** (configurable via CLI flag or env var, e.g., `AI_KNOWLEDGE_DIR`):
+All configuration and project knowledge live inside a **single root directory** (configurable via CLI flag or env var, e.g., `COWRITE_DIR`):
 
 ```text
 <data_dir>/
@@ -377,7 +377,7 @@ Semantic results below a minimum similarity are left out, so a query without any
 ### 7.1 Single Local-Network Rust Server
 ```text
 ┌──────────────────────────────────────────────────────────┐
-│        ai_knowledge (Single HTTP Server :6900)           │
+│          cowrite (Single HTTP Server :6900)              │
 │                                                          │
 │  ┌─────────────────────┐      ┌───────────────────────┐  │
 │  │  Web UI + REST API  │      │  MCP Server (HTTP)    │  │
@@ -407,7 +407,7 @@ Semantic results below a minimum similarity are left out, so a query without any
 └────────────────────┘
 ```
 
-**Installed server**: `make install` builds the release binary, copies it to `~/.local/bin`, and installs it as a background service: a launchd agent on macOS, a systemd user service on Linux. Its documents are in `~/ai_knowledge` by default, and an update keeps the chosen data directory. `ai_knowledge start` and `stop` also turn the start at login on and off. `ai_knowledge restart` and `logs` complete the set. `make mcp` adds the server to Claude Code for all projects of the user. The [Phase 7 spec](phase-7/spec.md) (section 12) has the details.
+**Installed server**: `make install` builds the release binary, copies it to `~/.local/bin`, and installs it as a background service: a launchd agent on macOS, a systemd user service on Linux. Its documents are in `~/cowrite` by default, and an update keeps the chosen data directory. `cowrite start` and `stop` also turn the start at login on and off. `cowrite restart` and `logs` complete the set. `make mcp` adds the server to Claude Code for all projects of the user. The [Phase 7 spec](phase-7/spec.md) (section 12) has the details.
 
 ### 7.2 MCP Server Surface (Streamable HTTP)
 Exposed on the local server as `POST /mcp`, per the Streamable HTTP transport of MCP 2026-07-28. There is no authentication. By default only programs on the computer of the server may connect; `server.mcp_access: network` opens it to any client that can reach the server. A request with an `Origin` header is rejected. Older protocol versions from 2024-11-05 on work too. The [Phase 7 spec](phase-7/spec.md) has the details: a tool names a project or document by ID or path, a new draft is named by its draft ID or path, the author defaults to the name of the client, `save_draft_to_live` takes `base_blob_hash`, `batch_update_documents` takes a list of edits per document, and results are text. The server is stateless: it issues no session IDs, and `GET` and `DELETE` return `405`.
@@ -901,7 +901,7 @@ Implementation is broken into **14 incremental phases**, designed so **Phase 1 s
 - **Readable tool errors**: Failed tools return `isError: true` with status number, code and next step in the text (section 7.2), and wait up to 1 second before `WRITE_IN_PROGRESS`.
 - **Attachment & history tools**: `list_attachments`, `read_attachment` (returning MCP image content for vision-capable agents), `add_attachment` (returning the upload URL, served at `PUT <mcp_path>/attachments/<project_id>/<draft_id>/<filename>`; drafts only), `get_document_history`, and `get_project_history`.
 - **Vault-locked compatibility**: Local project/subproject creation, discovery, read, and write MCP tools continue functioning cleanly even when the vault is locked.
-- **Installation & background service**: `make install`, the commands `ai_knowledge start`, `stop`, `restart` and `logs`, and `make mcp` to connect Claude Code (section 7.1), so that agents can always reach the server.
+- **Installation & background service**: `make install`, the commands `cowrite start`, `stop`, `restart` and `logs`, and `make mcp` to connect Claude Code (section 7.1), so that agents can always reach the server.
 
 **Milestone:**
 - Multiple AI agents connect concurrently over Streamable HTTP (`/mcp`) to create or discover projects/subprojects and documents, search them, inspect images, read and write Live documents or Drafts with strict `expected_hash` concurrency safety, and query history—while the user can review every agent edit (with `agent` attribution, side-by-side diffs and one-click revert) and every agent-created draft directly in the Web UI.

@@ -1,6 +1,6 @@
 .PHONY: help install install-bin install-service-Linux install-service-Darwin build build-frontend build-release typecheck serve run dev init status clean mcp
 
-MCP_NAME := ai-knowledge
+MCP_NAME := cowrite
 MCP_URL ?= http://127.0.0.1:6900/mcp
 
 DATA_DIR ?= ./example
@@ -9,8 +9,8 @@ PORT ?= 6901
 
 PREFIX ?= $(HOME)/.local
 OS := $(shell uname)
-PLIST = $(DESTDIR)$(HOME)/Library/Application Support/ai_knowledge/ai_knowledge.plist
-UNIT = $(DESTDIR)$(PREFIX)/share/systemd/user/ai_knowledge.service
+PLIST = $(DESTDIR)$(HOME)/Library/Application Support/cowrite/cowrite.plist
+UNIT = $(DESTDIR)$(PREFIX)/share/systemd/user/cowrite.service
 
 # An update must not move the server away from its documents.
 ifeq ($(origin INSTALL_DATA_DIR),undefined)
@@ -20,7 +20,7 @@ else
 INSTALL_DATA_DIR := $(shell sed -n 's|^ExecStart=.* --data-dir "\(.*\)"$$|\1|p' "$(UNIT)" 2>/dev/null)
 endif
 ifeq ($(INSTALL_DATA_DIR),)
-INSTALL_DATA_DIR := $(HOME)/ai_knowledge
+INSTALL_DATA_DIR := $(HOME)/cowrite
 endif
 endif
 DATA_PATH = $(if $(filter /%,$(INSTALL_DATA_DIR)),,$(CURDIR)/)$(INSTALL_DATA_DIR)
@@ -40,27 +40,27 @@ help: ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-16s %s\n", $$1, $$2}'
 
 # The server starts only when it was already running.
-install: install-service-$(OS) ## Install or update the ai_knowledge command and its service (override PREFIX, INSTALL_DATA_DIR)
+install: install-service-$(OS) ## Install or update the cowrite command and its service (override PREFIX, INSTALL_DATA_DIR)
 
 install-bin: build-release
 	mkdir -p "$(DESTDIR)$(PREFIX)/bin"
-	install -m 755 target/release/ai_knowledge "$(DESTDIR)$(PREFIX)/bin/ai_knowledge"
+	install -m 755 target/release/cowrite "$(DESTDIR)$(PREFIX)/bin/cowrite"
 
 install-service-Linux: install-bin
 	mkdir -p "$(DESTDIR)$(PREFIX)/share/systemd/user"
-	sed -e 's|@APP@|$(PREFIX)/bin/ai_knowledge|' -e 's|@DATA@|$(DATA_PATH)|' \
-		scripts/ai_knowledge.service > "$(UNIT)"
+	sed -e 's|@APP@|$(PREFIX)/bin/cowrite|' -e 's|@DATA@|$(DATA_PATH)|' \
+		scripts/cowrite.service > "$(UNIT)"
 	systemctl --user daemon-reload
-	if systemctl --user --quiet is-active ai_knowledge; then "$(PREFIX)/bin/ai_knowledge" restart; fi
+	if systemctl --user --quiet is-active cowrite; then "$(PREFIX)/bin/cowrite" restart; fi
 
 install-service-Darwin: install-bin
-	mkdir -p "$(DESTDIR)$(HOME)/Library/Application Support/ai_knowledge" "$(DESTDIR)$(HOME)/Library/Logs"
-	install -m 644 scripts/ai_knowledge.plist "$(PLIST)"
-	plutil -insert ProgramArguments.0 -string "$(PREFIX)/bin/ai_knowledge" "$(PLIST)"
+	mkdir -p "$(DESTDIR)$(HOME)/Library/Application Support/cowrite" "$(DESTDIR)$(HOME)/Library/Logs"
+	install -m 644 scripts/cowrite.plist "$(PLIST)"
+	plutil -insert ProgramArguments.0 -string "$(PREFIX)/bin/cowrite" "$(PLIST)"
 	plutil -insert ProgramArguments.3 -string "$(DATA_PATH)" "$(PLIST)"
-	plutil -replace StandardOutPath -string "$(HOME)/Library/Logs/ai_knowledge.log" "$(PLIST)"
-	plutil -replace StandardErrorPath -string "$(HOME)/Library/Logs/ai_knowledge.log" "$(PLIST)"
-	if launchctl print "gui/$$(id -u)/ai_knowledge" 2>/dev/null | grep -q 'pid = '; then "$(PREFIX)/bin/ai_knowledge" restart; fi
+	plutil -replace StandardOutPath -string "$(HOME)/Library/Logs/cowrite.log" "$(PLIST)"
+	plutil -replace StandardErrorPath -string "$(HOME)/Library/Logs/cowrite.log" "$(PLIST)"
+	if launchctl print "gui/$$(id -u)/cowrite" 2>/dev/null | grep -q 'pid = '; then "$(PREFIX)/bin/cowrite" restart; fi
 
 mcp: ## Add the MCP server to Claude Code, or update its address (override MCP_URL)
 	@command -v claude >/dev/null || { echo 'Claude Code is not installed.'; exit 1; }

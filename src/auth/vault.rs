@@ -16,6 +16,7 @@ use crate::{
 pub const MIN_PASSWORD_CHARS: usize = 12;
 pub const MAX_PASSWORD_BYTES: usize = 1024;
 
+// The former name of the app. Existing vaults cannot be decrypted with another value.
 const VAULT_KEY_AAD: &[&str] = &["ai_knowledge:v1:vault_key"];
 const PREFIX: &str = "enc:v1:";
 const KDF: &str = "argon2id";

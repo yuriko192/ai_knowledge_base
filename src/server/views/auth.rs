@@ -11,7 +11,7 @@ fn small_page(title: &str, content: Markup) -> Markup {
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
-                title { (title) " — AI Knowledge" }
+                title { (title) " — Cowrite" }
                 link rel="stylesheet" href="/static/app.css";
                 link rel="stylesheet" href="/static/pages/auth.css";
                 script src="/static/pages/login.js" defer {}

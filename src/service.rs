@@ -1,4 +1,4 @@
-//! Runs `ai_knowledge serve` in the background, as a launchd agent or a systemd user service.
+//! Runs `cowrite serve` in the background, as a launchd agent or a systemd user service.
 use std::{
     io,
     os::unix::process::CommandExt,
@@ -8,9 +8,9 @@ use std::{
     time::Duration,
 };
 
-use ai_knowledge::{EngineError, Result};
+use cowrite::{EngineError, Result};
 
-const NAME: &str = "ai_knowledge";
+const NAME: &str = "cowrite";
 const MACOS: bool = cfg!(target_os = "macos");
 
 #[derive(Debug, Clone, Copy)]
@@ -60,7 +60,7 @@ fn start() -> Result<()> {
     // A server that cannot start, such as with a port that is in use, exits within this time.
     sleep(Duration::from_secs(1));
     if !is_running()? {
-        return Err(failed("the server did not start, see `ai_knowledge logs`"));
+        return Err(failed("the server did not start, see `cowrite logs`"));
     }
     println!("Started");
     Ok(())
@@ -169,7 +169,7 @@ fn installed_plist() -> Result<PathBuf> {
     let path = home()?.join(format!("Library/Application Support/{NAME}/{NAME}.plist"));
     if !path.exists() {
         return Err(failed(
-            "the service is not installed, run `make install` in the folder of ai_knowledge",
+            "the service is not installed, run `make install` in the folder of cowrite",
         ));
     }
     Ok(path)

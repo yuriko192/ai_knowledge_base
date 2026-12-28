@@ -1,4 +1,4 @@
-# AI Knowledge
+# Cowrite
 
 A local-first knowledge and document management server built in **Rust** for both **humans** and **AI agents** to store, search, review, and update project documentation.
 
@@ -7,7 +7,7 @@ A local-first knowledge and document management server built in **Rust** for bot
 ## Key Features
 
 - **Single Local-Network Server**: Runs as one Rust binary (`http://<LAN>:6900`) serving both a **Web UI** (`/`, `/api/*`, powered by `maud` + HTMX v2 + embedded TS/SCSS bundles with zero runtime Node/CDN dependencies) and a stateless **Streamable HTTP MCP Server** (`/mcp`) for concurrent AI agent connections.
-- **Files First, Rebuildable Index**: Documents live as plain `.md` files on disk inside a single configurable data directory (`AI_KNOWLEDGE_DIR`), backed by an isolated local-only per-project SQLite database (`knowledge.db`) whose document index can be rebuilt from disk without affecting other projects. Version history and unpublished drafts exist only in this database, so back it up and do not delete it by hand.
+- **Files First, Rebuildable Index**: Documents live as plain `.md` files on disk inside a single configurable data directory (`COWRITE_DIR`), backed by an isolated local-only per-project SQLite database (`knowledge.db`) whose document index can be rebuilt from disk without affecting other projects. Version history and unpublished drafts exist only in this database, so back it up and do not delete it by hand.
 - **Confluence-Flavored Markdown (CFM)**: Standard GFM + YAML frontmatter + Confluence directives (`:::info`, `:::expand`, `:status`, `:jira`, `::toc`) + lossless HTML/XML escape hatches, with all comment text rendered visibly and script-content warnings for unsafe markup.
 - **Direct Agent Edits with Full Auditability**: Supports both **Live** and **Draft** editing (with **Code Only**, **Side by Side**, and **Preview** editor modes), inline document renaming, a **Move File popup** (project selector + navigable directory picker) for moving documents within a project (preserving document ID) or across projects (add-then-delete), `_assets/` attachment management, two-layer concurrency control for live documents (`expected_hash` optimistic locking + non-blocking per-file locks), and a **BLAKE3 content-addressed Merkle DAG** with project history, side-by-side diffs, and one-click commit or file revert.
 - **Shared Draft Editing**: The user and AI agents can edit the same draft at the same time. The CodeMirror 6 editor and the server exchange small versioned changes (operational transformation), so agent edits appear in the open editor without overwriting the user's text. Both can save a draft to live.
@@ -20,7 +20,7 @@ A local-first knowledge and document management server built in **Rust** for bot
 
 ```text
 ┌──────────────────────────────────────────────────────────┐
-│        ai_knowledge (Single HTTP Server :6900)           │
+│          cowrite (Single HTTP Server :6900)              │
 │                                                          │
 │  ┌─────────────────────┐      ┌───────────────────────┐  │
 │  │  Web UI + REST API  │      │  MCP Server (HTTP)    │  │
@@ -56,23 +56,23 @@ You need Rust and pnpm.
 
 ```sh
 make install
-ai_knowledge start
+cowrite start
 ```
 
 `make install` installs the frontend dependencies, builds the release binary, copies it to `~/.local/bin`, and installs a launchd agent on macOS or a systemd user service on Linux. Run it again to update. It restarts the server only when the server was already running. `~/.local/bin` has to be in your `PATH`.
 
 ```sh
-ai_knowledge start      # start the server in the background, and at every login
-ai_knowledge stop       # stop it, and no longer start it at login
-ai_knowledge restart    # stop it and start it again
-ai_knowledge logs       # show its last messages. Add -f to follow them
+cowrite start      # start the server in the background, and at every login
+cowrite stop       # stop it, and no longer start it at login
+cowrite restart    # stop it and start it again
+cowrite logs       # show its last messages. Add -f to follow them
 ```
 
 These commands control only the installed server, not one from `make run`. They work on macOS and Linux.
 
-The installed server keeps its documents in `~/ai_knowledge` and listens where `config.yaml` there says, `0.0.0.0:6900` by default. Open `http://127.0.0.1:6900` and choose a password right after the first start, because others on your network can reach the page too.
+The installed server keeps its documents in `~/cowrite` and listens where `config.yaml` there says, `0.0.0.0:6900` by default. Open `http://127.0.0.1:6900` and choose a password right after the first start, because others on your network can reach the page too.
 
-Use `make install INSTALL_DATA_DIR=/some/path` for another data directory. Later updates keep it. Use `PREFIX=/some/path` to install elsewhere, and pass it again when you update. For `ai_knowledge status` on the installed data, set `AI_KNOWLEDGE_DIR` to the same directory.
+Use `make install INSTALL_DATA_DIR=/some/path` for another data directory. Later updates keep it. Use `PREFIX=/some/path` to install elsewhere, and pass it again when you update. For `cowrite status` on the installed data, set `COWRITE_DIR` to the same directory.
 
 To work on the code, `make run` builds and runs the server in the terminal, with the data in [`example/`](example/), on port 6901.
 
@@ -97,7 +97,7 @@ In Docker, connections come from the address of the bridge, so `network` is need
 
 ## Data Directory Layout
 
-All global settings and project knowledge live under a single root directory (`--data-dir` / `AI_KNOWLEDGE_DIR`, defaulting to `./data`). In this repository, `make` uses [`example/`](example/), which holds the project's own plans:
+All global settings and project knowledge live under a single root directory (`--data-dir` / `COWRITE_DIR`, defaulting to `./data`). In this repository, `make` uses [`example/`](example/), which holds the project's own plans:
 
 ```text
 <data_dir>/

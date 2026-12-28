@@ -351,7 +351,7 @@ If the user typed after the agent read the draft, `save_draft_to_live` fails wit
 - **History and commit page**: the name of the agent is shown next to the label **Agent**. Today it is only a tooltip.
 - **Document page**: the banner for a draft adds who changed it last: `Draft available, last change 5 minutes ago by claude-code`. For the user, no name is shown.
 - **Project page**: a new section **Drafts by Agents** lists every draft of the project, including its subprojects, that an agent changed last, with path, agent and time. Each entry opens the editor. Today, the list of documents shows only drafts of new documents, so the user would have to open every document to find the others. Without such drafts, the section is not shown.
-- **Settings**: a new section **Agents (MCP)** with the address, who can connect (`This computer only` or `Everyone in the network`), how to change it, and a command to copy: `claude mcp add --transport http ai-knowledge http://127.0.0.1:6900/mcp`
+- **Settings**: a new section **Agents (MCP)** with the address, who can connect (`This computer only` or `Everyone in the network`), how to change it, and a command to copy: `claude mcp add --transport http cowrite http://127.0.0.1:6900/mcp`
 
 Names and summaries come from agents and are shown as text. `maud` escapes them.
 
@@ -376,7 +376,7 @@ Names and summaries come from agents and are shown as text. `maud` escapes them.
 | `src/error.rs` | `TEXT_NOT_FOUND`, `TEXT_NOT_UNIQUE`, `MCP_LOCAL_ONLY` |
 | `src/server/views/{history,document,project,settings}.rs` | Section 8 |
 | `src/service.rs`, `src/main.rs` | New: `start`, `stop`, `restart` and `logs` (section 12.2) |
-| `scripts/ai_knowledge.plist`, `scripts/ai_knowledge.service` | New: templates for launchd and systemd |
+| `scripts/cowrite.plist`, `scripts/cowrite.service` | New: templates for launchd and systemd |
 | `Makefile` | `install` and `mcp` (sections 12.1 and 12.3) |
 
 Every tool has annotations, which clients use when they ask the user for permission: `readOnlyHint` for all tools that list, read or search, `openWorldHint: false` for all, and `destructiveHint: true` only for `delete_document` and `batch_update_documents`. The others need an explicit `false`, because the default of MCP is `true`.
@@ -471,10 +471,10 @@ Check these against a running server with a throwaway data directory. Following 
 10. **Build**
     - `cargo test`, `cargo clippy`, `pnpm typecheck`, `pnpm test` and `pnpm build` pass.
 11. **Installation** (macOS and Linux)
-    - After `make install` and `ai_knowledge start`, the server runs and also starts at the next login. After `ai_knowledge stop`, it does neither.
+    - After `make install` and `cowrite start`, the server runs and also starts at the next login. After `cowrite stop`, it does neither.
     - A second `make install` keeps the data directory, and restarts the server only if it was running.
-    - If the port is in use, `ai_knowledge start` reports an error, and the server is not started again and again.
-    - `make mcp` can run twice, and Claude Code then has one `ai-knowledge` server with the new address.
+    - If the port is in use, `cowrite start` reports an error, and the server is not started again and again.
+    - `make mcp` can run twice, and Claude Code then has one `cowrite` server with the new address.
 
 ---
 
@@ -488,7 +488,7 @@ Installs the frontend dependencies, builds the release binary, copies it to `<PR
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `PREFIX` | `~/.local` | Where the binary goes, and the systemd unit on Linux |
-| `INSTALL_DATA_DIR` | `~/ai_knowledge` | The data directory of the installed server |
+| `INSTALL_DATA_DIR` | `~/cowrite` | The data directory of the installed server |
 
 - **An update keeps the data directory.** Without `INSTALL_DATA_DIR`, it is read from the installed service, so that an update never moves the server away from its documents.
 - **It does not start the server**, except to restart one that was already running.
@@ -496,16 +496,16 @@ Installs the frontend dependencies, builds the release binary, copies it to `<PR
 ### 12.2 Commands
 | Command | Effect |
 | --- | --- |
-| `ai_knowledge start` | Starts the service, now and at every login |
-| `ai_knowledge stop` | Stops it, and no longer starts it at login |
-| `ai_knowledge restart` | Stops and starts it. Whether it starts at login does not change. |
-| `ai_knowledge logs [-f]` | Shows the last 100 lines. `-f` follows them. |
+| `cowrite start` | Starts the service, now and at every login |
+| `cowrite stop` | Stops it, and no longer starts it at login |
+| `cowrite restart` | Stops and starts it. Whether it starts at login does not change. |
+| `cowrite logs [-f]` | Shows the last 100 lines. `-f` follows them. |
 
 - They control only the installed service, not a server from `make run`, and ignore `--data-dir`.
 - `start` waits one second and reports an error if the server has already ended, for example because the port is in use.
-- **macOS**: launchd starts everything in `~/Library/LaunchAgents` at login. The plist is therefore kept in `~/Library/Application Support/ai_knowledge/`, and `start` adds a link to it, which `stop` removes. The log is `~/Library/Logs/ai_knowledge.log`.
+- **macOS**: launchd starts everything in `~/Library/LaunchAgents` at login. The plist is therefore kept in `~/Library/Application Support/cowrite/`, and `start` adds a link to it, which `stop` removes. The log is `~/Library/Logs/cowrite.log`.
 - **Linux**: `systemctl --user` starts, stops, enables and disables the unit. The log is in the journal.
 - **After a crash**, the server is started again. It is not if it ended by itself because it could not start, because another try does not help.
 
 ### 12.3 `make mcp`
-Adds the server to Claude Code with `--scope user`, so for all projects of the user. It removes an existing entry `ai-knowledge` first, so running it again updates the address. `MCP_URL` replaces the default `http://127.0.0.1:6900/mcp`. The command on the settings page (section 8) has no scope, so it adds the server only to the current project.
+Adds the server to Claude Code with `--scope user`, so for all projects of the user. It removes an existing entry `cowrite` first, so running it again updates the address. `MCP_URL` replaces the default `http://127.0.0.1:6900/mcp`. The command on the settings page (section 8) has no scope, so it adds the server only to the current project.

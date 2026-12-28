@@ -41,6 +41,7 @@ pub struct ProfileView {
 
 /// Includes `base_url`, so that changing it cannot send a saved token elsewhere.
 fn aad<'a>(name: &'a str, base_url: &'a str, field: &'a str) -> [&'a str; 4] {
+    // The former name of the app. Saved credentials cannot be decrypted with another value.
     ["ai_knowledge:v1:confluence", name, base_url, field]
 }
 

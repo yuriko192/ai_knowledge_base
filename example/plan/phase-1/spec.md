@@ -7,12 +7,12 @@
 
 ## 1. Objective & Scope
 
-Phase 1 delivers the foundational Rust codebase and **working base Web UI** for `ai_knowledge`: a single Axum HTTP binary with `<data_dir>` configuration and discovery, clear file-level diagnostics for manual troubleshooting, per-project SQLite initialization (`project_parameters`, `subprojects`, `documents`), live Markdown (`.md`) CRUD with frontmatter parsing, standard GFM rendering (with visible comment text), and a Maud + HTMX Web UI for managing projects, subprojects, and live documents directly in the browser.
+Phase 1 delivers the foundational Rust codebase and **working base Web UI** for `cowrite`: a single Axum HTTP binary with `<data_dir>` configuration and discovery, clear file-level diagnostics for manual troubleshooting, per-project SQLite initialization (`project_parameters`, `subprojects`, `documents`), live Markdown (`.md`) CRUD with frontmatter parsing, standard GFM rendering (with visible comment text), and a Maud + HTMX Web UI for managing projects, subprojects, and live documents directly in the browser.
 
 Shipping the base Web UI in Phase 1 establishes the visual shell used to review and test every subsequent phase (Phases 2–13) directly through the browser.
 
 ### 1.1 In Scope (Phase 1)
-- **Rust project scaffold**: Single Cargo package (`ai_knowledge`) exposing a reusable core library crate (`src/lib.rs`) and CLI/server binary (`src/main.rs`).
+- **Rust project scaffold**: Single Cargo package (`cowrite`) exposing a reusable core library crate (`src/lib.rs`) and CLI/server binary (`src/main.rs`).
 - **Global & per-project YAML configuration**: Parsing, validation, defaults, and atomic write-and-rename persistence for `<data_dir>/config.yaml` and `<data_dir>/<project>/config.yaml` (preserving optional future `auth`, `embeddings`, and `confluence` blocks).
 - **Project & subproject discovery + manual-recovery diagnostics**: Scanning `<data_dir>/`, recursively syncing all non-hidden, non-`_assets/` subdirectories into `subprojects`, and detecting broken states (missing/invalid `config.yaml`, unknown Confluence profile ref, missing configured subproject folder, corrupted or unavailable `knowledge.db`) with exact **affected file/directory paths** and **error messages** so the user can fix them manually on disk (plus a manual rescan trigger).
 - **Per-project SQLite (`<project>/knowledge.db`)**: WAL-mode connection setup and an incremental versioned migration runner creating **Phase 1 tables only** (`schema_version = 2`: `project_parameters`, `subprojects`, `documents`).
@@ -52,7 +52,7 @@ Shipping the base Web UI in Phase 1 establishes the visual shell used to review 
 >
 > Phase 3 adds `history/`, `draft/`, `attachment/` and more. See [Phase 3, section 12](../phase-3/spec.md).
 ```text
-ai_knowledge/
+cowrite/
 ├── Cargo.toml
 ├── frontend/
 │   ├── package.json            # pnpm scripts: build, dev (parallel watch), typecheck
@@ -151,7 +151,7 @@ ai_knowledge/
 ### 2.3 CLI Interface & Configuration Precedence
 Data directory resolution precedence:
 1. `--data-dir <PATH>` CLI flag
-2. `AI_KNOWLEDGE_DIR` environment variable
+2. `COWRITE_DIR` environment variable
 3. Default: `./data` (resolved to an absolute path at startup)
 
 Server bind address precedence:
@@ -160,15 +160,15 @@ Server bind address precedence:
 3. Defaults: `0.0.0.0` and `6900`
 
 Subcommands:
-- `ai_knowledge serve [--data-dir <PATH>] [--host <HOST>] [--port <PORT>]` *(default if no subcommand is given)*:
+- `cowrite serve [--data-dir <PATH>] [--host <HOST>] [--port <PORT>]` *(default if no subcommand is given)*:
   - Ensures `<data_dir>` and root `config.yaml` exist (creating defaults on first run).
   - Runs project discovery and startup reconciliation for all healthy projects.
   - Starts the Axum HTTP server serving the Web UI and `/api/*`, logging the bound URL, and handles graceful shutdown on `SIGINT`/`SIGTERM`.
-- `ai_knowledge init [--data-dir <PATH>]`:
+- `cowrite init [--data-dir <PATH>]`:
   - Creates `<data_dir>` and writes a default root `config.yaml` if absent (idempotent; fails cleanly if `config.yaml` already exists and is invalid, succeeds without overwriting if valid).
-- `ai_knowledge status [--data-dir <PATH>] [--json]`:
+- `cowrite status [--data-dir <PATH>] [--json]`:
   - Runs discovery and prints discovered projects, subprojects, document counts, and any health issues with exact affected file/directory paths and error messages.
-- `ai_knowledge start`, `stop`, `restart` and `logs [-f]` *(Phase 7)*:
+- `cowrite start`, `stop`, `restart` and `logs [-f]` *(Phase 7)*:
   - Control the installed background service ([Phase 7 spec](../phase-7/spec.md), section 12). They ignore `--data-dir`.
 
 ---
@@ -557,7 +557,7 @@ pub struct AppState {
 `{project_id}` and `{subproject_id}` in URLs are UUIDs (sections 4.2 and 5.4). A project slug or folder path in their place returns `404`.
 
 1. **Shared App Shell (`views/layout.rs`)**:
-   - **Top Bar**: Sidebar toggle, app branding (`AI Knowledge`), health badge (showing total error/warning counts when non-zero), and a **"Rescan"** button (`POST /api/system/projects/refresh`).
+   - **Top Bar**: Sidebar toggle, app branding (`Cowrite`), health badge (showing total error/warning counts when non-zero), and a **"Rescan"** button (`POST /api/system/projects/refresh`).
    - **Breadcrumbs**: Shown above the page title, not in the top bar. They link to the project, then to every parent subproject by display name, and end with the current page (`Project / Subproject / ... / file.md / Edit`). The New Document page shows the subproject it was opened from.
    - **Request errors**: An error from a form is shown inside that form. Any other error (such as a failed **Delete** or **Rescan**) is shown as a toast (Phase 2 spec, section 4.5). An unreachable server shows "Could not reach the server."
    - **Project Health & Error Banner**: Automatically rendered whenever any project has `Error` or `Warning` diagnostics. Lists every issue with:
@@ -668,12 +668,12 @@ pub struct AppState {
 Phase 1 is complete when all criteria below are verified end-to-end:
 
 1. **Bootstrap & Config**:
-   - Running `ai_knowledge init` or `ai_knowledge serve` on an empty `<data_dir>` creates a valid default root `config.yaml` via atomic write-and-rename.
+   - Running `cowrite init` or `cowrite serve` on an empty `<data_dir>` creates a valid default root `config.yaml` via atomic write-and-rename.
    - Invalid root `config.yaml` aborts startup with a clear error naming the file path and validation/parse failure.
    - Optional `auth`, `embeddings`, and `confluence` blocks in root `config.yaml` (and optional `embeddings` in per-project `config.yaml`) round-trip cleanly without data loss.
 2. **Project/Subproject Discovery & Manual-Recovery Diagnostics**:
    - Valid projects load with nested subprojects synced into `subprojects`; `_assets/` and hidden folders (`.git`, `.jj`) are never treated as subprojects.
-   - Missing `<project>/config.yaml`, invalid `<project>/config.yaml`, unknown `default_confluence_profile`, missing configured subproject folder, corrupted `knowledge.db`, and unavailable `knowledge.db` each surface their exact `HealthIssueCode`, **affected file/directory path**, and **exact error message** in `ai_knowledge status`, `GET /api/system/projects`, and the Web UI Project Health banner.
+   - Missing `<project>/config.yaml`, invalid `<project>/config.yaml`, unknown `default_confluence_profile`, missing configured subproject folder, corrupted `knowledge.db`, and unavailable `knowledge.db` each surface their exact `HealthIssueCode`, **affected file/directory path**, and **exact error message** in `cowrite status`, `GET /api/system/projects`, and the Web UI Project Health banner.
    - A corrupted/unreadable `knowledge.db` (or fatal project config error) locks **only that affected project** from loading (`503 PROJECT_UNHEALTHY`); the server starts normally and all other healthy projects remain fully accessible and editable.
    - A corrupted/unreadable `global.db` stops the application with exit code 6 and an error that names the file.
    - Fixing a broken file/folder/DB manually on disk and clicking **Rescan** (or calling `POST /api/system/projects/refresh`) clears the diagnostic and loads the project cleanly.
@@ -697,4 +697,4 @@ Phase 1 is complete when all criteria below are verified end-to-end:
    - Users can create projects and nested subprojects, edit `<project>/config.yaml`, browse the sidebar tree, view standard GFM-rendered documents in Local Live View, and edit/create live `.md` files switching cleanly between **Code Only**, **Side by Side**, and **Preview** modes with HTMX live preview (`POST /api/preview`).
    - Comment syntax (e.g., `<!-- comment -->`) is HTML-escaped and rendered visibly in both Local Live View and editor preview (never hidden); active script content outside code blocks (`<script>`, inline event handlers like `onerror=`, or `javascript:` links) is neutralized/escaped **and** displays a visible Script Warning Banner in both Local Live View and `POST /api/preview` (without false positives inside fenced/inline code blocks).
 7. **Server Lifecycle**:
-   - `ai_knowledge serve` binds `host:port`, responds to `GET /health` and Web UI / `/api/*` routes, and shuts down cleanly on `SIGINT`/`SIGTERM`.
+   - `cowrite serve` binds `host:port`, responds to `GET /health` and Web UI / `/api/*` routes, and shuts down cleanly on `SIGINT`/`SIGTERM`.

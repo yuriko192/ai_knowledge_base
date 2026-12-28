@@ -36,44 +36,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ai_knowledge"
-version = "0.1.0"
-dependencies = [
- "argon2",
- "axum",
- "base64 0.22.1",
- "blake3",
- "chacha20poly1305",
- "clap",
- "diffy",
- "ed25519-dalek",
- "getrandom",
- "jiff 0.2.46",
- "maud",
- "notify",
- "pulldown-cmark",
- "regex",
- "reqwest",
- "rmcp",
- "rusqlite",
- "rust-embed",
- "serde",
- "serde-saphyr",
- "serde_json",
- "sha2",
- "sqlite-vec",
- "tempfile",
- "thiserror",
- "tokio",
- "tokio-stream",
- "tracing",
- "tracing-subscriber",
- "uuid",
- "zeroize",
- "zstd",
-]
-
-[[package]]
 name = "anstream"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -416,6 +378,44 @@ name = "core_detect"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
+
+[[package]]
+name = "cowrite"
+version = "0.1.0"
+dependencies = [
+ "argon2",
+ "axum",
+ "base64 0.22.1",
+ "blake3",
+ "chacha20poly1305",
+ "clap",
+ "diffy",
+ "ed25519-dalek",
+ "getrandom",
+ "jiff 0.2.46",
+ "maud",
+ "notify",
+ "pulldown-cmark",
+ "regex",
+ "reqwest",
+ "rmcp",
+ "rusqlite",
+ "rust-embed",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "sha2",
+ "sqlite-vec",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-stream",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "zeroize",
+ "zstd",
+]
 
 [[package]]
 name = "cpufeatures"

@@ -234,7 +234,7 @@ fn render_topbar(error_count: usize, warning_count: usize, has_toc: bool) -> Mar
                 }
                 a href="/" class="brand" {
                     span class="brand-mark" { "ak" }
-                    span { "AI Knowledge" }
+                    span { "Cowrite" }
                 }
             }
             button type="button" class="search-field" data-search-open {
@@ -506,7 +506,7 @@ fn render_document(
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
-                title { (ctx.page_title) " — AI Knowledge" }
+                title { (ctx.page_title) " — Cowrite" }
                 script { (PreEscaped(INLINE_SCRIPT)) }
                 link rel="stylesheet" href="/static/app.css";
                 @for href in &ctx.page_styles {

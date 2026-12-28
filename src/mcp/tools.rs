@@ -37,7 +37,7 @@ use crate::{
 };
 
 const INSTRUCTIONS: &str = "\
-AI Knowledge holds the project documentation of the user as Markdown documents. Start with \
+Cowrite holds the project documentation of the user as Markdown documents. Start with \
 search_knowledge. Use grep_documents for exact text, then read_document.
 
 Read only the lines you need: pass the line of a match to read_document as offset, with a limit. \
@@ -1502,10 +1502,7 @@ impl Tools {
 impl ServerHandler for Tools {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new(
-                "ai-knowledge",
-                env!("CARGO_PKG_VERSION"),
-            ))
+            .with_server_info(Implementation::new("cowrite", env!("CARGO_PKG_VERSION")))
             .with_instructions(INSTRUCTIONS)
     }
 

@@ -70,7 +70,7 @@ fn render_agents(agents: &AgentAccess) -> Markup {
                 " or " code { "network" } " in " code { "config.yaml" } "."
             }
             p { "Connect Claude Code:" }
-            pre { code { "claude mcp add --transport http ai-knowledge " (agents.url) } }
+            pre { code { "claude mcp add --transport http cowrite " (agents.url) } }
         }
     }
 }

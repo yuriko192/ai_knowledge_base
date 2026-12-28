@@ -16,7 +16,7 @@ stop_server() {
 restart_server() {
     cargo build || return
     stop_server
-    target/debug/ai_knowledge serve "$@" &
+    target/debug/cowrite serve "$@" &
     pid=$!
 }
 

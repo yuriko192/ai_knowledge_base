@@ -105,7 +105,7 @@ pub struct HealthIssue {
 
 Discovery stops at the first fatal issue, so a repaired project can show another one. For example, a folder can get its `config.yaml` and then report a corrupted database.
 
-**No manual steps**: an issue shows only what is wrong and its buttons. The message says exactly what the problem is, so the "Manual fix" line is removed from the banner, the project error page and `ai_knowledge status`. The only exception is `DatabaseUnavailable`, which has no button and where removing the file would lose a healthy database:
+**No manual steps**: an issue shows only what is wrong and its buttons. The message says exactly what the problem is, so the "Manual fix" line is removed from the banner, the project error page and `cowrite status`. The only exception is `DatabaseUnavailable`, which has no button and where removing the file would lose a healthy database:
 
 ```text
 The database may be healthy, so do not remove it. Fix the cause, then click Rescan.
@@ -314,7 +314,7 @@ The project error page would show the same issues and buttons twice, once in the
 ```
 
 - **HTMX response**: `HX-Redirect: /projects/{project_id}` after a rebuild, because the current page may use an ID that no longer exists. `HX-Refresh: true` for the other actions. After a failure the page does not reload, because the reload would remove the toast. Some reasons exist only there: no permission, a full disk, a database that is still in use, and the backup path after a failed rollback.
-- `GET /api/system/projects` and `ai_knowledge status --json` include the new `actions` field.
+- `GET /api/system/projects` and `cowrite status --json` include the new `actions` field.
 
 ### 4.3 Errors
 | Variant | Code | HTTP | CLI exit code |

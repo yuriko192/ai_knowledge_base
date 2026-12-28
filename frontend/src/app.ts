@@ -15,6 +15,7 @@ window.akKeepOpen = keepOpen;
 window.akDrawDiagrams = drawDiagrams;
 initHtmxSigning();
 
+// The former name of the app, kept so that browsers keep their settings.
 const SIDEBAR_COLLAPSED_KEY = "ai_knowledge_sidebar_collapsed";
 const SIDEBAR_TREE_COLLAPSED_KEY = "ai_knowledge_sidebar_tree_collapsed";
 const TOC_COLLAPSED_KEY = "ai_knowledge_toc_collapsed";

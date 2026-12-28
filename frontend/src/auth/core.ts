@@ -66,6 +66,7 @@ async function transaction<T>(mode: IDBTransactionMode, run: (store: IDBObjectSt
   let database: IDBDatabase;
   try {
     database = await new Promise((resolve, reject) => {
+      // The former name of the app, kept so that signed-in browsers keep their key.
       const open = indexedDB.open("ai_knowledge_auth", 1);
       open.onupgradeneeded = () => open.result.createObjectStore(STORE);
       open.onsuccess = () => resolve(open.result);

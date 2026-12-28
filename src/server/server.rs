@@ -228,8 +228,8 @@ pub async fn run_server(engine: Arc<KnowledgeEngine>, host: &str, port: u16) -> 
         port: local_addr.port(),
     });
 
-    tracing::info!(url = %format!("http://{local_addr}"), "ai_knowledge server listening");
-    println!("ai_knowledge listening on http://{local_addr}");
+    tracing::info!(url = %format!("http://{local_addr}"), "cowrite server listening");
+    println!("cowrite listening on http://{local_addr}");
 
     let app = app.into_make_service_with_connect_info::<SocketAddr>();
     axum::serve(listener, app)
@@ -240,7 +240,7 @@ pub async fn run_server(engine: Arc<KnowledgeEngine>, host: &str, port: u16) -> 
         })
         .await?;
 
-    tracing::info!("ai_knowledge server shut down cleanly");
+    tracing::info!("cowrite server shut down cleanly");
     Ok(())
 }
 
@@ -2566,7 +2566,7 @@ mod tests {
 
         let settings = s.get("/settings").await.body;
         let command = format!(
-            "claude mcp add --transport http ai-knowledge http://{}/mcp",
+            "claude mcp add --transport http cowrite http://{}/mcp",
             s.local_host()
         );
         assert!(settings.contains(&command), "{settings}");
