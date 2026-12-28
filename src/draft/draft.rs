@@ -85,6 +85,11 @@ pub fn of_document(conn: &Connection, document_id: &str) -> Result<Option<Draft>
     find_by(conn, "document_id", document_id)
 }
 
+/// The draft of a new document at this path.
+pub fn new_at(conn: &Connection, rel_path: &str) -> Result<Option<Draft>> {
+    Ok(find_by(conn, "rel_path", rel_path)?.filter(|d| d.document_id.is_none()))
+}
+
 /// Whether the document is locked by a draft that contains a change.
 pub fn has_changes(conn: &Connection, document_id: &str) -> Result<bool> {
     Ok(of_document(conn, document_id)?.is_some_and(|d| d.version >= 1))
@@ -108,6 +113,8 @@ pub struct DraftSummary {
     pub draft_id: String,
     pub document_id: Option<String>,
     pub rel_path: String,
+    pub updated_by_type: String,
+    pub updated_by_name: String,
     pub updated_at: String,
 }
 
@@ -121,7 +128,8 @@ impl DraftSummary {
 pub fn list_visible_summaries(conn: &Connection) -> Result<Vec<DraftSummary>> {
     let drafts = conn
         .prepare(
-            "SELECT draft_id, document_id, rel_path, updated_at FROM document_drafts
+            "SELECT draft_id, document_id, rel_path, updated_by_type, updated_by_name, updated_at
+             FROM document_drafts
              WHERE version >= 1 OR document_id IS NULL
              ORDER BY rel_path",
         )?
@@ -130,7 +138,9 @@ pub fn list_visible_summaries(conn: &Connection) -> Result<Vec<DraftSummary>> {
                 draft_id: row.get(0)?,
                 document_id: row.get(1)?,
                 rel_path: row.get(2)?,
-                updated_at: row.get(3)?,
+                updated_by_type: row.get(3)?,
+                updated_by_name: row.get(4)?,
+                updated_at: row.get(5)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -283,10 +293,14 @@ pub fn create_new(
     config: &ProjectConfig,
     conn: &mut Connection,
     rel: &RelPath,
+    content: &str,
+    author: &CommitInfo,
 ) -> Result<Draft> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     check_new_path(project_root, &tx, rel, None)?;
-    let mut draft = blank(rel.as_str().to_string(), String::new());
+    let mut draft = blank(rel.as_str().to_string(), editor_text(content));
+    draft.updated_by_type = author.author_type.as_str().to_string();
+    draft.updated_by_name = author.author_name.clone();
     if let Some(parent) = rel.parent() {
         // The folder may not exist yet. The row is added when the document is saved.
         let known: Option<String> = tx
@@ -309,12 +323,13 @@ pub fn create_new(
     Ok(draft)
 }
 
-/// Applies the changes of an editor if it knows the current version.
+/// Applies the changes of an editor or an agent if it knows the current version.
 pub fn apply_changes(
     conn: &mut Connection,
     draft_id: &str,
     version: i64,
     changes: &[Value],
+    author: &CommitInfo,
 ) -> Result<Draft> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut draft = get(&tx, draft_id)?;
@@ -330,14 +345,19 @@ pub fn apply_changes(
     }
     draft.draft_hash = hash_bytes(draft.content.as_bytes());
     draft.updated_at = utc_now_rfc3339();
+    draft.updated_by_type = author.author_type.as_str().to_string();
+    draft.updated_by_name = author.author_name.clone();
     tx.execute(
-        "UPDATE document_drafts SET content = ?1, draft_hash = ?2, version = ?3, updated_at = ?4
-         WHERE draft_id = ?5",
+        "UPDATE document_drafts SET content = ?1, draft_hash = ?2, version = ?3, updated_at = ?4,
+             updated_by_type = ?5, updated_by_name = ?6
+         WHERE draft_id = ?7",
         params![
             draft.content,
             draft.draft_hash,
             draft.version,
             draft.updated_at,
+            draft.updated_by_type,
+            draft.updated_by_name,
             draft_id
         ],
     )?;

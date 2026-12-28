@@ -1,6 +1,7 @@
 use maud::{Markup, html};
 
 use crate::{
+    config::McpAccess,
     engine::{Credentials, IndexStatus, ProfileView},
     server::views::search::render_status,
 };
@@ -48,10 +49,37 @@ fn profile_row(profile: &ProfileView) -> Markup {
     }
 }
 
+/// How an agent reaches the server.
+pub struct AgentAccess {
+    pub url: String,
+    pub access: McpAccess,
+}
+
+fn render_agents(agents: &AgentAccess) -> Markup {
+    let who = match agents.access {
+        McpAccess::Local => "This computer only",
+        McpAccess::Network => "Everyone in the network",
+    };
+    html! {
+        section class="card settings-card" {
+            h2 { "Agents (MCP)" }
+            p { "Address: " code class="mono" { (agents.url) } }
+            p { "Who can connect: " strong { (who) } }
+            small {
+                "To change this, set " code { "server.mcp_access" } " to " code { "local" }
+                " or " code { "network" } " in " code { "config.yaml" } "."
+            }
+            p { "Connect Claude Code:" }
+            pre { code { "claude mcp add --transport http ai-knowledge " (agents.url) } }
+        }
+    }
+}
+
 pub fn render_settings(
     profiles: &[ProfileView],
     ollama_url: &str,
     search: &[IndexStatus],
+    agents: &AgentAccess,
 ) -> Markup {
     html! {
         h1 { "Settings" }
@@ -82,6 +110,7 @@ pub fn render_settings(
             }
             (render_status(search))
         }
+        (render_agents(agents))
         section class="card settings-card" {
             h2 { "Confluence Profiles" }
             @if profiles.is_empty() {

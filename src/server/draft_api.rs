@@ -12,10 +12,10 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
-use tokio_stream::{StreamExt, wrappers::ReceiverStream};
+use tokio_stream::{Stream, StreamExt, wrappers::ReceiverStream};
 
 use crate::{
-    attachment::MAX_ATTACHMENT_BYTES,
+    attachment::{Attachment, MAX_ATTACHMENT_BYTES},
     engine::SaveRequest,
     error::{EngineError, Result},
     history::{CommitChange, CommitFilter, diff},
@@ -405,6 +405,45 @@ fn multipart_error(err: MultipartError) -> EngineError {
     EngineError::InvalidConfig(format!("invalid upload: {err}"))
 }
 
+/// Writes a file that arrives to a temporary file in `folder`.
+pub(crate) async fn receive_upload<E>(
+    folder: &std::path::Path,
+    mut chunks: impl Stream<Item = std::result::Result<Bytes, E>> + Unpin,
+    failed: impl Fn(E) -> EngineError,
+) -> Result<tempfile::NamedTempFile> {
+    // Hidden until the whole file has arrived, and removed if it does not.
+    let upload = tempfile::Builder::new()
+        .prefix(".upload-")
+        .tempfile_in(folder)
+        .map_err(|e| EngineError::io_path(folder.display().to_string(), e))?;
+    let mut file = tokio::fs::File::from_std(upload.reopen()?);
+    let mut size = 0u64;
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk.map_err(&failed)?;
+        size += chunk.len() as u64;
+        if size > MAX_ATTACHMENT_BYTES {
+            return Err(EngineError::AttachmentTooLarge(
+                MAX_ATTACHMENT_BYTES / (1024 * 1024),
+            ));
+        }
+        file.write_all(&chunk).await?;
+    }
+    file.flush().await?;
+    Ok(upload)
+}
+
+pub(crate) fn uploaded(added: &Attachment, markdown: &str) -> Response {
+    let body = json!({
+        "id": added.id,
+        "rel_path": added.rel_path,
+        "size_bytes": added.size_bytes,
+        "mime_type": added.mime_type,
+        "blob_hash": added.blob_hash,
+        "markdown": markdown,
+    });
+    (StatusCode::CREATED, Json(body)).into_response()
+}
+
 pub async fn upload_attachment(
     State(state): State<AppState>,
     Path((project_id, draft_id)): Path<(String, String)>,
@@ -412,41 +451,16 @@ pub async fn upload_attachment(
 ) -> Result<Response> {
     let slug = slug_of(&state, &project_id).await?;
     let folder = state.engine.upload_folder(&slug, &draft_id).await?;
-    while let Some(mut field) = multipart.next_field().await.map_err(multipart_error)? {
+    while let Some(field) = multipart.next_field().await.map_err(multipart_error)? {
         let Some(filename) = field.file_name().map(str::to_string) else {
             continue;
         };
-        // Hidden until the whole file has arrived, and removed if it does not.
-        let upload = tempfile::Builder::new()
-            .prefix(".upload-")
-            .tempfile_in(&folder)
-            .map_err(|e| EngineError::io_path(folder.display().to_string(), e))?;
-        let mut file = tokio::fs::File::from_std(upload.reopen()?);
-        let mut size = 0u64;
-        while let Some(chunk) = field.chunk().await.map_err(multipart_error)? {
-            size += chunk.len() as u64;
-            if size > MAX_ATTACHMENT_BYTES {
-                return Err(EngineError::AttachmentTooLarge(
-                    MAX_ATTACHMENT_BYTES / 1024 / 1024,
-                ));
-            }
-            file.write_all(&chunk).await?;
-        }
-        file.flush().await?;
-        drop(file);
+        let upload = receive_upload(&folder, field, multipart_error).await?;
         let (added, markdown) = state
             .engine
             .add_attachment(&slug, &draft_id, &filename, upload)
             .await?;
-        let body = json!({
-            "id": added.id,
-            "rel_path": added.rel_path,
-            "size_bytes": added.size_bytes,
-            "mime_type": added.mime_type,
-            "blob_hash": added.blob_hash,
-            "markdown": markdown,
-        });
-        return Ok((StatusCode::CREATED, Json(body)).into_response());
+        return Ok(uploaded(&added, &markdown));
     }
     Err(EngineError::InvalidConfig("the upload has no file".into()))
 }

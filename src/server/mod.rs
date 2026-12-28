@@ -1,10 +1,10 @@
 mod api;
 mod assets;
 mod auth_api;
-mod draft_api;
-mod guard;
+pub(crate) mod draft_api;
+pub(crate) mod guard;
 mod history_pages;
-mod links;
+pub(crate) mod links;
 mod pages;
 mod search_api;
 mod server;

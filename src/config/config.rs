@@ -44,6 +44,20 @@ pub struct ServerConfig {
 
     #[serde(default = "default_mcp_path")]
     pub mcp_path: String,
+
+    #[serde(default)]
+    pub mcp_access: McpAccess,
+}
+
+/// Who may connect to the MCP endpoint.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum McpAccess {
+    /// Only programs on the computer of the server.
+    #[default]
+    Local,
+    /// Everyone who can reach the server.
+    Network,
 }
 
 impl Default for ServerConfig {
@@ -52,8 +66,36 @@ impl Default for ServerConfig {
             host: default_host(),
             port: default_port(),
             mcp_path: default_mcp_path(),
+            mcp_access: McpAccess::default(),
         }
     }
+}
+
+/// The path is mounted beside the pages, so it must not be a pattern or hide one of them.
+fn check_mcp_path(path: &str) -> std::result::Result<(), &'static str> {
+    const TAKEN: [&str; 7] = [
+        "api", "static", "health", "setup", "login", "settings", "projects",
+    ];
+    let parts = path.strip_prefix('/').ok_or("must start with '/'")?;
+    let valid = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
+    if !parts.split('/').all(valid) {
+        return Err(
+            "may only contain parts of letters, digits, '-' and '_', without '/' at the end",
+        );
+    }
+    if parts
+        .split('/')
+        .next()
+        .is_some_and(|first| TAKEN.contains(&first))
+    {
+        return Err("starts with a part that the app already uses");
+    }
+    Ok(())
 }
 
 fn default_host() -> String {
@@ -164,9 +206,9 @@ impl RootConfig {
                 "{file}: server.port must be in 1..=65535"
             )));
         }
-        if !self.server.mcp_path.starts_with('/') {
+        if let Err(reason) = check_mcp_path(mcp_path) {
             return Err(EngineError::InvalidConfig(format!(
-                "{file}: server.mcp_path '{mcp_path}' must start with '/'"
+                "{file}: server.mcp_path '{mcp_path}' {reason}"
             )));
         }
         if self.confluence.poll_interval_seconds == 0 {
@@ -343,12 +385,57 @@ mod tests {
         assert_eq!(cfg.server.host, "0.0.0.0");
         assert_eq!(cfg.server.port, 6900);
         assert_eq!(cfg.server.mcp_path, "/mcp");
+        assert_eq!(cfg.server.mcp_access, McpAccess::Local);
         assert!(cfg.auth.is_none());
         assert_eq!(cfg.embeddings.provider, "ollama");
         assert_eq!(cfg.embeddings.base_url, "http://127.0.0.1:11434");
         assert_eq!(cfg.embeddings.model, "embeddinggemma:300m");
         assert_eq!(cfg.confluence.poll_interval_seconds, 1800);
         assert!(cfg.confluence.profiles.is_empty());
+    }
+
+    #[test]
+    fn agents_from_the_network_need_a_setting() {
+        let access = |value: &str| load(&format!("server:\n  mcp_access: {value}\n"));
+        assert_eq!(
+            access("network").unwrap().server.mcp_access,
+            McpAccess::Network
+        );
+        assert_eq!(access("local").unwrap().server.mcp_access, McpAccess::Local);
+        assert!(access("everyone").is_err());
+    }
+
+    #[test]
+    fn the_agent_path_cannot_be_a_pattern_or_hide_a_page() {
+        let load_path = |path: &str| load(&format!("server:\n  mcp_path: \"{path}\"\n"));
+        for path in ["/mcp", "/a/b-c_1", "/apis", "/x/projects"] {
+            assert_eq!(load_path(path).unwrap().server.mcp_path, path);
+        }
+        for path in [
+            "",
+            "/",
+            "mcp",
+            "/mcp/",
+            "//mcp",
+            "/a//b",
+            "/{x}",
+            "/a/{*b}",
+            "/:x",
+            "/a b",
+            "/ü",
+            "/a.b",
+            "/api",
+            "/static",
+            "/health",
+            "/setup",
+            "/login",
+            "/settings",
+            "/projects",
+            "/projects/x",
+        ] {
+            let err = load_path(path).unwrap_err().to_string();
+            assert!(err.contains("server.mcp_path"), "{path}: {err}");
+        }
     }
 
     #[test]

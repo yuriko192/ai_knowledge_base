@@ -49,6 +49,14 @@ impl CommitInfo {
         }
     }
 
+    pub fn agent(name: impl Into<String>, summary: impl Into<String>) -> Self {
+        Self {
+            author_type: AuthorType::Agent,
+            author_name: name.into(),
+            summary: summary.into(),
+        }
+    }
+
     pub fn external() -> Self {
         Self {
             author_type: AuthorType::ExternalFs,

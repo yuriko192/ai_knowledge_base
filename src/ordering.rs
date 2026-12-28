@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 use crate::{
     config::write_bytes_atomic,
@@ -129,21 +129,39 @@ pub fn with_folder_order(text: &str, parent: Option<&str>, entries: &[ProjectEnt
 /// Follows a document that moved from `old` to `new` (`None` when it left the project).
 /// It keeps its position only within the same folder. Returns `None` if nothing changes.
 pub fn with_document_moved(text: &str, old: &str, new: Option<&str>) -> Option<String> {
-    if new == Some(old) || !text.lines().any(|line| item_path(line) == Some(old)) {
-        return None;
-    }
-    let renamed_to = new.filter(|path| parent_of(path) == parent_of(old));
+    with_documents_moved(text, &[(old, new)])
+}
+
+/// Like `with_document_moved`, for moves that happen at once. Documents that trade names in a
+/// circle leave the places as they are, because every name stays in use.
+pub fn with_documents_moved(text: &str, moves: &[(&str, Option<&str>)]) -> Option<String> {
+    let targets: BTreeMap<&str, Option<&str>> = moves.iter().copied().collect();
+    let in_circle = |old: &str| {
+        let mut at = old;
+        (0..targets.len()).any(|_| {
+            let Some(next) = targets.get(at).copied().flatten() else {
+                return false;
+            };
+            at = next;
+            at == old
+        })
+    };
+    let mut changed = false;
     let lines: Vec<String> = text
         .lines()
         .filter_map(|line| {
-            if item_path(line) == Some(old) {
-                renamed_to.map(|path| format!("- {path}"))
-            } else {
-                Some(line.to_string())
-            }
+            let moved = item_path(line)
+                .and_then(|path| targets.get_key_value(path))
+                .filter(|(old, _)| !in_circle(old));
+            let Some((old, new)) = moved else {
+                return Some(line.to_string());
+            };
+            changed = true;
+            new.filter(|path| parent_of(path) == parent_of(old))
+                .map(|path| format!("- {path}"))
         })
         .collect();
-    Some(join_lines(&lines))
+    changed.then(|| join_lines(&lines))
 }
 
 /// Drops the entry of a deleted subproject and everything inside it. Returns `None` if nothing

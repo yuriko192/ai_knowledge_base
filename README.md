@@ -2,7 +2,7 @@
 
 A local-first knowledge and document management server built in **Rust** for both **humans** and **AI agents** to store, search, review, and update project documentation.
 
-> **Project Status:** Phases 1 to 6 are implemented, and more automated tests are planned. The full system design is documented in [`notes.md`](example/plan/notes.md), and Phase 1 is specified in [`plan/phase-1/spec.md`](example/plan/phase-1/spec.md).
+> **Project Status:** Phases 1 to 7 are implemented, and more automated tests are planned. The full system design is documented in [`notes.md`](example/plan/notes.md), and Phase 1 is specified in [`plan/phase-1/spec.md`](example/plan/phase-1/spec.md).
 
 ## Key Features
 
@@ -14,7 +14,7 @@ A local-first knowledge and document management server built in **Rust** for bot
 - **Text & Hybrid Search**: Exact text search in live documents for agents (`grep_documents`), plus ranked search that combines SQLite **FTS5** (BM25) full-text search and semantic vector search (**`sqlite-vec`** + local **Ollama** `embeddinggemma:300m`) ranked with Reciprocal Rank Fusion (RRF), with automatic offline backfill.
 - **Confluence Cloud Bi-Directional Sync**: Manual single-page URL import, periodic encrypted non-destructive drift polling (Live & Draft), 3-way diffs, scoped single-agent revocable merge tokens for assisted merges, and human-triggered Draft/Live publishing.
 - **Customizable Web UI Themes**: Built-in Light, Dark, and System themes plus user-defined CSS-token themes stored in `<data_dir>/themes/` with a live Web UI Theme Editor, YAML import/export, and zero-FOUC switching.
-- **Security-First LAN Design**: Single-user password login with Argon2id + AEAD envelope encryption for Confluence credentials, cached remote snapshots, and merge tokens, plus split-key browser **Ed25519 request signing** protecting every `/api/*` call. `/mcp` has no authentication by design: any client that can reach the server can read and change local documents through it, but it cannot publish to Confluence, and it exposes remote Confluence content only with a merge token from the Web UI.
+- **Security-First LAN Design**: Single-user password login with Argon2id + AEAD envelope encryption for Confluence credentials, cached remote snapshots, and merge tokens, plus split-key browser **Ed25519 request signing** protecting every `/api/*` call. `/mcp` has no authentication by design. By default only programs on the computer of the server can connect; with `mcp_access: network`, any client that can reach the server can use `/mcp` to read and change local documents. Through it, an agent cannot publish to Confluence, and it exposes remote Confluence content only with a merge token from the Web UI.
 
 ## Architecture
 
@@ -49,6 +49,51 @@ A local-first knowledge and document management server built in **Rust** for bot
 │ • proj/(sub/)*.md  │
 └────────────────────┘
 ```
+
+## Install
+
+You need Rust and pnpm.
+
+```sh
+make install
+ai_knowledge start
+```
+
+`make install` installs the frontend dependencies, builds the release binary, copies it to `~/.local/bin`, and installs a launchd agent on macOS or a systemd user service on Linux. Run it again to update. It restarts the server only when the server was already running. `~/.local/bin` has to be in your `PATH`.
+
+```sh
+ai_knowledge start      # start the server in the background, and at every login
+ai_knowledge stop       # stop it, and no longer start it at login
+ai_knowledge restart    # stop it and start it again
+ai_knowledge logs       # show its last messages. Add -f to follow them
+```
+
+These commands control only the installed server, not one from `make run`. They work on macOS and Linux.
+
+The installed server keeps its documents in `~/ai_knowledge` and listens where `config.yaml` there says, `0.0.0.0:6900` by default. Open `http://127.0.0.1:6900` and choose a password right after the first start, because others on your network can reach the page too.
+
+Use `make install INSTALL_DATA_DIR=/some/path` for another data directory. Later updates keep it. Use `PREFIX=/some/path` to install elsewhere, and pass it again when you update. For `ai_knowledge status` on the installed data, set `AI_KNOWLEDGE_DIR` to the same directory.
+
+To work on the code, `make run` builds and runs the server in the terminal, with the data in [`example/`](example/), on port 6901.
+
+## Connecting an Agent
+
+The server offers its tools at `/mcp`. To add it to Claude Code, for all your projects:
+
+```sh
+make mcp
+```
+
+Run it again to update the address. Use `make mcp MCP_URL=http://127.0.0.1:6901/mcp` for another one, such as the server of `make run`.
+
+Settings in the root `config.yaml`:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `server.mcp_path` | `/mcp` | Where the endpoint is. A change needs a restart. |
+| `server.mcp_access` | `local` | `local`: only programs on the computer of the server. `network`: any client that can reach the server, without a password. |
+
+In Docker, connections come from the address of the bridge, so `network` is needed there. The page **Settings** shows the address and who can connect.
 
 ## Data Directory Layout
 
@@ -103,7 +148,7 @@ Development is organized into 13 incremental phases so the base Web UI ships in 
 | **Phase 4** | Live File Watcher (`external_fs` commits & rename detection) | [`plan/phase-4/spec.md`](example/plan/phase-4/spec.md) — Implemented |
 | **Phase 5** | Auth, Request Signing & Vault Encryption | [`plan/phase-5/spec.md`](example/plan/phase-5/spec.md) — Implemented |
 | **Phase 6** | Text & Hybrid Search (FTS5 + Ollama `sqlite-vec` + RRF) | [`plan/phase-6/spec.md`](example/plan/phase-6/spec.md) — Implemented |
-| **Phase 7** | MCP Server (Streamable HTTP `/mcp`) | Planned |
+| **Phase 7** | MCP Server (Streamable HTTP `/mcp`) | [`plan/phase-7/spec.md`](example/plan/phase-7/spec.md) — Implemented |
 | **Phase 8** | Confluence-Flavored Markdown (CFM) Renderer | Planned |
 | **Phase 9** | Confluence Cloud Sync, Drift & Publishing | Planned |
 | **Phase 10** | Performance: Partial Page Rendering & Sidebar Refresh | Planned |
@@ -120,6 +165,7 @@ Development is organized into 13 incremental phases so the base Web UI ships in 
 - [`plan/phase-4/spec.md`](example/plan/phase-4/spec.md) — Phase 4 specification (file watcher and live pages).
 - [`plan/phase-5/spec.md`](example/plan/phase-5/spec.md) — Phase 5 specification (password, signed requests, and vault encryption).
 - [`plan/phase-6/spec.md`](example/plan/phase-6/spec.md) — Phase 6 specification (keyword, semantic, and exact text search).
+- [`plan/phase-7/spec.md`](example/plan/phase-7/spec.md) — Phase 7 specification (MCP server for agents, installation, and background service).
 
 ## License
 

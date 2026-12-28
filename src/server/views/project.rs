@@ -277,9 +277,48 @@ pub fn render_project_overview(
         }
 
         (render_contents_section(summary, None, docs, drafts_of(webpage, project_id), &new_doc_href))
+        (render_agent_drafts(project_id, drafts_of(webpage, project_id)))
     };
 
     render_webpage(webpage, content)
+}
+
+/// The list of documents shows only drafts of new documents, so the others would be hard to find.
+fn render_agent_drafts(project_id: &str, drafts: &[DraftSummary]) -> Markup {
+    let by_agents: Vec<&DraftSummary> = drafts
+        .iter()
+        .filter(|d| d.updated_by_type == "agent")
+        .collect();
+    html! {
+        @if !by_agents.is_empty() {
+            section class="card" {
+                h2 { "Drafts by Agents" }
+                table class="data-table" {
+                    thead {
+                        tr { th { "Path" } th { "Agent" } th { "Last Update" } }
+                    }
+                    tbody {
+                        @for draft in by_agents {
+                            @let href = format!("/projects/{project_id}/drafts/{}/edit", draft.draft_id);
+                            tr class="clickable-row" data-href=(href) {
+                                td { a class="mono" href=(href) { (draft.rel_path) } }
+                                td { (draft.updated_by_name) }
+                                td {
+                                    time
+                                        data-relative-time
+                                        datetime=(draft.updated_at)
+                                        title=(draft.updated_at)
+                                    {
+                                        (draft.updated_at)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// The documents and subprojects inside a folder, at any depth.

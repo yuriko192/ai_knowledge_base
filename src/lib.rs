@@ -9,6 +9,7 @@ pub mod engine;
 pub mod error;
 pub mod history;
 pub mod markdown;
+mod mcp;
 pub mod ordering;
 pub mod path;
 pub mod search;

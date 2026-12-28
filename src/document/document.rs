@@ -11,6 +11,7 @@ use crate::{
     db::{try_write, utc_now_rfc3339},
     document::{
         changes::{self, Change, Extra, apply},
+        edit::{self, Edit},
         frontmatter::{
             compute_blob_hash, has_frontmatter_field, normalize_newlines, parse_frontmatter,
             set_frontmatter_field,
@@ -360,20 +361,20 @@ fn write_result(record: DocumentRecord, changed: bool) -> DocumentWriteResult {
     }
 }
 
-/// Runs one change as a user and returns the document.
+/// Runs one change and returns the document.
 fn apply_one(
     project_root: &Path,
     conn: &mut Connection,
     config: &ProjectConfig,
     change: Change,
-    summary: &str,
+    info: &CommitInfo,
 ) -> Result<(DocumentRecord, bool)> {
     let applied = apply(
         project_root,
         config,
         conn,
         vec![change],
-        &CommitInfo::user(summary),
+        info,
         Extra::default(),
     )?;
     let record = applied
@@ -390,13 +391,14 @@ pub fn create_document(
     config: &ProjectConfig,
     raw_rel_path: &str,
     content: &str,
+    info: &CommitInfo,
 ) -> Result<DocumentWriteResult> {
     let change = Change::Create {
         rel_path: RelPath::parse_doc(raw_rel_path)?,
         content: content.to_string(),
         id: None,
     };
-    let (record, changed) = apply_one(project_root, conn, config, change, "")?;
+    let (record, changed) = apply_one(project_root, conn, config, change, info)?;
     Ok(write_result(record, changed))
 }
 
@@ -406,13 +408,13 @@ pub fn update_document(
     config: &ProjectConfig,
     doc_ref: &str,
     content: &str,
-    summary: &str,
+    info: &CommitInfo,
 ) -> Result<DocumentWriteResult> {
     let change = Change::Update {
         document_id: resolve_document_row(conn, doc_ref)?.id,
         content: content.to_string(),
     };
-    let (record, changed) = apply_one(project_root, conn, config, change, summary)?;
+    let (record, changed) = apply_one(project_root, conn, config, change, info)?;
     Ok(write_result(record, changed))
 }
 
@@ -460,13 +462,14 @@ pub fn rename_document(
         Some((dir, _)) => format!("{dir}/{stem}.md"),
         None => format!("{stem}.md"),
     };
-    relocate_document(
+    let change = relocation(project_root, conn, &record, &new_rel_path, Some(title), &[])?;
+    relocate(
         project_root,
         conn,
         config,
         record,
-        &new_rel_path,
-        Some(title),
+        change,
+        &CommitInfo::user(""),
     )
 }
 
@@ -476,25 +479,43 @@ pub fn move_document(
     config: &ProjectConfig,
     doc_ref: &str,
     new_raw_rel_path: &str,
+    info: &CommitInfo,
 ) -> Result<DocumentRecord> {
     let record = resolve_document_row(conn, doc_ref)?;
-    relocate_document(project_root, conn, config, record, new_raw_rel_path, None)
+    let change = relocation(project_root, conn, &record, new_raw_rel_path, None, &[])?;
+    relocate(project_root, conn, config, record, change, info)
 }
 
-fn relocate_document(
+fn relocate(
     project_root: &Path,
     conn: &mut Connection,
     config: &ProjectConfig,
     record: DocumentRecord,
+    change: Option<Change>,
+    info: &CommitInfo,
+) -> Result<DocumentRecord> {
+    match change {
+        Some(change) => Ok(apply_one(project_root, conn, config, change, info)?.0),
+        None => Ok(record),
+    }
+}
+
+/// The change that moves or retitles a document, after `edits` to its text. `None` if nothing
+/// would change.
+pub fn relocation(
+    project_root: &Path,
+    conn: &Connection,
+    record: &DocumentRecord,
     new_raw_rel_path: &str,
     new_title: Option<&str>,
-) -> Result<DocumentRecord> {
+    edits: &[Edit],
+) -> Result<Option<Change>> {
     let old_rel = RelPath::parse(&record.rel_path)?;
     let new_rel = RelPath::parse_doc(new_raw_rel_path)?;
     let same_path = old_rel == new_rel;
 
-    if same_path && new_title.is_none() {
-        return Ok(record);
+    if same_path && new_title.is_none() && edits.is_empty() {
+        return Ok(None);
     }
 
     if crate::draft::has_changes(conn, &record.id)? {
@@ -507,7 +528,7 @@ fn relocate_document(
     let original = std::fs::read_to_string(&old_path)
         .map_err(|e| EngineError::io_path(old_path.display().to_string(), e))?;
     let normalized = normalize_newlines(&original);
-    let mut content = normalized.clone();
+    let mut content = edit::apply_all(&normalized, edits, &record.rel_path)?;
     if let Some(title) = new_title
         && (has_frontmatter_field(&original, "title") || new_rel.file_stem() != title)
     {
@@ -515,12 +536,12 @@ fn relocate_document(
         if parse_frontmatter(&content, &new_rel).title.as_deref() != Some(title) {
             return Err(EngineError::InvalidFrontmatter {
                 field: "title",
-                path: record.rel_path,
+                path: record.rel_path.clone(),
             });
         }
     }
     if same_path && content == normalized {
-        return Ok(record);
+        return Ok(None);
     }
     content = attachment::links::rewrite(
         &content,
@@ -528,12 +549,18 @@ fn relocate_document(
         new_rel.as_str(),
         &BTreeMap::new(),
     );
-    let change = Change::Move {
-        document_id: record.id,
-        new_rel_path: new_rel,
-        content,
-    };
-    Ok(apply_one(project_root, conn, config, change, "")?.0)
+    Ok(Some(if same_path {
+        Change::Update {
+            document_id: record.id.clone(),
+            content,
+        }
+    } else {
+        Change::Move {
+            document_id: record.id.clone(),
+            new_rel_path: new_rel,
+            content,
+        }
+    }))
 }
 
 pub fn delete_document(
@@ -541,9 +568,10 @@ pub fn delete_document(
     conn: &mut Connection,
     config: &ProjectConfig,
     doc_ref: &str,
+    info: &CommitInfo,
 ) -> Result<DocumentRecord> {
     let change = Change::Delete {
         document_id: resolve_document_row(conn, doc_ref)?.id,
     };
-    Ok(apply_one(project_root, conn, config, change, "")?.0)
+    Ok(apply_one(project_root, conn, config, change, info)?.0)
 }

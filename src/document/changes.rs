@@ -4,6 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::Write,
     path::{Path, PathBuf},
+    sync::{Arc, OnceLock},
 };
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -66,6 +67,8 @@ pub struct Extra {
     pub release: BTreeSet<String>,
     /// Drafts that a revert removes. They do not block the changes.
     pub discard_drafts: BTreeSet<String>,
+    /// Gets the position of the change whose path was refused, so that an error can name it.
+    pub refused: Arc<OnceLock<usize>>,
 }
 
 pub struct Applied {
@@ -245,7 +248,7 @@ fn check_paths(
     conn: &Connection,
     current: &BTreeMap<String, DocumentRecord>,
     planned: &[Planned],
-    saved_draft: Option<&str>,
+    extra: &Extra,
 ) -> Result<()> {
     let vacated: Vec<PathBuf> = planned
         .iter()
@@ -261,14 +264,14 @@ fn check_paths(
         .filter_map(|p| p.old.as_ref().or(p.new.as_ref()))
         .map(|d| d.id.as_str())
         .collect();
-    let mut taken: BTreeSet<&str> = current
+    let mut taken: BTreeSet<String> = current
         .values()
         .filter(|d| !changed_ids.contains(d.id.as_str()))
-        .map(|d| d.rel_path.as_str())
+        .map(|d| d.rel_path.clone())
         .collect();
 
-    for p in planned {
-        let Some(new) = &p.new else { continue };
+    let mut check = |p: &Planned| -> Result<()> {
+        let Some(new) = &p.new else { return Ok(()) };
         let target = root.join(&new.rel_path);
         ensure_within_root(root, &target)?;
         let moved = p
@@ -285,19 +288,19 @@ fn check_paths(
             let draft: Option<String> = conn
                 .query_row(
                     "SELECT draft_id FROM document_drafts
-                     WHERE rel_path = ?1 AND document_id IS NULL",
+                         WHERE rel_path = ?1 AND document_id IS NULL",
                     [&new.rel_path],
                     |row| row.get(0),
                 )
                 .optional()?;
-            if draft.is_some_and(|id| saved_draft != Some(id.as_str())) {
+            if draft.is_some_and(|id| extra.saved_draft.as_deref() != Some(id.as_str())) {
                 return Err(EngineError::AlreadyExists(format!(
                     "a draft of a new document already uses '{}'",
                     new.rel_path
                 )));
             }
         }
-        if !taken.insert(&new.rel_path) {
+        if !taken.insert(new.rel_path.clone()) {
             let mut err = EngineError::already_exists_in(root, &new.rel_path);
             if !target.exists()
                 && let EngineError::AlreadyExists(message) = &mut err
@@ -306,6 +309,12 @@ fn check_paths(
             }
             return Err(err);
         }
+        Ok(())
+    };
+    for (index, p) in planned.iter().enumerate() {
+        check(p).inspect_err(|_| {
+            let _ = extra.refused.set(index);
+        })?;
     }
     Ok(())
 }
@@ -461,7 +470,7 @@ fn apply_in(
     for change in changes {
         planned.push(plan(tx, &current, change, &extra, &now)?);
     }
-    check_paths(root, tx, &current, &planned, extra.saved_draft.as_deref())?;
+    check_paths(root, tx, &current, &planned, &extra)?;
 
     // Every temporary file is written before the first live file changes.
     let mut writes = Vec::new();

@@ -1,7 +1,10 @@
+mod service;
+
 use std::{path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
 
 use ai_knowledge::{KnowledgeEngine, ProjectHealth, run_server};
 use clap::{Parser, Subcommand};
+use service::Action;
 use tracing_subscriber::{EnvFilter, fmt};
 
 #[derive(Debug, Parser)]
@@ -44,6 +47,18 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Start the installed service, now and at every login
+    Start,
+    /// Stop the installed service, and no longer start it at login
+    Stop,
+    /// Stop the installed service and start it again
+    Restart,
+    /// Show the last messages of the installed service
+    Logs {
+        /// Keep showing new messages
+        #[arg(short, long)]
+        follow: bool,
+    },
 }
 
 fn init_tracing() {
@@ -81,6 +96,10 @@ async fn run() -> ExitCode {
         Commands::Init => run_init(cli.data_dir),
         Commands::Status { json } => run_status(cli.data_dir, json).await,
         Commands::Serve { host, port } => run_serve(cli.data_dir, host, port).await,
+        Commands::Start => service::run(Action::Start),
+        Commands::Stop => service::run(Action::Stop),
+        Commands::Restart => service::run(Action::Restart),
+        Commands::Logs { follow } => service::run(Action::Logs { follow }),
     };
 
     match result {
@@ -224,6 +243,15 @@ mod tests {
             status.command,
             Some(Commands::Status { json: true })
         ));
+        for (follow, args) in [
+            (false, &["ai_knowledge", "logs"][..]),
+            (true, &["ai_knowledge", "logs", "-f"][..]),
+        ] {
+            assert!(matches!(
+                Cli::parse_from(args).command,
+                Some(Commands::Logs { follow: f }) if f == follow
+            ));
+        }
     }
 
     #[test]

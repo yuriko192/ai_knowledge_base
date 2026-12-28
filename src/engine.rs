@@ -39,29 +39,33 @@ use crate::{
     document::{
         DocumentRecord, DocumentWithContent, DocumentWriteResult,
         changes::{self, AssetWrite, Change, Extra},
-        create_document as doc_create, delete_document as doc_delete, list_documents as doc_list,
-        move_document as doc_move, read_document as doc_read, rename_document as doc_rename,
-        resolve_document_row, sync_document, update_document as doc_update,
+        create_document as doc_create, delete_document as doc_delete,
+        edit::{self, Edit},
+        list_documents as doc_list, move_document as doc_move, normalize_newlines,
+        read_document as doc_read, rename_document as doc_rename, resolve_document_row,
+        sync_document, update_document as doc_update,
     },
     draft::{self, session::Sessions},
     error::{EngineError, Result, StaleReason},
     history::{self, CommitInfo},
     ordering::{
-        load_order, ordered_children, read_index_file, with_document_moved, with_folder_order,
+        load_order, ordered_children, read_index_file, with_documents_moved, with_folder_order,
         without_folder, write_index_file,
     },
     path::{PROJECT_DB_FILE, RelPath, ensure_within_root, validate_project_slug},
     trash::move_to_trash,
 };
 
+mod agent;
 mod drafts;
 mod history_ops;
 mod live;
 mod search;
 mod settings;
 
+pub use agent::{BatchChange, BatchError, BatchResult, Committed};
 pub use drafts::{DraftView, SaveRequest, SavedDraft};
-pub use history_ops::{CommitDetail, FileChange, RevertDraft, RevertFile, RevertPreview};
+pub use history_ops::{CommitDetail, FileChange, LogEntry, RevertDraft, RevertFile, RevertPreview};
 pub use live::ScanOutcome;
 pub use search::{
     DisconnectedOllama, GrepMatch, GrepRequest, GrepResponse, IndexStatus, ModelMismatch,
@@ -104,6 +108,8 @@ pub struct KnowledgeEngine {
     auth: Auth,
     /// Where the server listens, for messages that name a page.
     address: OnceLock<String>,
+    /// Kept from the start, because a change of it needs a restart.
+    mcp_path: String,
 }
 
 fn sync_project_registry(
@@ -147,6 +153,7 @@ impl KnowledgeEngine {
                 global_db: Mutex::new(global_conn),
                 auth: Auth::new(root_config.auth.clone()),
                 address: OnceLock::new(),
+                mcp_path: root_config.server.mcp_path.clone(),
                 root_config: RwLock::new(root_config),
                 projects: RwLock::new(projects),
                 slug_to_id: RwLock::new(slug_to_id),
@@ -961,10 +968,33 @@ impl KnowledgeEngine {
         rel_path: &str,
         content: &str,
     ) -> Result<DocumentWriteResult> {
+        let info = CommitInfo::user("");
+        let created = self
+            .create_document_as(project_slug, rel_path, content, &info)
+            .await?;
+        Ok(created.value)
+    }
+
+    pub async fn create_document_as(
+        &self,
+        project_slug: &str,
+        rel_path: &str,
+        content: &str,
+        info: &CommitInfo,
+    ) -> Result<Committed<DocumentWriteResult>> {
         let _file_guard = self.lock_files(project_slug, &[rel_path])?;
         let (handle, _write_guard) = self.lock_project(project_slug).await?;
         let result = with_db(&handle, |conn| {
-            doc_create(&handle.root_dir, conn, &handle.config, rel_path, content)
+            committed(conn, |conn| {
+                doc_create(
+                    &handle.root_dir,
+                    conn,
+                    &handle.config,
+                    rel_path,
+                    content,
+                    info,
+                )
+            })
         })
         .await;
         self.publish(project_slug).await;
@@ -1009,8 +1039,34 @@ impl KnowledgeEngine {
                 &handle.config,
                 &id,
                 content,
-                summary,
+                &CommitInfo::user(summary),
             )
+        })
+        .await;
+        self.changed(project_slug).await;
+        result
+    }
+
+    /// Replaces text in a live document. Reading, replacing and writing happen under the same
+    /// locks.
+    pub async fn edit_document(
+        &self,
+        project_slug: &str,
+        doc_ref: &str,
+        edits: &[Edit],
+        expected_hash: &str,
+        info: &CommitInfo,
+    ) -> Result<Committed<DocumentWriteResult>> {
+        let (id, _file_guard) = self.lock_document(project_slug, doc_ref).await?;
+        let (handle, _write_guard) = self.lock_project(project_slug).await?;
+        let result = with_db(&handle, |conn| {
+            // Before the text is searched, so that an outdated text is reported as such.
+            check_expected(&handle.root_dir, conn, &id, Some(expected_hash))?;
+            let (record, content) = sync_document(&handle.root_dir, conn, &id)?;
+            let content = edit::apply_all(&normalize_newlines(&content), edits, &record.rel_path)?;
+            committed(conn, |conn| {
+                doc_update(&handle.root_dir, conn, &handle.config, &id, &content, info)
+            })
         })
         .await;
         self.changed(project_slug).await;
@@ -1045,13 +1101,37 @@ impl KnowledgeEngine {
         new_rel_path: &str,
         expected_hash: Option<&str>,
     ) -> Result<DocumentRecord> {
+        let info = CommitInfo::user("");
+        let moved = self
+            .move_document_as(project_slug, doc_ref, new_rel_path, expected_hash, &info)
+            .await?;
+        Ok(moved.value)
+    }
+
+    pub async fn move_document_as(
+        &self,
+        project_slug: &str,
+        doc_ref: &str,
+        new_rel_path: &str,
+        expected_hash: Option<&str>,
+        info: &CommitInfo,
+    ) -> Result<Committed<DocumentRecord>> {
         let (id, _file_guard) = self.lock_document(project_slug, doc_ref).await?;
         let (handle, _write_guard) = self.lock_project(project_slug).await?;
         let result = with_db(&handle, |conn| {
             check_expected(&handle.root_dir, conn, &id, expected_hash)?;
             let old_rel_path = resolve_document_row(conn, &id)?.rel_path;
-            let moved = doc_move(&handle.root_dir, conn, &handle.config, &id, new_rel_path)?;
-            sync_order_after_move(&handle.root_dir, &old_rel_path, Some(&moved.rel_path));
+            let moved = committed(conn, |conn| {
+                doc_move(
+                    &handle.root_dir,
+                    conn,
+                    &handle.config,
+                    &id,
+                    new_rel_path,
+                    info,
+                )
+            })?;
+            sync_order_after_move(&handle.root_dir, &old_rel_path, Some(&moved.value.rel_path));
             Ok(moved)
         })
         .await;
@@ -1067,9 +1147,39 @@ impl KnowledgeEngine {
         new_rel_path: &str,
         expected_hash: Option<&str>,
     ) -> Result<DocumentRecord> {
+        let info = CommitInfo::user("");
+        let moved = self
+            .move_document_across_projects_as(
+                source_project_slug,
+                doc_ref,
+                target_project_slug,
+                new_rel_path,
+                expected_hash,
+                &info,
+            )
+            .await?;
+        Ok(moved.value)
+    }
+
+    /// The commit hash of the result is the one in the target project.
+    pub async fn move_document_across_projects_as(
+        &self,
+        source_project_slug: &str,
+        doc_ref: &str,
+        target_project_slug: &str,
+        new_rel_path: &str,
+        expected_hash: Option<&str>,
+        info: &CommitInfo,
+    ) -> Result<Committed<DocumentRecord>> {
         if source_project_slug == target_project_slug {
             return self
-                .move_document(source_project_slug, doc_ref, new_rel_path, expected_hash)
+                .move_document_as(
+                    source_project_slug,
+                    doc_ref,
+                    new_rel_path,
+                    expected_hash,
+                    info,
+                )
                 .await;
         }
 
@@ -1144,22 +1254,25 @@ impl KnowledgeEngine {
                     content,
                     id: None,
                 }],
-                &CommitInfo::user(""),
+                info,
                 Extra {
                     assets,
                     ..Extra::default()
                 },
             )?;
-            Ok(applied
-                .documents
-                .into_iter()
-                .next()
-                .expect("one change gives one document"))
+            Ok(Committed {
+                commit_hash: applied.commit.map(|commit| commit.hash),
+                value: applied
+                    .documents
+                    .into_iter()
+                    .next()
+                    .expect("one change gives one document"),
+            })
         })
         .await?;
 
         let delete_result = with_db(&src_handle, |conn| {
-            doc_delete(&src_handle.root_dir, conn, &src_handle.config, &id)
+            doc_delete(&src_handle.root_dir, conn, &src_handle.config, &id, info)
         })
         .await;
 
@@ -1169,7 +1282,8 @@ impl KnowledgeEngine {
                 &dst_handle.root_dir,
                 &mut dst_conn,
                 &dst_handle.config,
-                &created.id,
+                &created.value.id,
+                info,
             );
             drop(dst_conn);
             self.publish(source_project_slug).await;
@@ -1189,13 +1303,34 @@ impl KnowledgeEngine {
         doc_ref: &str,
         expected_hash: Option<&str>,
     ) -> Result<DocumentRecord> {
+        let info = CommitInfo::user("");
+        let deleted = self
+            .delete_document_as(project_slug, doc_ref, expected_hash, &info)
+            .await?;
+        Ok(deleted.value.0)
+    }
+
+    /// Also says whether a draft with changes was deleted with the document.
+    pub async fn delete_document_as(
+        &self,
+        project_slug: &str,
+        doc_ref: &str,
+        expected_hash: Option<&str>,
+        info: &CommitInfo,
+    ) -> Result<Committed<(DocumentRecord, bool)>> {
         let (id, _file_guard) = self.lock_document(project_slug, doc_ref).await?;
         let (handle, _write_guard) = self.lock_project(project_slug).await?;
         let result = with_db(&handle, |conn| {
             check_expected(&handle.root_dir, conn, &id, expected_hash)?;
-            let deleted = doc_delete(&handle.root_dir, conn, &handle.config, &id)?;
-            sync_order_after_move(&handle.root_dir, &deleted.rel_path, None);
-            Ok(deleted)
+            let had_draft = draft::has_changes(conn, &id)?;
+            let deleted = committed(conn, |conn| {
+                doc_delete(&handle.root_dir, conn, &handle.config, &id, info)
+            })?;
+            sync_order_after_move(&handle.root_dir, &deleted.value.rel_path, None);
+            Ok(Committed {
+                commit_hash: deleted.commit_hash,
+                value: (deleted.value, had_draft),
+            })
         })
         .await;
         self.changed(project_slug).await;
@@ -1253,6 +1388,20 @@ fn check_expected(
         }
         _ => Ok(()),
     }
+}
+
+/// Runs a change and reports the commit that it made, if any.
+fn committed<T>(
+    conn: &mut Connection,
+    work: impl FnOnce(&mut Connection) -> Result<T>,
+) -> Result<Committed<T>> {
+    let before = history::head(conn)?;
+    let value = work(conn)?;
+    let after = history::head(conn)?;
+    Ok(Committed {
+        value,
+        commit_hash: after.filter(|hash| Some(hash) != before.as_ref()),
+    })
 }
 
 /// Runs database work on a loaded project, and names the project if the database fails.
@@ -1318,13 +1467,17 @@ fn first_reason(project: &DiscoveredProject) -> String {
 
 /// The document change is already on disk, so a failure here is logged instead of returned.
 fn sync_order_after_move(project_root: &Path, old: &str, new: Option<&str>) {
+    sync_order_after_moves(project_root, &[(old, new)]);
+}
+
+fn sync_order_after_moves(project_root: &Path, moves: &[(&str, Option<&str>)]) {
     let result =
-        read_index_file(project_root).and_then(|text| match with_document_moved(&text, old, new) {
+        read_index_file(project_root).and_then(|text| match with_documents_moved(&text, moves) {
             Some(updated) => write_index_file(project_root, &updated),
             None => Ok(()),
         });
     if let Err(err) = result {
-        tracing::warn!(error = %err, path = old, "failed to update index file");
+        tracing::warn!(error = %err, ?moves, "failed to update index file");
     }
 }
 

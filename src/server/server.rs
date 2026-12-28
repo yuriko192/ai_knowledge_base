@@ -12,8 +12,10 @@ use tokio::net::TcpListener;
 
 use crate::{
     attachment::MAX_ATTACHMENT_BYTES,
+    config::McpAccess,
     engine::KnowledgeEngine,
     error::{EngineError, Result},
+    mcp,
     server::{
         api, assets, auth_api, draft_api, guard, history_pages, pages, search_api, settings_api,
     },
@@ -38,7 +40,20 @@ pub fn build_router(state: AppState) -> Router {
         .route("/static/{*path}", get(assets::serve_static))
         .merge(page_router(state.clone()))
         .merge(api_router(state.clone()))
+        .merge(mcp_router(state.clone()))
         .with_state(state)
+}
+
+// The agent endpoint. It has its own guard, and neither a session nor a signature.
+fn mcp_router(state: AppState) -> Router<AppState> {
+    let path = state.engine.mcp_path().to_string();
+    Router::new()
+        .route_service(&path, mcp::service(state.clone()))
+        .route(
+            &format!("{path}/attachments/{{project_id}}/{{draft_id}}/{{filename}}"),
+            put(mcp::upload),
+        )
+        .route_layer(middleware::from_fn_with_state(state, guard::mcp))
 }
 
 // Server-rendered HTML pages (Maud)
@@ -197,6 +212,12 @@ pub async fn run_server(engine: Arc<KnowledgeEngine>, host: &str, port: u16) -> 
     let local_addr = listener.local_addr()?;
     engine.set_address(local_addr.to_string());
     engine.warn_if_no_password();
+    if engine.mcp_access().await == McpAccess::Network {
+        tracing::warn!(
+            "Agents can connect from the network. Everyone who can reach this server can read and \
+             change all documents without a password."
+        );
+    }
     let app = build_router(AppState {
         engine,
         port: local_addr.port(),
@@ -370,10 +391,21 @@ mod tests {
             headers: &str,
             body: &str,
         ) -> Reply {
+            self.send_to("x", method, path, headers, body).await
+        }
+
+        async fn send_to(
+            &self,
+            host: &str,
+            method: &str,
+            path: &str,
+            headers: &str,
+            body: &str,
+        ) -> Reply {
             let addr = self.addr;
             let length = body.len();
             let request = format!(
-                "{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: {length}\r\n{headers}\r\n{body}"
+                "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Length: {length}\r\n{headers}\r\n{body}"
             );
             let raw = tokio::task::spawn_blocking(move || {
                 let mut stream = std::net::TcpStream::connect(addr).unwrap();
@@ -2093,5 +2125,409 @@ mod tests {
             scopes(&s.page(&format!("/doc/{id}/edit"))).await[1..],
             [true; 2]
         );
+    }
+
+    const NEW_MCP: &str = "2026-07-28";
+
+    /// The result of a tool: its text blocks, and whether it is an error.
+    struct ToolReply {
+        blocks: Vec<Value>,
+        is_error: bool,
+    }
+
+    impl ToolReply {
+        fn text(&self, block: usize) -> &str {
+            self.blocks[block]["text"].as_str().unwrap()
+        }
+
+        fn json(&self) -> Value {
+            assert!(!self.is_error, "{}", self.text(0));
+            serde_json::from_str(self.text(0)).unwrap()
+        }
+
+        fn error(&self) -> &str {
+            assert!(self.is_error, "{}", self.text(0));
+            self.text(0)
+        }
+    }
+
+    impl TestServer {
+        fn local_host(&self) -> String {
+            format!("127.0.0.1:{}", self.addr.port())
+        }
+
+        async fn mcp(&self, host: &str, headers: &str, body: &Value) -> Reply {
+            let headers = format!(
+                "Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\n{headers}"
+            );
+            self.send_to(host, "POST", "/mcp", &headers, &body.to_string())
+                .await
+        }
+
+        async fn new_client(&self, method: &str, mut params: Value) -> Reply {
+            params["_meta"] = json!({
+                "io.modelcontextprotocol/protocolVersion": NEW_MCP,
+                "io.modelcontextprotocol/clientInfo": { "name": "test-client", "version": "1" },
+                "io.modelcontextprotocol/clientCapabilities": {},
+            });
+            let mut headers =
+                format!("MCP-Protocol-Version: {NEW_MCP}\r\nMcp-Method: {method}\r\n");
+            if let Some(name) = params["name"].as_str() {
+                headers.push_str(&format!("Mcp-Name: {name}\r\n"));
+            }
+            let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+            self.mcp(&self.local_host(), &headers, &body).await
+        }
+
+        async fn tool(&self, name: &str, arguments: Value) -> ToolReply {
+            let params = json!({ "name": name, "arguments": arguments });
+            let reply = self.new_client("tools/call", params).await;
+            assert_eq!(reply.status, 200, "{}", reply.body);
+            let result = reply.json()["result"].take();
+            ToolReply {
+                blocks: result["content"].as_array().unwrap().clone(),
+                is_error: result["isError"] == true,
+            }
+        }
+
+        async fn newest_commit(&self) -> Value {
+            let history = self
+                .tool("get_project_history", json!({ "project": "proj" }))
+                .await;
+            history.json()["commits"][0].clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn an_agent_sees_every_tool_with_its_hints() {
+        let s = TestServer::start().await;
+        let listed = s.new_client("tools/list", json!({})).await.json();
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert_eq!(names.len(), 18, "{names:?}");
+        assert!(names.is_sorted(), "{names:?}");
+        for tool in tools {
+            let name = tool["name"].as_str().unwrap();
+            let hints = &tool["annotations"];
+            assert_eq!(hints["openWorldHint"], false, "{name}");
+            let reads = ["list_", "read_", "get_", "search_", "grep_"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix));
+            if reads {
+                assert_eq!(hints["readOnlyHint"], true, "{name}");
+            } else {
+                let destroys = ["delete_document", "batch_update_documents"].contains(&name);
+                assert_eq!(hints["destructiveHint"], destroys, "{name}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_older_client_works_without_a_session() {
+        let s = TestServer::start().await;
+        let version = "MCP-Protocol-Version: 2025-06-18\r\n";
+        let hello = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": { "name": "old", "version": "1" },
+        }});
+        let reply = s.mcp(&s.local_host(), "", &hello).await;
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        assert!(reply.header("mcp-session-id").is_none());
+        let instructions = reply.json()["result"]["instructions"].take();
+        let instructions = instructions.as_str().unwrap();
+        assert!(instructions.len() < 2000 && instructions.contains("search_knowledge"));
+
+        let call = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+            "name": "create_document",
+            "arguments": {
+                "project": "proj", "path": "a.md", "content": "x", "change_summary": "Why",
+            },
+        }});
+        let reply = s.mcp(&s.local_host(), version, &call).await;
+        assert_eq!(reply.json()["result"]["isError"], false, "{}", reply.body);
+        // It sent no name with this request, and that of `rmcp` must not appear.
+        assert_eq!(s.newest_commit().await["author"], "agent");
+
+        for method in ["GET", "DELETE"] {
+            let headers = "Accept: text/event-stream\r\n";
+            let reply = s
+                .send_to(&s.local_host(), method, "/mcp", headers, "")
+                .await;
+            assert_eq!(reply.status, 405, "{method}");
+        }
+    }
+
+    #[tokio::test]
+    async fn only_local_programs_can_connect_until_the_setting_changes() {
+        let s = TestServer::start().await;
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+        let upload = "/mcp/attachments/a/b/c.txt";
+        let version = "MCP-Protocol-Version: 2025-06-18\r\n";
+        let from_website = format!("{version}Origin: http://{}\r\n", s.local_host());
+
+        assert_eq!(s.mcp(&s.local_host(), version, &body).await.status, 200);
+        let refused = s.mcp("docs.example.com", version, &body).await;
+        assert_eq!(refused.status, 403);
+        assert_eq!(refused.error_code(), "MCP_LOCAL_ONLY");
+        let refused = s.send_to("docs.example.com", "PUT", upload, "", "x").await;
+        assert_eq!(refused.error_code(), "MCP_LOCAL_ONLY");
+
+        let config = s.dir.path().join("config.yaml");
+        let text = std::fs::read_to_string(&config).unwrap();
+        assert!(text.contains("mcp_access: local"), "{text}");
+        let text = text.replace("mcp_access: local", "mcp_access: network");
+        std::fs::write(&config, text).unwrap();
+        s.engine.refresh_all().await.unwrap();
+        assert_eq!(s.mcp("docs.example.com", version, &body).await.status, 200);
+
+        // In both modes.
+        let host = s.local_host();
+        assert_eq!(s.mcp(&host, &from_website, &body).await.status, 403);
+        let refused = s.send_to(&host, "PUT", upload, &from_website, "x").await;
+        assert_eq!(refused.status, 403);
+        // The other addresses still need a session or a signature.
+        let api = s.send_to(&host, "GET", &s.api("/documents"), "", "").await;
+        assert_ne!(api.status, 200);
+    }
+
+    #[tokio::test]
+    async fn an_agent_reads_and_changes_a_live_document() {
+        let s = TestServer::start().await;
+        let lock = s.json("POST", "/api/auth/lock", json!({})).await;
+        assert!(lock.status < 300, "{}", lock.body);
+
+        let created = s
+            .tool(
+                "create_document",
+                json!({ "project": "proj", "path": "x/a.md", "content": "one\ntwo\n",
+                        "author_name": " my\nagent ", "change_summary": "Add it" }),
+            )
+            .await
+            .json();
+        let commit = s.newest_commit().await;
+        assert_eq!(commit["commit_hash"], created["commit_hash"]);
+        assert_eq!(
+            (&commit["edit_type"], &commit["author"], &commit["summary"]),
+            (&json!("agent"), &json!("my agent"), &json!("Add it"))
+        );
+        assert_eq!(commit["paths"], json!(["x/a.md"]));
+
+        let read = |args: Value| s.tool("read_document", args);
+        let whole = read(json!({ "project": s.project, "document": "x/a.md" })).await;
+        let meta = whole.json();
+        assert_eq!(meta["hash"], created["hash"]);
+        assert_eq!(meta["document_id"], created["document_id"]);
+        assert!(meta.get("has_draft").is_none() && meta.get("next_offset").is_none());
+        let lines = meta["total_lines"].as_u64().unwrap();
+        assert!(whole.text(1).ends_with(&format!("{lines}\ttwo\n")));
+        let first = read(json!({ "project": "proj", "document": "x/a.md", "limit": 1 })).await;
+        assert_eq!(first.json()["next_offset"], 2);
+        assert_eq!(first.text(1), "1\t---\n");
+        let past = read(json!({ "project": "proj", "document": "x/a.md", "offset": 99 })).await;
+        assert!(past.error().starts_with("400 INVALID_INPUT: offset 99"));
+
+        let update = |mut args: Value| {
+            args["project"] = json!("proj");
+            args["document"] = json!("x/a.md");
+            args["old_string"] = json!("two");
+            args["new_string"] = json!("2");
+            s.tool("update_document", args)
+        };
+        let hash = &created["hash"];
+        for (args, expected) in [
+            (
+                json!({ "expected_hash": hash }),
+                "change_summary is required",
+            ),
+            (
+                json!({ "change_summary": "x" }),
+                "expected_hash is required",
+            ),
+            (
+                json!({ "expected_hash": hash, "change_summary": "x", "content": "all" }),
+                "`content`",
+            ),
+            (
+                json!({ "expected_hash": hash, "target": "draft" }),
+                "expected_hash is not used for a draft",
+            ),
+        ] {
+            let reply = update(args).await;
+            assert!(
+                reply.error().starts_with("400 INVALID_INPUT: "),
+                "{expected}"
+            );
+            assert!(reply.error().contains(expected), "{}", reply.error());
+        }
+        let updated = update(json!({ "expected_hash": hash, "change_summary": "Shorter" })).await;
+        assert_ne!(&updated.json()["hash"], hash);
+        assert_eq!(s.newest_commit().await["author"], "test-client");
+        let old = update(json!({ "expected_hash": hash, "change_summary": "Again" })).await;
+        assert!(old.error().starts_with("409 STALE_VERSION: "));
+
+        let diff = s
+            .tool(
+                "get_document_history",
+                json!({ "project": "proj", "document": "x/a.md",
+                        "commit_hash": updated.json()["commit_hash"] }),
+            )
+            .await;
+        assert!(diff.text(1).contains("\n-two\n+2\n"), "{}", diff.text(1));
+    }
+
+    #[tokio::test]
+    async fn a_batch_error_names_the_change() {
+        let s = TestServer::start().await;
+        let batch = |changes: Value| {
+            let args = json!({ "project": "proj", "changes": changes, "change_summary": "Why" });
+            s.tool("batch_update_documents", args)
+        };
+        let create = |path: &str| json!({ "action": "create", "path": path, "content": "x" });
+        let failed = batch(json!([
+            create("a.md"),
+            { "action": "delete", "document": "none.md", "expected_hash": "x" },
+        ]))
+        .await;
+        let text = failed.error();
+        assert!(
+            text.starts_with("404 NOT_FOUND: changes[1] 'none.md': "),
+            "{text}"
+        );
+        let none = batch(json!([])).await;
+        assert!(none.error().contains("1 to 100"), "{}", none.error());
+        let many: Vec<Value> = (0..101).map(|n| create(&format!("{n}.md"))).collect();
+        assert!(batch(json!(many)).await.is_error);
+
+        let done = batch(json!([create("a.md"), create("b.md")])).await.json();
+        assert_eq!(done["changes"][1]["path"], "b.md");
+        assert_eq!(
+            s.newest_commit().await["paths"],
+            json!(["a.md", "b.md"]),
+            "one commit"
+        );
+    }
+
+    #[tokio::test]
+    async fn pages_of_a_list_stay_correct_while_documents_are_added() {
+        let s = TestServer::start().await;
+        for path in ["b.md", "d.md", "f.md"] {
+            s.create(path, "x").await;
+        }
+        let list = |cursor: Value| {
+            let args = json!({ "project": "proj", "limit": 2, "cursor": cursor });
+            s.tool("list_documents", args)
+        };
+        let first = list(Value::Null).await.json();
+        assert_eq!(
+            (&first["total"], &first["next_cursor"]),
+            (&json!(3), &json!("d.md"))
+        );
+        s.create("a.md", "x").await;
+        let second = list(first["next_cursor"].clone()).await.json();
+        let paths = |page: &Value| -> Vec<Value> {
+            let documents = page["documents"].as_array().unwrap();
+            documents.iter().map(|d| d["path"].clone()).collect()
+        };
+        assert_eq!(paths(&first), ["b.md", "d.md"]);
+        assert_eq!(paths(&second), ["f.md"]);
+        assert!(second.get("next_cursor").is_none());
+    }
+
+    #[tokio::test]
+    async fn an_uploaded_file_can_be_read() {
+        let s = TestServer::start().await;
+        let draft = s
+            .tool(
+                "create_document",
+                json!({ "project": "proj", "path": "a.md", "content": "x", "target": "draft" }),
+            )
+            .await
+            .json();
+        let add = |filename: &str| {
+            let args = json!({ "project": "proj", "draft_id": draft["draft_id"],
+                               "filename": filename });
+            s.tool("add_attachment", args)
+        };
+        let address = add("Größe '1'.txt").await.json();
+        let url = address["upload_url"].as_str().unwrap();
+        assert_eq!(address["command"], format!("curl -sS -T <file> '{url}'"));
+        assert!(!url.contains(['\'', ' ']), "{url}");
+        let prefix = format!("http://{}", s.local_host());
+        let path = url.strip_prefix(&prefix).unwrap();
+        let sent = s.send_to(&s.local_host(), "PUT", path, "", "l1\nl2").await;
+        assert_eq!(sent.status, 201, "{}", sent.body);
+        assert!(sent.json()["markdown"].as_str().unwrap().starts_with('['));
+
+        let listed = |args: Value| s.tool("list_attachments", args);
+        let live = listed(json!({ "project": "proj" })).await.json();
+        assert_eq!(live["attachments"], json!([]), "it belongs to the draft");
+        let own = json!({ "project": "proj", "draft_id": draft["draft_id"] });
+        let own = listed(own).await.json();
+        assert_eq!(own["attachments"][0]["path"], sent.json()["rel_path"]);
+
+        let read = |path: &Value, offset: u32| {
+            let args = json!({ "project": "proj", "path": path, "offset": offset });
+            s.tool("read_attachment", args)
+        };
+        assert_eq!(read(&sent.json()["rel_path"], 2).await.text(1), "l2");
+        for path in ["../config.yaml", "_assets/../config.yaml"] {
+            assert!(read(&json!(path), 1).await.is_error, "{path}");
+        }
+
+        let png = add("a.png").await.json();
+        let path = png["upload_url"].as_str().unwrap();
+        let path = path.strip_prefix(&prefix).unwrap();
+        // `send_to` sends text, and the signature of a GIF is ASCII.
+        let sent = s.send_to(&s.local_host(), "PUT", path, "", "GIF89a").await;
+        let image = read(&sent.json()["rel_path"], 1).await;
+        assert_eq!(
+            (&image.blocks[1]["type"], &image.blocks[1]["mimeType"]),
+            (&json!("image"), &json!("image/gif"))
+        );
+    }
+
+    #[tokio::test]
+    async fn the_pages_show_what_an_agent_did() {
+        let s = TestServer::start().await;
+        let doc = s.create("a.md", "text").await;
+        let title = "Drafts by Agents";
+        assert!(!s.get(&s.page("")).await.body.contains(title));
+        let edited = s
+            .tool(
+                "update_document",
+                json!({ "project": "proj", "document": "a.md", "target": "draft",
+                        "old_string": "text", "new_string": "new",
+                        "author_name": "<b>x</b>" }),
+            )
+            .await
+            .json();
+        let project = s.get(&s.page("")).await.body;
+        assert!(project.contains(title));
+        assert!(project.contains("&lt;b&gt;x&lt;/b&gt;") && !project.contains("<b>x</b>"));
+        let id = doc["id"].as_str().unwrap();
+        let document = s.get(&s.page(&format!("/doc/{id}"))).await.body;
+        assert!(document.contains(" by &lt;b&gt;x&lt;/b&gt;"));
+        let live = json!({ "project": "proj", "document": "a.md" });
+        assert_eq!(
+            s.tool("read_document", live).await.json()["has_draft"],
+            true
+        );
+
+        let args = json!({ "project": "proj", "draft_id": edited["draft_id"],
+                           "expected_hash": edited["hash"], "author_name": "<i>y</i>",
+                           "change_summary": "Save it" });
+        s.tool("save_draft_to_live", args).await.json();
+        assert!(!s.get(&s.page("")).await.body.contains(title));
+        let history = s.get(&s.page("/history")).await.body;
+        assert!(history.contains("&lt;i&gt;y&lt;/i&gt;"), "{history}");
+
+        let settings = s.get("/settings").await.body;
+        let command = format!(
+            "claude mcp add --transport http ai-knowledge http://{}/mcp",
+            s.local_host()
+        );
+        assert!(settings.contains(&command), "{settings}");
+        assert!(settings.contains("This computer only"));
     }
 }

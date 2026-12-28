@@ -1,10 +1,11 @@
 pub mod changes;
 pub(crate) mod document;
+pub mod edit;
 mod frontmatter;
 
 pub use document::{
     DocumentRecord, DocumentWithContent, DocumentWriteResult, create_document, delete_document,
-    get_document_record, list_documents, move_document, read_document, rename_document,
+    get_document_record, list_documents, move_document, read_document, relocation, rename_document,
     resolve_document_row, sync_document, update_document,
 };
 pub use frontmatter::{

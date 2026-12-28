@@ -2,7 +2,7 @@
 
 > **Source design**: [`notes.md`](../notes.md) (Sections 3.4, 5.3, 5.6 and 7.2, and Section 10 — *Phase 7: MCP Server*)
 > **Builds on**: [`phase-1/spec.md`](../phase-1/spec.md) to [`phase-6/spec.md`](../phase-6/spec.md)
-> **Status**: Not implemented.
+> **Status**: Implemented.
 
 ---
 
@@ -16,6 +16,7 @@ Today, only a person in the Web UI can use the app. Phase 7 adds an MCP server a
 - **Agents as authors** of commits and drafts (section 5.1).
 - **Shared drafts**: an agent edits a draft while the user has it open (section 5.4).
 - **Web UI**: which agent changed what, and how to connect one (section 8).
+- **Installation**: the server runs in the background, so that agents can always reach it (section 12).
 
 ### 1.2 Out of Scope
 | Feature | Reason |
@@ -367,6 +368,9 @@ Names and summaries come from agents and are shown as text. `maud` escapes them.
 | `src/config/config.rs` | `mcp_access`, rules for `mcp_path` |
 | `src/error.rs` | `TEXT_NOT_FOUND`, `TEXT_NOT_UNIQUE`, `MCP_LOCAL_ONLY` |
 | `src/server/views/{history,document,project,settings}.rs` | Section 8 |
+| `src/service.rs`, `src/main.rs` | New: `start`, `stop`, `restart` and `logs` (section 12.2) |
+| `scripts/ai_knowledge.plist`, `scripts/ai_knowledge.service` | New: templates for launchd and systemd |
+| `Makefile` | `install` and `mcp` (sections 12.1 and 12.3) |
 
 Every tool has annotations, which clients use when they ask the user for permission: `readOnlyHint` for all tools that list, read or search, `openWorldHint: false` for all, and `destructiveHint: true` only for `delete_document` and `batch_update_documents`. The others need an explicit `false`, because the default of MCP is `true`.
 
@@ -402,6 +406,7 @@ Each step leaves the app working. Commit only when the user asks, not after each
     - Phase 1 spec: the rules for `mcp_path` (section 3.3).
     - Phase 3 spec: the section **Drafts by Agents** on the project page (section 9.3).
     - `example/config.yaml.template`: `mcp_access`.
+11. **Installation** (section 12).
 
 ---
 
@@ -457,3 +462,42 @@ Check these against a running server with a throwaway data directory. Following 
    - An agent named `<b>x</b>` is shown as this text.
 10. **Build**
     - `cargo test`, `cargo clippy`, `pnpm typecheck`, `pnpm test` and `pnpm build` pass.
+11. **Installation** (macOS and Linux)
+    - After `make install` and `ai_knowledge start`, the server runs and also starts at the next login. After `ai_knowledge stop`, it does neither.
+    - A second `make install` keeps the data directory, and restarts the server only if it was running.
+    - If the port is in use, `ai_knowledge start` reports an error, and the server is not started again and again.
+    - `make mcp` can run twice, and Claude Code then has one `ai-knowledge` server with the new address.
+
+---
+
+## 12. Installation and Background Service
+
+Agents need a server that is always running, not one in a terminal. This works on macOS and Linux.
+
+### 12.1 `make install`
+Installs the frontend dependencies, builds the release binary, copies it to `<PREFIX>/bin`, and installs a service: a launchd agent on macOS, a systemd user service on Linux. Before, `make install` installed only the frontend dependencies. The targets that need them now install them themselves.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PREFIX` | `~/.local` | Where the binary goes, and the systemd unit on Linux |
+| `INSTALL_DATA_DIR` | `~/ai_knowledge` | The data directory of the installed server |
+
+- **An update keeps the data directory.** Without `INSTALL_DATA_DIR`, it is read from the installed service, so that an update never moves the server away from its documents.
+- **It does not start the server**, except to restart one that was already running.
+
+### 12.2 Commands
+| Command | Effect |
+| --- | --- |
+| `ai_knowledge start` | Starts the service, now and at every login |
+| `ai_knowledge stop` | Stops it, and no longer starts it at login |
+| `ai_knowledge restart` | Stops and starts it. Whether it starts at login does not change. |
+| `ai_knowledge logs [-f]` | Shows the last 100 lines. `-f` follows them. |
+
+- They control only the installed service, not a server from `make run`, and ignore `--data-dir`.
+- `start` waits one second and reports an error if the server has already ended, for example because the port is in use.
+- **macOS**: launchd starts everything in `~/Library/LaunchAgents` at login. The plist is therefore kept in `~/Library/Application Support/ai_knowledge/`, and `start` adds a link to it, which `stop` removes. The log is `~/Library/Logs/ai_knowledge.log`.
+- **Linux**: `systemctl --user` starts, stops, enables and disables the unit. The log is in the journal.
+- **After a crash**, the server is started again. It is not if it ended by itself because it could not start, because another try does not help.
+
+### 12.3 `make mcp`
+Adds the server to Claude Code with `--scope user`, so for all projects of the user. It removes an existing entry `ai-knowledge` first, so running it again updates the address. `MCP_URL` replaces the default `http://127.0.0.1:6900/mcp`. The command on the settings page (section 8) has no scope, so it adds the server only to the current project.

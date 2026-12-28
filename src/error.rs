@@ -48,6 +48,17 @@ pub enum EngineError {
         current_hash: String,
     },
 
+    #[error("old_string does not occur in '{0}'")]
+    TextNotFound(String),
+
+    #[error("old_string occurs {count} times in '{path}'")]
+    TextNotUnique { path: String, count: usize },
+
+    #[error(
+        "Only programs on the computer of the server can connect. To change this, set server.mcp_access to network in config.yaml."
+    )]
+    McpLocalOnly,
+
     #[error("Another change of this document is running. Try again.")]
     WriteInProgress,
 
@@ -191,6 +202,9 @@ impl EngineError {
                 "INVALID_INPUT"
             }
             Self::InvalidSearch(_) => "INVALID_SEARCH",
+            Self::TextNotFound(_) => "TEXT_NOT_FOUND",
+            Self::TextNotUnique { .. } => "TEXT_NOT_UNIQUE",
+            Self::McpLocalOnly => "MCP_LOCAL_ONLY",
             Self::ProjectNotFound(_)
             | Self::SubprojectNotFound(_)
             | Self::DocumentNotFound(_)
@@ -225,7 +239,10 @@ impl EngineError {
             Self::InvalidPath(_) | Self::InvalidConfig(_) | Self::InvalidFrontmatter { .. } => {
                 StatusCode::BAD_REQUEST
             }
-            Self::InvalidSearch(_) => StatusCode::BAD_REQUEST,
+            Self::InvalidSearch(_) | Self::TextNotFound(_) | Self::TextNotUnique { .. } => {
+                StatusCode::BAD_REQUEST
+            }
+            Self::McpLocalOnly => StatusCode::FORBIDDEN,
             Self::ProjectNotFound(_)
             | Self::SubprojectNotFound(_)
             | Self::DocumentNotFound(_)
@@ -263,6 +280,8 @@ impl EngineError {
             Self::InvalidPath(_)
             | Self::InvalidConfig(_)
             | Self::InvalidSearch(_)
+            | Self::TextNotFound(_)
+            | Self::TextNotUnique { .. }
             | Self::InvalidFrontmatter { .. }
             | Self::UnsupportedContentType
             | Self::AttachmentTooLarge(_) => 2,
@@ -282,6 +301,7 @@ impl EngineError {
             | Self::VaultLocked
             | Self::WrongPassword
             | Self::InvalidSignature
+            | Self::McpLocalOnly
             | Self::ClockSkew { .. }
             | Self::TooManyAttempts { .. } => 1,
             Self::ProjectUnhealthy { .. } => 5,
@@ -367,6 +387,16 @@ mod tests {
                 "UNSUPPORTED_MEDIA_TYPE",
                 415,
             ),
+            (EngineError::TextNotFound(text()), "TEXT_NOT_FOUND", 400),
+            (
+                EngineError::TextNotUnique {
+                    path: text(),
+                    count: 2,
+                },
+                "TEXT_NOT_UNIQUE",
+                400,
+            ),
+            (EngineError::McpLocalOnly, "MCP_LOCAL_ONLY", 403),
             (EngineError::ProjectNotFound(text()), "NOT_FOUND", 404),
             (EngineError::SubprojectNotFound(text()), "NOT_FOUND", 404),
             (EngineError::DocumentNotFound(text()), "NOT_FOUND", 404),

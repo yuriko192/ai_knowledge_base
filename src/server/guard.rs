@@ -1,11 +1,14 @@
 //! What a request has to show before any handler runs.
 
-use std::sync::LazyLock;
+use std::{
+    net::{IpAddr, Ipv6Addr, SocketAddr},
+    sync::LazyLock,
+};
 
 use axum::{
     body::{Body, HttpBody, to_bytes},
-    extract::{OriginalUri, Request, State},
-    http::{HeaderMap, HeaderValue, Method, header},
+    extract::{ConnectInfo, OriginalUri, Request, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Redirect, Response},
 };
@@ -18,6 +21,7 @@ use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 use crate::{
     attachment::MAX_ATTACHMENT_BYTES,
     auth::session::{CookieHash, SignedRequest, cookie_hash},
+    config::McpAccess,
     error::{EngineError, Result},
     server::{server::AppState, views::layout::INLINE_SCRIPT},
 };
@@ -95,6 +99,55 @@ fn no_store(mut response: Response) -> Response {
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
+}
+
+/// Who may use `/mcp` and the upload address below it.
+pub async fn mcp(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    // Browsers send it with every write, and agents do not.
+    if request.headers().contains_key(header::ORIGIN) {
+        return (
+            StatusCode::FORBIDDEN,
+            "Requests from websites are not accepted.",
+        )
+            .into_response();
+    }
+    if state.engine.mcp_access().await == McpAccess::Local {
+        let peer = request
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|info| info.0.ip());
+        let listening = state
+            .engine
+            .address()
+            .and_then(|address| address.parse::<SocketAddr>().ok())
+            .map(|address| address.ip());
+        let host = header_text(request.headers(), "host");
+        if !peer.is_some_and(|peer| is_local(peer, host, listening)) {
+            return EngineError::McpLocalOnly.into_response();
+        }
+    }
+    next.run(request).await
+}
+
+/// `Host` counts too, because behind a proxy on this computer every connection comes from it.
+fn is_local(peer: IpAddr, host: &str, listening: Option<IpAddr>) -> bool {
+    let listening = listening
+        .map(|ip| ip.to_canonical())
+        .filter(|ip| !ip.is_unspecified());
+    let peer = peer.to_canonical();
+    if !peer.is_loopback() && Some(peer) != listening {
+        return false;
+    }
+    let name = match host.strip_prefix('[') {
+        Some(rest) => rest.split_once(']').map_or("", |(name, _)| name),
+        None => host.rsplit_once(':').map_or(host, |(name, _)| name),
+    };
+    name.eq_ignore_ascii_case("localhost")
+        || name.parse::<IpAddr>().is_ok_and(|ip| {
+            ip == IpAddr::from([127, 0, 0, 1])
+                || ip == IpAddr::from(Ipv6Addr::LOCALHOST)
+                || Some(ip) == listening
+        })
 }
 
 /// For setup, login and `session-key`, which cannot be signed.
@@ -303,6 +356,43 @@ mod tests {
             let result = check_origin(&method, &headers(&values));
             assert_eq!(result.is_ok(), accepted, "{method} {values:?}");
         }
+    }
+
+    #[test]
+    fn only_this_computer_counts_as_local() {
+        let any = "0.0.0.0";
+        for (peer, host, listening, accepted) in [
+            ("127.0.0.1", "127.0.0.1:6900", any, true),
+            ("127.0.0.1", "localhost", any, true),
+            ("127.0.0.1", "LocalHost:1", any, true),
+            ("::1", "[::1]:6900", "::", true),
+            ("::ffff:127.0.0.1", "localhost:6900", "::", true),
+            ("192.168.0.2", "192.168.0.2:6900", "192.168.0.2", true),
+            ("::ffff:192.168.0.2", "localhost", "192.168.0.2", true),
+            // Another computer, also with a forged `Host`.
+            ("192.168.0.9", "localhost:6900", any, false),
+            ("192.168.0.9", "192.168.0.2:6900", "192.168.0.2", false),
+            ("::ffff:192.168.0.9", "localhost", "::", false),
+            // A proxy on this computer that keeps `Host`.
+            ("127.0.0.1", "docs.example.com", any, false),
+            ("127.0.0.1", "192.168.0.2:6900", any, false),
+            ("127.0.0.1", "localhost.evil.com", any, false),
+            ("127.0.0.1", "0.0.0.0:6900", any, false),
+            ("127.0.0.1", "[::1", any, false),
+            ("127.0.0.1", "", any, false),
+        ] {
+            assert_eq!(
+                is_local(
+                    peer.parse().unwrap(),
+                    host,
+                    Some(listening.parse().unwrap())
+                ),
+                accepted,
+                "{peer} {host} {listening}"
+            );
+        }
+        assert!(is_local("127.0.0.1".parse().unwrap(), "localhost", None));
+        assert!(!is_local("10.0.0.1".parse().unwrap(), "10.0.0.1", None));
     }
 
     #[test]

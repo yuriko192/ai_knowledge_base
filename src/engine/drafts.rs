@@ -8,7 +8,7 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-use super::{KnowledgeEngine, with_db};
+use super::{Committed, KnowledgeEngine, committed, with_db};
 use crate::{
     attachment::{self, Attachment, MAX_ATTACHMENT_BYTES, links, links::linked_assets},
     db::try_write,
@@ -16,6 +16,7 @@ use crate::{
     document::{
         DocumentRecord,
         changes::{self, Change, Extra},
+        edit::{self, Edit},
         normalize_newlines, resolve_document_row, sync_document,
     },
     draft::{
@@ -222,14 +223,133 @@ impl KnowledgeEngine {
     }
 
     pub async fn create_new_draft(&self, slug: &str, rel_path: &str) -> Result<DraftView> {
+        let info = CommitInfo::user("");
+        let draft = self.create_new_draft_as(slug, rel_path, "", &info).await?;
+        let handle = self.get_project_handle(slug).await?;
+        self.view(slug, &handle, &draft.draft_id).await
+    }
+
+    /// The text is stored together with the draft in one step.
+    pub async fn create_new_draft_as(
+        &self,
+        slug: &str,
+        rel_path: &str,
+        content: &str,
+        author: &CommitInfo,
+    ) -> Result<Draft> {
         let rel = RelPath::parse_doc(rel_path)?;
         let (handle, _write_guard) = self.lock_project(slug).await?;
-        let id = with_db(&handle, |conn| {
-            Ok(draft::create_new(&handle.root_dir, &handle.config, conn, &rel)?.draft_id)
+        let draft = with_db(&handle, |conn| {
+            draft::create_new(
+                &handle.root_dir,
+                &handle.config,
+                conn,
+                &rel,
+                content,
+                author,
+            )
         })
         .await?;
         self.publish(slug).await;
-        self.view(slug, &handle, &id).await
+        Ok(draft)
+    }
+
+    /// The draft and the hash of its live document, after an outside edit of it was recorded.
+    /// `reference` is a draft ID, a document ID or a path.
+    pub async fn read_draft(&self, slug: &str, reference: &str) -> Result<(Draft, Option<String>)> {
+        let handle = self.get_project_handle(slug).await?;
+        let result = with_db(&handle, |conn| {
+            let not_found = || EngineError::DraftNotFound(reference.to_string());
+            let found = find_draft(conn, reference)?.ok_or_else(not_found)?;
+            let live = match &found.document_id {
+                Some(id) => Some(sync_document(&handle.root_dir, conn, id)?.0.hash),
+                None => None,
+            };
+            let found = draft::get(conn, &found.draft_id)?;
+            // A draft that nothing was changed in does not count, as in the Web UI.
+            if !found.is_visible() {
+                return Err(not_found());
+            }
+            Ok((found, live))
+        })
+        .await;
+        // The read may have recorded an outside edit.
+        self.changed(slug).await;
+        result
+    }
+
+    /// Replaces text in a draft, as a change that open editors receive. The draft is created from
+    /// the live document if there is none.
+    pub async fn edit_draft(
+        &self,
+        slug: &str,
+        reference: &str,
+        edits: &[Edit],
+        author: &CommitInfo,
+    ) -> Result<Draft> {
+        let handle = self.get_project_handle(slug).await?;
+        let result = with_db(&handle, |conn| {
+            let found = match find_draft(conn, reference)? {
+                // An unchanged draft follows its document, which may have been edited outside.
+                Some(draft) if draft.version > 0 || draft.document_id.is_none() => draft,
+                other => {
+                    let id = other
+                        .and_then(|draft| draft.document_id)
+                        .unwrap_or_else(|| reference.to_string());
+                    let (doc, content) = sync_document(&handle.root_dir, conn, &id)?;
+                    draft::open_for_document(conn, &doc, &content)?.0
+                }
+            };
+            // The database stays held from here, so the version cannot move.
+            let mut text = found.content.clone();
+            let mut changes = Vec::with_capacity(edits.len());
+            for edit in edits {
+                changes.push(edit::change_set(&text, edit, &found.rel_path)?);
+                text = edit::replace(&text, edit, &found.rel_path)?;
+            }
+            self.accept_changes(slug, conn, &found, found.version, "agent", changes, author)
+        })
+        .await;
+        self.publish(slug).await;
+        result
+    }
+
+    /// The one way the text of a draft changes. The caller holds the database of the project.
+    #[allow(clippy::too_many_arguments)]
+    fn accept_changes(
+        &self,
+        slug: &str,
+        conn: &mut Connection,
+        current: &Draft,
+        version: i64,
+        client_id: &str,
+        changes: Vec<Value>,
+        author: &CommitInfo,
+    ) -> Result<Draft> {
+        let session = self.sessions.open(
+            slug,
+            &current.draft_id,
+            current.version,
+            &current.draft_hash,
+        );
+        // Held until the changes are sent, so that editors get them in order.
+        let mut session = session.lock().unwrap_or_else(PoisonError::into_inner);
+        let updated = draft::apply_changes(conn, &current.draft_id, version, &changes, author)?;
+        // An unchanged draft that followed an outside edit keeps its version.
+        if session.version != current.version || session.hash != current.draft_hash {
+            session.reset(&current.content, current.version, &current.draft_hash);
+        }
+        session.accept(
+            changes
+                .into_iter()
+                .map(|changes| Update {
+                    client_id: client_id.to_string(),
+                    changes,
+                })
+                .collect(),
+            &updated.draft_hash,
+        );
+        Ok(updated)
     }
 
     pub async fn get_draft(&self, slug: &str, draft_id: &str) -> Result<DraftView> {
@@ -300,32 +420,24 @@ impl KnowledgeEngine {
         let handle = self.get_project_handle(slug).await?;
         with_db(&handle, |conn| {
             let current = draft::get(conn, draft_id)?;
-            let session = self
-                .sessions
-                .open(slug, draft_id, current.version, &current.draft_hash);
-            // Held until the changes are sent, so that editors get them in order.
-            let mut session = session.lock().unwrap_or_else(PoisonError::into_inner);
             // An unchanged draft that was replaced has the same version as before.
-            if current.version == 0 && session_id.is_some_and(|id| id != session.id) {
-                return Err(EngineError::stale(
-                    StaleReason::DraftChanged,
-                    current.draft_hash,
-                ));
+            if current.version == 0
+                && let Some(known) = session_id
+            {
+                let session =
+                    self.sessions
+                        .open(slug, draft_id, current.version, &current.draft_hash);
+                let session = session.lock().unwrap_or_else(PoisonError::into_inner);
+                if known != session.id {
+                    return Err(EngineError::stale(
+                        StaleReason::DraftChanged,
+                        current.draft_hash,
+                    ));
+                }
             }
-            let updated = draft::apply_changes(conn, draft_id, version, &changes)?;
-            if session.version != version {
-                session.reset(&current.content, current.version, &current.draft_hash);
-            }
-            session.accept(
-                changes
-                    .into_iter()
-                    .map(|changes| Update {
-                        client_id: client_id.to_string(),
-                        changes,
-                    })
-                    .collect(),
-                &updated.draft_hash,
-            );
+            let author = CommitInfo::user("");
+            let updated =
+                self.accept_changes(slug, conn, &current, version, client_id, changes, &author)?;
             Ok((updated.version, updated.draft_hash))
         })
         .await
@@ -386,6 +498,24 @@ impl KnowledgeEngine {
         draft_id: &str,
         request: SaveRequest,
     ) -> Result<SavedDraft> {
+        let info = CommitInfo::user(request.summary.trim());
+        let saved = self
+            .save_draft_as(slug, draft_id, request, &info)
+            .await?
+            .value;
+        Ok(SavedDraft {
+            document_id: saved.id,
+        })
+    }
+
+    /// Returns the live document as it is after the save.
+    pub async fn save_draft_as(
+        &self,
+        slug: &str,
+        draft_id: &str,
+        request: SaveRequest,
+        info: &CommitInfo,
+    ) -> Result<Committed<DocumentRecord>> {
         let handle = self.get_project_handle(slug).await?;
         let key = with_db(&handle, |conn| {
             let found = draft::get(conn, draft_id)?;
@@ -396,23 +526,23 @@ impl KnowledgeEngine {
         let _file_guard = self.lock_files(slug, &[&key])?;
         let (handle, _write_guard) = self.lock_project(slug).await?;
         let result = with_db(&handle, |conn| {
-            let id = save(&handle, conn, draft_id, &request)?;
+            let saved = committed(conn, |conn| {
+                let id = save(&handle, conn, draft_id, &request, info)?;
+                resolve_document_row(conn, &id)
+            })?;
             // While the database is locked, as in `discard_draft`.
-            self.sessions
-                .close(slug, draft_id, CloseReason::Saved, Some(id.clone()));
-            Ok(id)
+            self.sessions.close(
+                slug,
+                draft_id,
+                CloseReason::Saved,
+                Some(saved.value.id.clone()),
+            );
+            Ok(saved)
         })
         .await;
-        let document_id = match result {
-            Ok(id) => id,
-            Err(err) => {
-                // The note about a changed live document appears or is updated.
-                self.changed(slug).await;
-                return Err(err);
-            }
-        };
+        // After a failure too, because the note about a changed live document appears or is updated.
         self.changed(slug).await;
-        Ok(SavedDraft { document_id })
+        result
     }
 
     pub async fn draft_attachments(&self, slug: &str, draft_id: &str) -> Result<Vec<Attachment>> {
@@ -520,6 +650,18 @@ impl KnowledgeEngine {
     }
 }
 
+/// By draft ID, then the document by ID or path, then the path of the draft of a new document.
+fn find_draft(conn: &Connection, reference: &str) -> Result<Option<Draft>> {
+    if let Some(found) = draft::find(conn, reference)? {
+        return Ok(Some(found));
+    }
+    match resolve_document_row(conn, reference) {
+        Ok(doc) => draft::of_document(conn, &doc.id),
+        Err(EngineError::DocumentNotFound(_)) => draft::new_at(conn, reference),
+        Err(err) => Err(err),
+    }
+}
+
 /// The path of a new document, which can still be changed when it is saved.
 fn new_target(conn: &Connection, draft: &Draft, request: &SaveRequest) -> Result<RelPath> {
     let Some(filename) = request.filename.as_deref().map(str::trim) else {
@@ -556,6 +698,7 @@ fn save(
     conn: &mut Connection,
     draft_id: &str,
     request: &SaveRequest,
+    info: &CommitInfo,
 ) -> Result<String> {
     let found = draft::get(conn, draft_id)?;
     // An outside edit of the live file is recorded before anything is compared.
@@ -617,7 +760,7 @@ fn save(
         &handle.config,
         conn,
         vec![change],
-        &CommitInfo::user(request.summary.trim()),
+        info,
         Extra {
             saved_draft: Some(draft_id.to_string()),
             ..Extra::default()
@@ -1506,5 +1649,200 @@ pub(super) mod tests {
         events(&mut stream);
         assert!(stream.recv().await.is_none());
         assert_eq!(open().await.unwrap_err().status_code(), 503);
+    }
+
+    fn replacing(old: &str, new: &str) -> [Edit; 1] {
+        [Edit {
+            old_string: old.to_string(),
+            new_string: new.to_string(),
+            replace_all: false,
+        }]
+    }
+
+    #[tokio::test]
+    async fn an_edit_of_an_agent_reaches_the_open_editor() {
+        let f = Fixture::new().await;
+        let doc = f.create("a.md", "😀 one\n\ntwo").await;
+        let id = f.open_draft(&doc.id).await.draft.draft_id;
+        let (version, _) = f.type_text(&id, " typed").await;
+        let view = f.engine.get_draft("proj", &id).await.unwrap();
+        let mut stream = f
+            .engine
+            .draft_stream("proj", &id, version, &view.session)
+            .await
+            .unwrap();
+        events(&mut stream);
+
+        let agent = CommitInfo::agent("claude", "");
+        let edited = f
+            .engine
+            .edit_draft("proj", "a.md", &replacing("one", "1"), &agent)
+            .await
+            .unwrap();
+        assert!(edited.content.ends_with("😀 1\n\ntwo typed"));
+        assert_eq!(edited.draft_id, id);
+        assert_eq!(
+            (
+                edited.updated_by_type.as_str(),
+                edited.updated_by_name.as_str()
+            ),
+            ("agent", "claude")
+        );
+        let received = events(&mut stream);
+        assert_eq!(received.len(), 1, "{received:?}");
+        assert_eq!(received[0]["type"], "changes");
+        assert_eq!(received[0]["version"], version);
+        assert_eq!(received[0]["updates"][0]["client_id"], "agent");
+        let change = &received[0]["updates"][0]["changes"];
+        assert_eq!(
+            draft::changeset::apply(&view.draft.content, change).unwrap(),
+            edited.content
+        );
+        assert!(!f.read("proj/a.md").contains("typed"));
+
+        f.type_text(&id, "!").await;
+        let last = f.engine.get_draft("proj", &id).await.unwrap().draft;
+        assert_eq!(last.updated_by_type, "user");
+    }
+
+    #[tokio::test]
+    async fn an_idle_editor_gets_an_outside_edit_before_the_edit_of_an_agent() {
+        let f = Fixture::new().await;
+        let doc = f.create("a.md", "text").await;
+        let view = f.open_draft(&doc.id).await;
+        let id = view.draft.draft_id;
+        let mut stream = f
+            .engine
+            .draft_stream("proj", &id, 0, &view.session)
+            .await
+            .unwrap();
+        events(&mut stream);
+
+        f.write("proj/a.md", "a longer text from outside");
+        let agent = CommitInfo::agent("claude", "");
+        let edited = f
+            .engine
+            .edit_draft("proj", &doc.id, &replacing("outside", "elsewhere"), &agent)
+            .await
+            .unwrap();
+
+        // Follows the stream as an editor does.
+        let mut shown = Ok(view.draft.content);
+        for event in events(&mut stream) {
+            if event["type"] == "reset" {
+                shown = Ok(event["content"].as_str().unwrap().to_string());
+            }
+            for update in event["updates"].as_array().into_iter().flatten() {
+                shown = shown.and_then(|text| draft::changeset::apply(&text, &update["changes"]));
+            }
+        }
+        assert_eq!(shown.unwrap(), edited.content);
+    }
+
+    #[tokio::test]
+    async fn an_agent_writes_a_new_document_as_a_draft() {
+        let f = Fixture::new().await;
+        let agent = CommitInfo::agent("claude", "Add it");
+        let e = &f.engine;
+        let commits = f.summaries().await;
+        let created = e
+            .create_new_draft_as("proj", "x/new.md", "one\r\ntwo", &agent)
+            .await
+            .unwrap();
+        assert_eq!(created.content, "one\ntwo");
+        assert_eq!(created.updated_by_name, "claude");
+        assert!(!f.path("proj/x/new.md").exists());
+        assert_eq!(f.summaries().await, commits);
+
+        let (read, live_hash) = e.read_draft("proj", "x/new.md").await.unwrap();
+        assert_eq!(
+            (&read.draft_id, live_hash),
+            (&created.draft_id, None::<String>)
+        );
+        let edited = e
+            .edit_draft("proj", "x/new.md", &replacing("two", "2"), &agent)
+            .await
+            .unwrap();
+        let save = |hash: &str| {
+            let request = SaveRequest {
+                expected_hash: hash.to_string(),
+                ..SaveRequest::default()
+            };
+            e.save_draft_as("proj", &created.draft_id, request, &agent)
+        };
+        assert_eq!(
+            stale(save(&created.draft_hash).await),
+            StaleReason::DraftChanged
+        );
+        let saved = save(&edited.draft_hash).await.unwrap();
+        assert_eq!(saved.value.rel_path, "x/new.md");
+        assert!(f.read("proj/x/new.md").ends_with("one\n2"));
+        assert_eq!(f.summaries().await[0], "Add it");
+        assert_eq!(Some(e.head("proj").await.unwrap()), saved.commit_hash);
+        f.assert_consistent("proj").await;
+    }
+
+    #[tokio::test]
+    async fn a_failed_edit_leaves_no_draft_that_counts() {
+        let f = Fixture::new().await;
+        let doc = f.create("a.md", "text").await;
+        let agent = CommitInfo::agent("claude", "");
+        let e = &f.engine;
+        let failed = e
+            .edit_draft("proj", "a.md", &replacing("missing", "x"), &agent)
+            .await;
+        assert_eq!(failed.unwrap_err().code(), "TEXT_NOT_FOUND");
+        assert!(e.list_drafts("proj").await.unwrap().is_empty());
+        assert!(matches!(
+            e.read_draft("proj", "a.md").await,
+            Err(EngineError::DraftNotFound(_))
+        ));
+        e.update_document("proj", &doc.id, "live", Some(&doc.hash), "")
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn reading_a_draft_shows_that_the_live_document_changed() {
+        let f = Fixture::new().await;
+        let doc = f.create("a.md", "text").await;
+        let agent = CommitInfo::agent("claude", "Merge");
+        let e = &f.engine;
+        let edited = e
+            .edit_draft("proj", &doc.id, &replacing("text", "draft"), &agent)
+            .await
+            .unwrap();
+        let (_, live) = e.read_draft("proj", &edited.draft_id).await.unwrap();
+        assert_eq!(live, edited.base_blob_hash);
+
+        f.write("proj/a.md", "outside");
+        let (read, live) = e.read_draft("proj", "a.md").await.unwrap();
+        assert_eq!(live, Some(blobs::hash_bytes(b"outside")));
+        assert_ne!(live, read.base_blob_hash);
+        let mut request = SaveRequest {
+            expected_hash: read.draft_hash,
+            ..SaveRequest::default()
+        };
+        let save = |request| e.save_draft_as("proj", &edited.draft_id, request, &agent);
+        assert_eq!(stale(save(request.clone()).await), StaleReason::LiveChanged);
+        request.base_blob_hash = live;
+        save(request).await.unwrap();
+        assert!(f.read("proj/a.md").ends_with("draft"));
+    }
+
+    #[tokio::test]
+    async fn an_outside_edit_found_while_reading_a_draft_refreshes_the_pages() {
+        let f = Fixture::new().await;
+        f.create("a.md", "text").await;
+        let agent = CommitInfo::agent("claude", "");
+        f.engine
+            .edit_draft("proj", "a.md", &replacing("text", "draft"), &agent)
+            .await
+            .unwrap();
+        f.write("proj/a.md", "outside");
+        let before = f.engine.revision();
+        f.engine.read_draft("proj", "a.md").await.unwrap();
+        assert_eq!(f.summaries().await[0], "Edit a.md outside the app");
+        assert_ne!(f.engine.revision(), before);
     }
 }

@@ -21,7 +21,8 @@ use crate::{
     draft::{self, session::CloseReason},
     error::{EngineError, Result, StaleReason},
     history::{
-        self, Commit, CommitChange, CommitFilter, CommitInfo, CommitPage, blobs, diff, trees,
+        self, AuthorType, Commit, CommitChange, CommitFilter, CommitInfo, CommitPage, blobs, diff,
+        trees,
     },
     path::{RESERVED_ASSETS_DIR, RelPath},
 };
@@ -137,6 +138,60 @@ fn between(conn: &Connection, base: &Commit, commit: &Commit) -> Result<Vec<Comm
             new_blob_hash: d.new,
         })
         .collect())
+}
+
+/// A commit with the files that it changed.
+#[derive(Debug, Clone)]
+pub struct LogEntry {
+    pub commit: Commit,
+    pub changes: Vec<CommitChange>,
+}
+
+/// The part of a unified diff that belongs to one file.
+fn unified(conn: &Connection, commit: &Commit, change: &CommitChange) -> Result<String> {
+    let old_path = change.old_path.as_deref().unwrap_or(&change.path);
+    if is_asset(&change.path) {
+        let size = |hash: &Option<String>| -> Result<String> {
+            let size = match hash {
+                Some(hash) => blobs::size(conn, hash)?,
+                None => None,
+            };
+            Ok(size.map_or_else(|| "none".to_string(), |size| format!("{size} bytes")))
+        };
+        return Ok(format!(
+            "Attachment {}: {} before, {} after\n",
+            change.path,
+            size(&change.old_blob_hash)?,
+            size(&change.new_blob_hash)?
+        ));
+    }
+    // Users and agents choose their summaries, so the summary alone does not identify the import.
+    if commit.parents.is_empty() && commit.author_type == AuthorType::ExternalFs.as_str() {
+        return Ok(format!("Added {}\n", change.path));
+    }
+    let side = |hash: &Option<String>, prefix: &str, path: &str| match hash {
+        Some(_) => format!("{prefix}/{path}"),
+        None => "/dev/null".to_string(),
+    };
+    let header = format!(
+        "--- {}\n+++ {}\n",
+        side(&change.old_blob_hash, "a", old_path),
+        side(&change.new_blob_hash, "b", &change.path)
+    );
+    let text = |hash: &Option<String>| -> Result<String> {
+        hash.as_deref()
+            .map_or_else(|| Ok(String::new()), |hash| blobs::read_text(conn, hash))
+    };
+    let both = text(&change.old_blob_hash).and_then(|old| Ok((old, text(&change.new_blob_hash)?)));
+    Ok(match both {
+        Ok((old, new)) => {
+            let patch = diffy::create_patch(&old, &new).to_string();
+            let hunks = patch.find("\n@@").map_or("", |at| &patch[at + 1..]);
+            format!("{header}{hunks}")
+        }
+        // The other files can still be shown.
+        Err(err) => format!("{header}This version cannot be read: {err}\n"),
+    })
 }
 
 struct RevertPlan {
@@ -387,6 +442,78 @@ impl KnowledgeEngine {
         let handle = self.get_project_handle(slug).await?;
         with_db(&handle, |conn| {
             history::list_commits(conn, &filter, limit, cursor)
+        })
+        .await
+    }
+
+    /// Like `list_commits`, with the changed files of each commit.
+    pub async fn commit_log(
+        &self,
+        slug: &str,
+        filter: CommitFilter,
+        limit: usize,
+        cursor: Option<&str>,
+    ) -> Result<(Vec<LogEntry>, Option<String>)> {
+        let handle = self.get_project_handle(slug).await?;
+        with_db(&handle, |conn| {
+            let page = history::list_commits(conn, &filter, limit, cursor)?;
+            let entries = page
+                .commits
+                .into_iter()
+                .map(|commit| {
+                    let changes = history::changes_of(conn, &commit.hash)?;
+                    Ok(LogEntry { commit, changes })
+                })
+                .collect::<Result<_>>()?;
+            Ok((entries, page.next_cursor))
+        })
+        .await
+    }
+
+    /// The ID of a document that may be deleted, named by its ID or its last path.
+    pub async fn history_document_id(&self, slug: &str, reference: &str) -> Result<String> {
+        let handle = self.get_project_handle(slug).await?;
+        with_db(&handle, |conn| {
+            match resolve_document_row(conn, reference) {
+                Ok(doc) => return Ok(doc.id),
+                Err(EngineError::DocumentNotFound(_)) => {}
+                Err(err) => return Err(err),
+            }
+            if let Some((id, _)) = history::deleted_at(conn, reference)? {
+                return Ok(id);
+            }
+            let filter = CommitFilter {
+                document_id: Some(reference.to_string()),
+                ..CommitFilter::default()
+            };
+            if history::list_commits(conn, &filter, 1, None)?
+                .commits
+                .is_empty()
+            {
+                return Err(EngineError::DocumentNotFound(reference.to_string()));
+            }
+            Ok(reference.to_string())
+        })
+        .await
+    }
+
+    /// The changes of a commit as a unified diff, limited to the files that `wanted` selects.
+    pub async fn commit_diff(
+        &self,
+        slug: &str,
+        hash: &str,
+        wanted: impl Fn(&CommitChange) -> bool + Send,
+    ) -> Result<(Commit, String)> {
+        let handle = self.get_project_handle(slug).await?;
+        with_db(&handle, |conn| {
+            let commit = history::get_commit(conn, hash)?;
+            let mut text = String::new();
+            for change in history::changes_of(conn, hash)? {
+                if wanted(&change) {
+                    text.push_str(&unified(conn, &commit, &change)?);
+                }
+            }
+            Ok((commit, text))
         })
         .await
     }
@@ -1626,5 +1753,134 @@ mod tests {
             .query_row("SELECT document_id FROM attachments", [], |row| row.get(0))
             .unwrap();
         assert_eq!(owner, Some(id));
+    }
+
+    fn replacing(old: &str, new: &str) -> Vec<crate::document::edit::Edit> {
+        vec![crate::document::edit::Edit {
+            old_string: old.to_string(),
+            new_string: new.to_string(),
+            replace_all: false,
+        }]
+    }
+
+    #[tokio::test]
+    async fn a_commit_is_shown_as_one_unified_diff() {
+        let f = Fixture::new().await;
+        let a = f.create("a.md", "one\ntwo\n").await;
+        let b = f.create("b.md", "text\n").await;
+        let e = &f.engine;
+        let agent = CommitInfo::agent("claude", "Change both");
+        let batch = [
+            crate::engine::BatchChange::Move {
+                document: a.id.clone(),
+                expected_hash: a.hash.clone(),
+                new_path: "x/a.md".to_string(),
+                edits: replacing("two", "2"),
+            },
+            crate::engine::BatchChange::Delete {
+                document: b.id.clone(),
+                expected_hash: b.hash.clone(),
+            },
+        ];
+        let done = e.batch_change("proj", &batch, &agent).await;
+        let hash = done.ok().unwrap().commit_hash.unwrap();
+
+        let (commit, all) = e.commit_diff("proj", &hash, |_| true).await.unwrap();
+        assert_eq!(commit.author_name, "claude");
+        for part in [
+            "--- a/a.md\n+++ b/x/a.md\n@@",
+            "\n-two\n+2\n",
+            "--- a/b.md\n+++ /dev/null\n@@",
+            "\n-text\n",
+        ] {
+            assert!(all.contains(part), "{part:?} is not in {all}");
+        }
+        let only_b = |c: &CommitChange| c.document_id.as_deref() == Some(&b.id);
+        let (_, part) = e.commit_diff("proj", &hash, only_b).await.unwrap();
+        assert!(part.starts_with("--- a/b.md"), "{part}");
+        assert!(!part.contains("x/a.md"), "{part}");
+        assert!(e.commit_diff("proj", "none", |_| true).await.is_err());
+
+        let (log, next) = e
+            .commit_log("proj", CommitFilter::default(), 1, None)
+            .await
+            .unwrap();
+        let paths: Vec<&str> = log[0].changes.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(paths, ["b.md", "x/a.md"]);
+        // A new commit between two pages does not shift them.
+        f.create("c.md", "text").await;
+        let (older, _) = e
+            .commit_log("proj", CommitFilter::default(), 1, next.as_deref())
+            .await
+            .unwrap();
+        assert_eq!(older[0].commit.summary, "Add b.md");
+    }
+
+    #[tokio::test]
+    async fn an_attachment_is_shown_with_its_sizes() {
+        let f = Fixture::new().await;
+        let doc = f.create("a.md", "text").await;
+        let draft = f.open_draft(&doc.id).await.draft.draft_id;
+        let (added, markdown) = f.upload(&draft, "a.txt", b"12345").await;
+        f.type_text(&draft, &markdown).await;
+        f.save(&draft).await.unwrap();
+        let head = f.engine.head("proj").await.unwrap();
+        let (_, diff) = f.engine.commit_diff("proj", &head, |_| true).await.unwrap();
+        let expected = format!(
+            "Attachment {}: none before, 5 bytes after\n",
+            added.rel_path
+        );
+        assert!(diff.contains(&expected), "{diff}");
+    }
+
+    #[tokio::test]
+    async fn the_first_import_is_shown_as_a_list_of_paths() {
+        let f = Fixture::new().await;
+        f.write("two/config.yaml", "name: Two\n");
+        f.write("two/a.md", "long text");
+        f.engine.refresh_all().await.unwrap();
+        let head = f.engine.head("two").await.unwrap();
+        let (commit, diff) = f.engine.commit_diff("two", &head, |_| true).await.unwrap();
+        assert_eq!(commit.summary, "Initial import");
+        assert_eq!(diff, "Added a.md\n");
+    }
+
+    #[tokio::test]
+    async fn a_summary_cannot_hide_the_change_of_an_agent() {
+        let f = Fixture::new().await;
+        let doc = f.create("a.md", "before").await;
+        let agent = CommitInfo::agent("claude", "Initial import");
+        let edits = replacing("before", "after");
+        let edited = f
+            .engine
+            .edit_document("proj", "a.md", &edits, &doc.hash, &agent)
+            .await
+            .unwrap();
+        let hash = edited.commit_hash.unwrap();
+        let (_, diff) = f.engine.commit_diff("proj", &hash, |_| true).await.unwrap();
+        assert!(diff.contains("-before"), "{diff}");
+    }
+
+    #[tokio::test]
+    async fn a_deleted_document_is_found_by_id_and_by_its_last_path() {
+        let f = Fixture::new().await;
+        let doc = f.create("a.md", "text").await;
+        let e = &f.engine;
+        e.move_document("proj", "a.md", "b.md", Some(&doc.hash))
+            .await
+            .unwrap();
+        assert_eq!(e.history_document_id("proj", "b.md").await.unwrap(), doc.id);
+        e.delete_document("proj", "b.md", None).await.unwrap();
+        for reference in ["b.md", &doc.id] {
+            let found = e.history_document_id("proj", reference).await.unwrap();
+            assert_eq!(found, doc.id, "{reference}");
+        }
+        assert!(matches!(
+            e.history_document_id("proj", "none.md").await,
+            Err(EngineError::DocumentNotFound(_))
+        ));
+        // The path belongs to the new document now.
+        let new = f.create("b.md", "other").await;
+        assert_eq!(e.history_document_id("proj", "b.md").await.unwrap(), new.id);
     }
 }

@@ -166,6 +166,8 @@ Subcommands:
   - Creates `<data_dir>` and writes a default root `config.yaml` if absent (idempotent; fails cleanly if `config.yaml` already exists and is invalid, succeeds without overwriting if valid).
 - `ai_knowledge status [--data-dir <PATH>] [--json]`:
   - Runs discovery and prints discovered projects, subprojects, document counts, and any health issues with exact affected file/directory paths and error messages.
+- `ai_knowledge start`, `stop`, `restart` and `logs [-f]` *(Phase 7)*:
+  - Control the installed background service ([Phase 7 spec](../phase-7/spec.md), section 12). They ignore `--data-dir`.
 
 ---
 
@@ -221,7 +223,7 @@ confluence:
 
 Validation rules:
 - `server.port`: `1..=65535` (default `6900`).
-- `server.mcp_path`: must start with `/` (default `"/mcp"`).
+- `server.mcp_path`: one or more parts of letters, digits, `-` and `_`, each after a `/`, without `/` at the end (default `"/mcp"`). The first part is not `api`, `static`, `health`, `setup`, `login`, `settings` or `projects`.
 - `auth`: optional `Option<AuthConfig>` matching `notes.md` §2.3 (`kdf`, `kdf_salt_b64`, `kdf_params`, `vault_key_enc`) so Phase 1 preserves Phase 5 credentials without failing validation.
 - `embeddings`: defaults to `provider: "ollama"`, `base_url: "http://127.0.0.1:11434"`, `model: "embeddinggemma:300m"`.
 - `confluence`: defaults to `poll_interval_seconds: 1800` (30 minutes; must be `>= 1`), `profiles: {}`. Each profile stores `base_url` plus optional `email_enc` and `api_token_enc` strings (never decrypted in Phase 1).

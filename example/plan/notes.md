@@ -74,6 +74,7 @@ server:
   host: 0.0.0.0               # Accessible on local network (LAN); serves both Web UI and /mcp
   port: 6900
   mcp_path: /mcp
+  mcp_access: local           # local (only this computer) or network
 
 ui:
   theme: default              # Built-in (default/light, dark, system) or custom slug from <data_dir>/themes/
@@ -398,8 +399,10 @@ Semantic results below a minimum similarity are left out, so a query without any
 └────────────────────┘
 ```
 
+**Installed server**: `make install` builds the release binary, copies it to `~/.local/bin`, and installs it as a background service: a launchd agent on macOS, a systemd user service on Linux. Its documents are in `~/ai_knowledge` by default, and an update keeps the chosen data directory. `ai_knowledge start` and `stop` also turn the start at login on and off. `ai_knowledge restart` and `logs` complete the set. `make mcp` adds the server to Claude Code for all projects of the user. The [Phase 7 spec](phase-7/spec.md) (section 12) has the details.
+
 ### 7.2 MCP Server Surface (Streamable HTTP)
-Exposed on the local server as `POST /mcp`, per the Streamable HTTP transport of MCP 2026-07-28. Access is open to any client that can reach the server, without authentication. The server is stateless: it issues no session IDs, and `GET` and `DELETE` return `405`.
+Exposed on the local server as `POST /mcp`, per the Streamable HTTP transport of MCP 2026-07-28. There is no authentication. By default only programs on the computer of the server may connect; `server.mcp_access: network` opens it to any client that can reach the server. A request with an `Origin` header is rejected. Older protocol versions from 2024-11-05 on work too. The [Phase 7 spec](phase-7/spec.md) has the details: a tool names a project or document by ID or path, a new draft is named by its draft ID or path, the author defaults to the name of the client, `save_draft_to_live` takes `base_blob_hash`, `batch_update_documents` takes a list of edits per document, and results are text. The server is stateless: it issues no session IDs, and `GET` and `DELETE` return `405`.
 
 **Tool errors**: when a tool fails, the HTTP status stays `200` and the tool result has `isError: true`, because an agent reads tool results but may never see an HTTP status. The text is `<status> <CODE>: <what happened>. <next step>.`, with the same status numbers and codes as `/api/*`. Every `409` in this section means this format. Real HTTP error statuses are only for protocol errors, such as an unsupported MCP version.
 
@@ -778,7 +781,7 @@ All tables in 8.1 to 8.3 live inside `<project>/knowledge.db` (WAL mode). The on
 
 ## 10. Implementation Phases & Milestones
 
-Implementation is broken into **13 incremental phases**, designed so **Phase 1 ships the foundational Web UI right away**—allowing every subsequent phase's work to be reviewed and tested directly through the browser UI.
+Implementation is broken into **14 incremental phases**, designed so **Phase 1 ships the foundational Web UI right away**—allowing every subsequent phase's work to be reviewed and tested directly through the browser UI.
 
 | Phase | Focus | Primary Milestone |
 | --- | --- | --- |
@@ -790,6 +793,7 @@ Implementation is broken into **13 incremental phases**, designed so **Phase 1 s
 | **Phase 6** | Text & Hybrid Search | Web UI Search Bar with FTS5 keyword search, Ollama `sqlite-vec` semantic search and hybrid ranking (RRF), plus exact text search, with incremental re-indexing and offline backfill. |
 | **Phase 7** | MCP Server (Streamable HTTP) | Concurrent AI agents connect to `/mcp` for project/subproject creation & discovery, text and hybrid search, Live/Draft read/write with `expected_hash`, attachments, and history—all reviewable in the Web UI. |
 | **Phase 8** | Confluence-Flavored Markdown (CFM) Renderer | Web UI Live View and live editor preview render all CFM extensions (panels, expands, status/Jira/TOC macros, complex HTML tables, `confluence-xml` blocks) with Confluence-like styling. |
+| **Phase 8.5** | Mermaid Diagram Rendering | ` ```mermaid ` blocks render as diagrams in Web UI Live View and live editor preview, fully offline. |
 | **Phase 9** | Confluence Cloud Sync, Drift & Publishing | Lossless CFM <-> Storage XHTML sync, encrypted Live/Draft drift polling, Confluence Mode previews, 3-way diff, single-agent merge tokens, and Draft/Live publishing in the Web UI. |
 | **Phase 10** | Performance: Partial Page Rendering & Sidebar Refresh | Navigation re-renders only the page content; the sidebar loads separately and refreshes on rescan and after in-app changes. |
 | **Phase 11** | Custom Web UI Themes | Built-in Light/Dark/System themes plus validated custom CSS-token themes in `<data_dir>/themes/` with a live Web UI Theme Editor, YAML import/export, and zero-FOUC switching. |
@@ -889,9 +893,10 @@ Implementation is broken into **13 incremental phases**, designed so **Phase 1 s
 - **Readable tool errors**: Failed tools return `isError: true` with status number, code and next step in the text (section 7.2), and wait up to 1 second before `WRITE_IN_PROGRESS`.
 - **Attachment & history tools**: `list_attachments`, `read_attachment` (returning MCP image content for vision-capable agents), `add_attachment` (returning the upload URL, served at `PUT <mcp_path>/attachments/<project_id>/<draft_id>/<filename>`; drafts only), `get_document_history`, and `get_project_history`.
 - **Vault-locked compatibility**: Local project/subproject creation, discovery, read, and write MCP tools continue functioning cleanly even when the vault is locked.
+- **Installation & background service**: `make install`, the commands `ai_knowledge start`, `stop`, `restart` and `logs`, and `make mcp` to connect Claude Code (section 7.1), so that agents can always reach the server.
 
 **Milestone:**
-- Multiple AI agents connect concurrently over Streamable HTTP (`/mcp`) to create or discover projects/subprojects and documents, search them, inspect images, read and write Live documents or Drafts with strict `expected_hash` concurrency safety, and query history—while the user can review every agent edit (with `agent` attribution, side-by-side diffs, **"Mark Reviewed"**, and one-click revert) and every agent-created draft directly in the Web UI.
+- Multiple AI agents connect concurrently over Streamable HTTP (`/mcp`) to create or discover projects/subprojects and documents, search them, inspect images, read and write Live documents or Drafts with strict `expected_hash` concurrency safety, and query history—while the user can review every agent edit (with `agent` attribution, side-by-side diffs and one-click revert) and every agent-created draft directly in the Web UI.
 
 ---
 
@@ -904,6 +909,18 @@ Implementation is broken into **13 incremental phases**, designed so **Phase 1 s
 
 **Milestone:**
 - Opening any CFM document in Local Live View or editing it in the Web UI preview renders panels, expand blocks, status badges, Jira links, TOC, complex HTML tables, `confluence-xml` blocks, and visible comment text with Confluence-like fidelity directly in the browser.
+
+---
+
+### Phase 8.5: Mermaid Diagram Rendering
+**What it does:**
+- **Diagram rendering**: Render ` ```mermaid ` fenced code blocks as diagrams in Local Live View and the Draft Editor's live preview, on top of the Phase 8 shared rendering pipeline.
+- **Offline bundle**: Bundle Mermaid with the Web UI assets (no CDN), within the existing Content-Security-Policy.
+- **Readable errors**: A diagram with invalid syntax shows the error and its source instead of an empty block.
+- **Source unchanged**: The `.md` file keeps the fenced block as written.
+
+**Milestone:**
+- Opening or editing a document with a ` ```mermaid ` block shows the diagram in the browser, without internet access.
 
 ---
 

@@ -1,13 +1,15 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, net::SocketAddr};
 
 use axum::{
     extract::{Path, Query, Request, State},
+    http::{HeaderMap, header},
     middleware::Next,
     response::{IntoResponse, Redirect, Response},
 };
 use serde::Deserialize;
 
 use crate::{
+    config::McpAccess,
     discovery::{DiscoveredProjectSummary, ProjectHealth},
     error::EngineError,
     server::{
@@ -23,7 +25,7 @@ use crate::{
                 render_project_error, render_project_overview, render_project_settings,
                 render_subproject_overview,
             },
-            settings::render_settings,
+            settings::{AgentAccess, render_settings},
         },
     },
 };
@@ -611,7 +613,32 @@ pub async fn login_page(
     render_login(local_next(query.next.as_deref())).into_response()
 }
 
-pub async fn settings_page(State(state): State<AppState>) -> Result<Response, EngineError> {
+/// The address for the command that connects an agent. From the network, the browser already
+/// knows a name that works.
+async fn agent_access(state: &AppState, headers: &HeaderMap) -> AgentAccess {
+    let access = state.engine.mcp_access().await;
+    let listening = state
+        .engine
+        .address()
+        .and_then(|address| address.parse::<SocketAddr>().ok())
+        .filter(|address| !address.ip().is_unspecified());
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .filter(|_| access == McpAccess::Network)
+        .map(str::to_string)
+        .or_else(|| listening.map(|address| address.to_string()))
+        .unwrap_or_else(|| format!("127.0.0.1:{}", state.port));
+    AgentAccess {
+        url: format!("http://{host}{}", state.engine.mcp_path()),
+        access,
+    }
+}
+
+pub async fn settings_page(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, EngineError> {
     // Locked between the check of the session and here.
     let profiles = state.engine.confluence_profiles().await?;
     let webpage = build_webpage_with_assets(
@@ -629,7 +656,8 @@ pub async fn settings_page(State(state): State<AppState>) -> Result<Response, En
     .await;
     let search = state.engine.search_status().await;
     let embeddings = state.engine.root_config().await.embeddings;
-    let page = render_settings(&profiles, &embeddings.base_url, &search);
+    let agents = agent_access(&state, &headers).await;
+    let page = render_settings(&profiles, &embeddings.base_url, &search, &agents);
     Ok(render_webpage(&webpage, page).into_response())
 }
 

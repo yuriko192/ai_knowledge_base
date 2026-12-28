@@ -104,6 +104,9 @@ pub fn render_document_view(
                     strong { "Draft available" }
                     ", last change "
                     time data-relative-time datetime=(draft.updated_at) { (draft.updated_at) }
+                    @if draft.updated_by_type == "agent" {
+                        " by " (draft.updated_by_name)
+                    }
                 }
             }
         }

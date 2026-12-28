@@ -37,8 +37,12 @@ fn edit_type(commit: &Commit) -> Markup {
         "external_fs" => ("badge badge-external", "External"),
         other => ("badge badge-neutral", other),
     };
-    let name = (commit.author_type == "agent").then_some(commit.author_name.as_str());
-    html! { span class=(class) title=[name] { (label) } }
+    html! {
+        span class=(class) { (label) }
+        @if commit.author_type == "agent" {
+            " " span class="author-name" { (commit.author_name) }
+        }
+    }
 }
 
 /// The tooltip of a button that is disabled because it would bring back what is there already.

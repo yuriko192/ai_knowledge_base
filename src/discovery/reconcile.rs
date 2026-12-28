@@ -817,7 +817,9 @@ mod tests {
             let (draft, _) = draft::open_for_document(&mut project.conn, &doc, "old").unwrap();
             if typed {
                 let change = serde_json::json!([3, [0, "!"]]);
-                draft::apply_changes(&mut project.conn, &draft.draft_id, 0, &[change]).unwrap();
+                let author = CommitInfo::user("");
+                draft::apply_changes(&mut project.conn, &draft.draft_id, 0, &[change], &author)
+                    .unwrap();
             }
             let text = with_id(ID_A, "new");
             project.write("a.md", &text);

@@ -4,7 +4,7 @@ mod project;
 
 pub use config::{
     AuthConfig, AuthKdfParams, ConfluenceConfig, ConfluenceProfileConfig, EmbeddingsConfig,
-    RootBlock, RootConfig, ServerConfig, load_or_create_root_config, load_root_config,
+    McpAccess, RootBlock, RootConfig, ServerConfig, load_or_create_root_config, load_root_config,
     save_root_config, write_root_block,
 };
 pub use io::{

@@ -409,6 +409,7 @@ While a file is uploading, the editor shows a placeholder at that position. The 
 ### 9.3 Project and Subproject Pages
 - The list of documents does not show which of them have a draft. The page of the document does (section 9.1).
 - A section **Unpublished Drafts** lists the drafts of new documents. Without it, they could not be found again.
+- The project page has a section **Drafts by Agents** (Phase 7): every draft of the project that an agent changed last, with path, agent and time.
 - The active project in the sidebar gets a **History** button next to **Settings** and **+**. The project page and every subproject page have a **History** button too. The one of a subproject filters the history to it.
 
 ### 9.4 Project History and Commits

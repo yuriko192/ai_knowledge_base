@@ -1,0 +1,16 @@
+# `make install` fills in the @...@ values.
+[Unit]
+Description=ai_knowledge server
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+ExecStart="@APP@" serve --data-dir "@DATA@"
+Restart=on-failure
+RestartSec=2
+# ai_knowledge exits with these when it cannot start. Another try does not help.
+RestartPreventExitStatus=1 2
+
+[Install]
+# Start at login. `ai_knowledge start` turns this on and `ai_knowledge stop` turns it off.
+WantedBy=default.target

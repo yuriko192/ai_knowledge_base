@@ -111,16 +111,20 @@ impl KnowledgeEngine {
         // A project that is not loaded has no history to read.
         let head = self.head(slug).await.unwrap_or_default();
         // Only what a page lists, so that typing in a draft does not refresh every page.
-        let new_drafts: Vec<(String, String)> = self
+        let drafts: Vec<_> = self
             .list_draft_summaries(slug)
             .await
             .unwrap_or_default()
             .into_iter()
-            .filter(|draft| draft.document_id.is_none())
-            .map(|draft| (draft.draft_id, draft.rel_path))
+            .filter(|draft| draft.document_id.is_none() || draft.updated_by_type == "agent")
+            .map(|draft| {
+                let by_agent = (draft.updated_by_type == "agent")
+                    .then_some((draft.updated_by_name, draft.updated_at));
+                (draft.draft_id, draft.rel_path, by_agent)
+            })
             .collect();
         let shown = (
-            new_drafts,
+            drafts,
             head,
             summary.name,
             summary.health,
