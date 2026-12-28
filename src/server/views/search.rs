@@ -243,7 +243,7 @@ fn grouped(number: usize) -> String {
     out
 }
 
-fn reindex_button(project_id: &str) -> Markup {
+pub(super) fn reindex_button(project_id: &str) -> Markup {
     let values = serde_json::json!({ "project": project_id }).to_string();
     html! {
         button

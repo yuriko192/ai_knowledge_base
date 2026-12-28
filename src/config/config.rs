@@ -222,6 +222,7 @@ pub fn save_root_config(data_dir: &Path, config: &RootConfig) -> Result<()> {
 pub enum RootBlock<'a> {
     Auth(&'a AuthConfig),
     Confluence(&'a ConfluenceConfig),
+    Embeddings(&'a EmbeddingsConfig),
 }
 
 impl RootBlock<'_> {
@@ -229,6 +230,7 @@ impl RootBlock<'_> {
         match self {
             Self::Auth(_) => "auth",
             Self::Confluence(_) => "confluence",
+            Self::Embeddings(_) => "embeddings",
         }
     }
 
@@ -236,6 +238,7 @@ impl RootBlock<'_> {
         match self {
             Self::Auth(auth) => serde_json::to_value(auth),
             Self::Confluence(confluence) => serde_json::to_value(confluence),
+            Self::Embeddings(embeddings) => serde_json::to_value(embeddings),
         }
     }
 }

@@ -100,6 +100,7 @@ fn api_router(state: AppState) -> Router<AppState> {
         .route("/auth/logout", post(auth_api::logout))
         .route("/auth/lock", post(auth_api::lock))
         .route("/auth/password", put(auth_api::change_password))
+        .route("/settings/embeddings", put(settings_api::save_embeddings))
         .route(
             "/settings/confluence/profiles",
             get(settings_api::list_profiles),

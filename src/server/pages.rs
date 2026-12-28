@@ -386,7 +386,25 @@ pub async fn project_settings(
 
     let project_path = project_display_path(&state, &slug);
     let config_path = format!("{project_path}/config.yaml");
-    render_project_settings(&webpage, &summary, &config, &config_path).into_response()
+    let embeddings = match &config.embeddings {
+        Some(embeddings) => embeddings.clone(),
+        None => state.engine.root_config().await.embeddings,
+    };
+    let index = state
+        .engine
+        .search_status()
+        .await
+        .into_iter()
+        .find(|status| status.project_id == *project_id);
+    render_project_settings(
+        &webpage,
+        &summary,
+        &config,
+        &config_path,
+        &embeddings,
+        index.as_ref(),
+    )
+    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -610,7 +628,9 @@ pub async fn settings_page(State(state): State<AppState>) -> Result<Response, En
     )
     .await;
     let search = state.engine.search_status().await;
-    Ok(render_webpage(&webpage, render_settings(&profiles, &search)).into_response())
+    let embeddings = state.engine.root_config().await.embeddings;
+    let page = render_settings(&profiles, &embeddings.base_url, &search);
+    Ok(render_webpage(&webpage, page).into_response())
 }
 
 #[cfg(test)]

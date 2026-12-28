@@ -1,4 +1,4 @@
-// The settings page: the password and the Confluence profiles.
+// The settings page: the password, the Ollama address and the Confluence profiles.
 
 import { AuthError, readFailure } from "../auth/core";
 import { submit, value } from "../auth/form";
@@ -34,6 +34,13 @@ function changePassword(form: HTMLFormElement): void {
   });
 }
 
+function saveOllamaUrl(form: HTMLFormElement): void {
+  void submit(form, async () => {
+    await send("/api/settings/embeddings", "PUT", { base_url: value(form, "ollama_url") });
+    window.location.reload();
+  });
+}
+
 function saveProfile(form: HTMLFormElement): void {
   void submit(form, async () => {
     await send(profileUrl(value(form, "name")), "PUT", {
@@ -52,7 +59,9 @@ document.addEventListener("submit", (event: SubmitEvent) => {
     ? changePassword
     : form.matches("[data-profile-form]")
       ? saveProfile
-      : null;
+      : form.matches("[data-ollama-form]")
+        ? saveOllamaUrl
+        : null;
   if (handle) {
     event.preventDefault();
     handle(form);

@@ -1,10 +1,11 @@
 use maud::{Markup, html};
 
 use crate::{
-    config::ProjectConfig,
+    config::{EmbeddingsConfig, ProjectConfig},
     discovery::{DiscoveredProjectSummary, SubprojectInfo},
     document::DocumentRecord,
     draft::DraftSummary,
+    engine::IndexStatus,
     ordering::{ProjectEntry, ordered_children},
     server::views::{
         components::{
@@ -12,6 +13,7 @@ use crate::{
         },
         icons,
         layout::{WebpageContext, render_webpage, render_webpage_without_banner_for},
+        search::reindex_button,
     },
 };
 
@@ -347,11 +349,59 @@ pub fn render_subproject_overview(
     render_webpage(webpage, content)
 }
 
+fn render_embeddings_section(
+    embeddings: &EmbeddingsConfig,
+    overridden: bool,
+    index: Option<&IndexStatus>,
+) -> Markup {
+    html! {
+        section class="card settings-card" {
+            h2 { "Embeddings" }
+            table class="data-table" {
+                tbody {
+                    tr { th { "Model" } td { code class="mono" { (embeddings.model) } } }
+                    tr { th { "Provider" } td { (embeddings.provider) } }
+                    tr { th { "Address" } td { code class="mono" { (embeddings.base_url) } } }
+                    tr {
+                        th { "Set in" }
+                        td {
+                            @if overridden {
+                                "This project's config.yaml"
+                            } @else {
+                                "Global settings"
+                            }
+                        }
+                    }
+                    @if let Some(index) = index {
+                        tr {
+                            th { "Embedded sections" }
+                            td { (index.embedded) " of " (index.sections) }
+                        }
+                        @if index.failed > 0 {
+                            tr { th { "Failed sections" } td { (index.failed) } }
+                        }
+                        @if index.needs_reindex {
+                            tr {
+                                th { "Problem" }
+                                td { "The model changed. " (reindex_button(&index.project_id)) }
+                            }
+                        } @else if let Some(problem) = &index.problem {
+                            tr { th { "Problem" } td { (problem) } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn render_project_settings(
     webpage: &WebpageContext,
     summary: &DiscoveredProjectSummary,
     config: &ProjectConfig,
     config_path: &str,
+    embeddings: &EmbeddingsConfig,
+    index: Option<&IndexStatus>,
 ) -> Markup {
     let project_id = &summary.id;
     // Merge discovered subprojects with configured keys so user can edit all display names.
@@ -434,20 +484,13 @@ pub fn render_project_settings(
                 }
             }
 
-            @if let Some(emb) = &config.embeddings {
-                div class="inline-panel" {
-                    div class="page-subtitle" {
-                        strong { "Per-project embeddings override (preserved verbatim): " }
-                        code class="mono" { (emb.provider) " / " (emb.model) " @ " (emb.base_url) }
-                    }
-                }
-            }
-
             div class="form-actions" {
                 button type="submit" class="btn btn-primary" { "Save Config" }
                 a href=(format!("/projects/{project_id}")) class="btn" { "Cancel" }
             }
         }
+
+        (render_embeddings_section(embeddings, config.embeddings.is_some(), index))
 
         div class="danger-zone" {
             (delete_folder_button(

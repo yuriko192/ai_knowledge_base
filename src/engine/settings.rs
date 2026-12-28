@@ -1,7 +1,8 @@
-//! The password and the Confluence profiles, both kept in the root `config.yaml`.
+//! The password, the Ollama address and the Confluence profiles, all kept in the root `config.yaml`.
 
 use std::net::IpAddr;
 
+use reqwest::Url;
 use serde::Serialize;
 use zeroize::Zeroizing;
 
@@ -74,8 +75,17 @@ impl KnowledgeEngine {
     /// Takes over the root settings, and locks the vault if the password settings differ.
     pub(super) async fn take_root_config(&self, config: RootConfig) {
         let changed = self.auth.replace_config(config.auth.clone());
-        *self.root_config.write().await = config;
+        let embeddings_changed = {
+            let mut current = self.root_config.write().await;
+            let differs = current.embeddings != config.embeddings;
+            *current = config;
+            differs
+        };
         self.search.wake();
+        if embeddings_changed {
+            self.search.recheck();
+            self.live.bump();
+        }
         if changed {
             tracing::warn!("the password settings changed, so all sessions ended");
             self.warn_if_no_password();
@@ -159,6 +169,30 @@ impl KnowledgeEngine {
         let config = write_root_block(self.data_dir(), RootBlock::Auth(&auth))?;
         self.auth.change(auth, cookie);
         *self.root_config.write().await = config;
+        Ok(())
+    }
+
+    pub async fn save_ollama_url(&self, base_url: &str) -> Result<()> {
+        let base_url = base_url.trim().trim_end_matches('/');
+        let usable = Url::parse(base_url).is_ok_and(|url| {
+            url.scheme() == "http"
+                && url.has_host()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+        });
+        if !usable || !base_url.starts_with("http://") {
+            return Err(EngineError::InvalidConfig(
+                "The Ollama address must look like http://host:port".to_string(),
+            ));
+        }
+
+        let _recovery_guard = self.recovery_lock.lock().await;
+        let mut embeddings = self.root_config_on_disk().await?.embeddings;
+        embeddings.base_url = base_url.to_string();
+        let config = write_root_block(self.data_dir(), RootBlock::Embeddings(&embeddings))?;
+        self.take_root_config(config).await;
         Ok(())
     }
 

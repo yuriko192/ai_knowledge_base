@@ -164,6 +164,7 @@ pub struct SearchBanners {
 #[derive(Default)]
 pub(super) struct SearchState {
     wake: Notify,
+    recheck: Notify,
     ollama: Arc<Ollama>,
     /// By slug, the model of the index and the one in the settings.
     mismatched: Mutex<BTreeMap<String, (String, String)>>,
@@ -172,6 +173,11 @@ pub(super) struct SearchState {
 impl SearchState {
     pub(super) fn wake(&self) {
         self.wake.notify_one();
+    }
+
+    /// Asks for a connection check now, so that a new address does not wait for the next one.
+    pub(super) fn recheck(&self) {
+        self.recheck.notify_one();
     }
 
     fn mismatched(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, (String, String)>> {
@@ -1148,7 +1154,10 @@ impl KnowledgeEngine {
                 self.live.bump();
                 self.search.wake();
             }
-            tokio::time::sleep(RETRY_AFTER).await;
+            tokio::select! {
+                () = self.search.recheck.notified() => {}
+                () = tokio::time::sleep(RETRY_AFTER) => {}
+            }
         }
     }
 }

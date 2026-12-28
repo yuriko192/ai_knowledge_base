@@ -1,4 +1,4 @@
-//! Confluence profiles. No response contains a token.
+//! The Ollama address and the Confluence profiles. No response contains a token.
 
 use axum::{
     Json,
@@ -22,6 +22,21 @@ struct ProfileRequest {
     email: String,
     #[serde(default)]
     api_token: String,
+}
+
+#[derive(Deserialize)]
+struct EmbeddingsRequest {
+    base_url: String,
+}
+
+pub async fn save_embeddings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response> {
+    let request: EmbeddingsRequest = parse_payload(&headers, &body)?;
+    state.engine.save_ollama_url(&request.base_url).await?;
+    Ok(Json(json!({})).into_response())
 }
 
 pub async fn list_profiles(State(state): State<AppState>) -> Result<Response> {

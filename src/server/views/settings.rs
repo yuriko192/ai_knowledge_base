@@ -48,7 +48,11 @@ fn profile_row(profile: &ProfileView) -> Markup {
     }
 }
 
-pub fn render_settings(profiles: &[ProfileView], search: &[IndexStatus]) -> Markup {
+pub fn render_settings(
+    profiles: &[ProfileView],
+    ollama_url: &str,
+    search: &[IndexStatus],
+) -> Markup {
     html! {
         h1 { "Settings" }
         section class="card settings-card" {
@@ -64,6 +68,18 @@ pub fn render_settings(profiles: &[ProfileView], search: &[IndexStatus]) -> Mark
         }
         section class="card settings-card" {
             h2 { "Search" }
+            form class="form-stack" method="post" data-ollama-form {
+                div class="form-error" data-settings-error role="alert" hidden {}
+                div class="form-field" {
+                    label for="ollama_url" { "Ollama address" }
+                    input id="ollama_url" name="ollama_url" type="url" value=(ollama_url) required;
+                }
+                small {
+                    "The text of documents is sent to this address. Projects with their own \
+                     embeddings settings keep their address."
+                }
+                button type="submit" class="btn btn-primary" { "Save Address" }
+            }
             (render_status(search))
         }
         section class="card settings-card" {
