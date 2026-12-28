@@ -258,10 +258,16 @@ fn render_toc(toc: &[TocEntry]) -> Markup {
 fn editor_toolbar() -> Markup {
     html! {
         div class="editor-toolbar" {
-            div class="segmented-control" role="group" aria-label="Editor view mode" {
-                button type="button" data-set-editor-mode="code" aria-pressed="false" { "Code Only" }
-                button type="button" data-set-editor-mode="split" class="is-active" aria-pressed="true" { "Side by Side" }
-                button type="button" data-set-editor-mode="preview" aria-pressed="false" { "Preview" }
+            div class="editor-view-options" {
+                div class="segmented-control" role="group" aria-label="Editor view mode" {
+                    button type="button" data-set-editor-mode="code" aria-pressed="false" { "Code Only" }
+                    button type="button" data-set-editor-mode="split" class="is-active" aria-pressed="true" { "Side by Side" }
+                    button type="button" data-set-editor-mode="preview" aria-pressed="false" { "Preview" }
+                }
+                button type="button" class="editor-sync-toggle" role="switch" data-editor-sync-scroll aria-checked="true" {
+                    span class="switch-track" aria-hidden="true" {}
+                    "Sync Scroll"
+                }
             }
             div class="page-actions" {
                 button type="button" class="btn btn-danger" data-editor-discard { "Discard Draft" }

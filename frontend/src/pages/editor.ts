@@ -7,11 +7,13 @@ import { apiFetch } from "../auth/request";
 import { errorMessage, json, request, ApiError, type DraftView, type LiveState } from "../editor/api";
 import { DraftConnection, type ClosedReason } from "../editor/connection";
 import { firstVisible, hideFrontmatter } from "../editor/frontmatter";
+import { scrollSync, type ScrollSync } from "../editor/scroll_sync";
 import { uploads } from "../editor/uploads";
 
 type EditorMode = "code" | "split" | "preview";
 
 const EDITOR_MODE_KEY = "ai_knowledge_editor_mode";
+const SYNC_SCROLL_KEY = "ai_knowledge_editor_sync_scroll";
 const PREVIEW_AFTER_MS = 300;
 
 function isEditorMode(value: string | null | undefined): value is EditorMode {
@@ -33,6 +35,22 @@ function getSavedEditorMode(): EditorMode {
 function saveEditorMode(mode: EditorMode): void {
   try {
     window.localStorage.setItem(EDITOR_MODE_KEY, mode);
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+function getSavedSyncScroll(): boolean {
+  try {
+    return window.localStorage.getItem(SYNC_SCROLL_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
+
+function saveSyncScroll(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(SYNC_SCROLL_KEY, enabled ? "on" : "off");
   } catch {
     // Ignore storage access errors
   }
@@ -67,6 +85,7 @@ async function initEditor(root: HTMLElement): Promise<void> {
   let closedMeanwhile: (() => void) | null = null;
   let previewTimer: number | undefined;
   let previewsSent = 0;
+  let sync: ScrollSync | null = null;
   const editable = new Compartment();
   let loggedOut = false;
   const showStatus = (text: string): void => {
@@ -105,6 +124,7 @@ async function initEditor(root: HTMLElement): Promise<void> {
           preview.replaceChildren(...next.childNodes);
         };
         (window.akKeepOpen ?? ((_, run) => run()))(preview, replace);
+        sync?.align();
       }
     } catch {
       // The next change tries again.
@@ -137,6 +157,10 @@ async function initEditor(root: HTMLElement): Promise<void> {
         connection.extension(),
         uploads(() => draftUrl("/attachments"), showError),
         EditorView.updateListener.of((update) => {
+          // Heights of lines that were not drawn yet are estimates, so measuring them moves headings.
+          if (update.geometryChanged) {
+            requestAnimationFrame(() => sync?.align());
+          }
           if (!update.docChanged) {
             return;
           }
@@ -150,6 +174,7 @@ async function initEditor(root: HTMLElement): Promise<void> {
   });
 
   view.dispatch({ selection: { anchor: firstVisible(view.state) } });
+  sync = scrollSync(view, preview);
 
   const setReadOnly = (readOnly: boolean): void => {
     view.dispatch({
@@ -374,9 +399,22 @@ async function initEditor(root: HTMLElement): Promise<void> {
       if (isEditorMode(next)) {
         saveEditorMode(next);
         setMode(next);
+        sync?.align();
         void refreshPreview();
       }
     });
+  });
+
+  const syncButton = part<HTMLButtonElement>("sync-scroll")!;
+  const setSyncScroll = (enabled: boolean): void => {
+    syncButton.setAttribute("aria-checked", String(enabled));
+    sync?.setEnabled(enabled);
+  };
+  setSyncScroll(getSavedSyncScroll());
+  syncButton.addEventListener("click", () => {
+    const enabled = syncButton.getAttribute("aria-checked") !== "true";
+    saveSyncScroll(enabled);
+    setSyncScroll(enabled);
   });
 
   window.addEventListener("ak:logged-out", () => {
