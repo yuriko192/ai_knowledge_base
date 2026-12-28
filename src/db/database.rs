@@ -1,15 +1,19 @@
-use std::{path::Path, time::Duration};
+use std::{path::Path, sync::Once, time::Duration};
 
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
-use rusqlite::{Connection, ErrorCode, MAIN_DB, OpenFlags, OptionalExtension};
+use rusqlite::{
+    Connection, ErrorCode, MAIN_DB, OpenFlags, OptionalExtension,
+    auto_extension::{RawAutoExtension, register_auto_extension},
+};
 
 use crate::{
     db::migrations::run_migrations,
     error::{EngineError, Result},
     path::PROJECT_DB_FILE,
+    search::index,
 };
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 3;
+pub const CURRENT_SCHEMA_VERSION: i64 = 4;
 
 /// The `busy_timeout` of a project database.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -329,10 +333,50 @@ fn check_schema(conn: &Connection, db_path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Adds `sqlite-vec` to every connection that is opened from now on.
+fn register_vector_extension() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: `sqlite3_vec_init` is an SQLite extension entry point, which the crate declares
+        // without its arguments.
+        let result = unsafe {
+            let init = std::mem::transmute::<*const (), RawAutoExtension>(
+                sqlite_vec::sqlite3_vec_init as *const (),
+            );
+            register_auto_extension(init)
+        };
+        if let Err(err) = result {
+            tracing::warn!(error = %err, "semantic search is not available");
+        }
+    });
+}
+
+/// The index is not worth a rebuild of the whole database, so its damage never counts.
+fn quick_check(conn: &mut Connection) -> Result<String> {
+    let run = |conn: &Connection| {
+        conn.query_row("PRAGMA quick_check(1)", [], |row| row.get::<_, String>(0))
+    };
+    let first = run(conn);
+    let report = match &first {
+        Ok(report) => report.clone(),
+        Err(err) => err.to_string(),
+    };
+    if !report.contains("chunks_fts") {
+        return Ok(first?);
+    }
+    tracing::warn!(
+        report,
+        "the search index is damaged, so it is created again"
+    );
+    index::reset(conn)?;
+    Ok(run(conn)?)
+}
+
 /// Opens (or creates) `<project_dir>/knowledge.db`, applies required PRAGMAs,
 /// runs `PRAGMA quick_check(1)`, and applies incremental migrations up to
 /// `CURRENT_SCHEMA_VERSION`.
 pub fn open_project_db(project_dir: &Path) -> Result<Connection> {
+    register_vector_extension();
     let db_path = project_dir.join(PROJECT_DB_FILE);
     open_and_migrate(&db_path).map_err(|err| classify_db_error(&db_path, err))
 }
@@ -353,7 +397,7 @@ fn open_and_migrate(db_path: &Path) -> Result<Connection> {
          PRAGMA temp_store = MEMORY;",
     )?;
 
-    let check: String = conn.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+    let check = quick_check(&mut conn)?;
     if check != "ok" {
         return Err(EngineError::DatabaseCorruption(format!(
             "Database corruption detected: {db_file}: quick_check failed: {check}"
@@ -369,6 +413,7 @@ fn open_and_migrate(db_path: &Path) -> Result<Connection> {
 
     check_schema(&conn, db_path)?;
     run_migrations(&mut conn)?;
+    index::ensure_tables(&mut conn)?;
     Ok(conn)
 }
 
@@ -409,12 +454,20 @@ mod tests {
             [
                 "attachments",
                 "blobs",
+                "chunks",
+                "chunks_fts",
+                "chunks_fts_config",
+                "chunks_fts_content",
+                "chunks_fts_data",
+                "chunks_fts_docsize",
+                "chunks_fts_idx",
                 "commit_changes",
                 "commits",
                 "document_drafts",
                 "documents",
                 "project_parameters",
                 "refs",
+                "search_documents",
                 "subprojects",
                 "trees",
             ]
@@ -426,6 +479,9 @@ mod tests {
                 "idx_attachments_document_id",
                 "idx_attachments_draft_id",
                 "idx_blobs_base_hash",
+                "idx_chunks_content_hash",
+                "idx_chunks_document_order",
+                "idx_chunks_pending_embedding",
                 "idx_commit_changes_document_id",
                 "idx_commit_changes_path",
                 "idx_commits_created_at",
@@ -498,8 +554,13 @@ mod tests {
             .unwrap();
         }
         let conn = open_project_db(dir.path()).unwrap();
-        assert_eq!(schema_version(&conn), "3");
-        assert_eq!(names(&conn, "table").len(), SCHEMA_TABLES.len());
+        assert_eq!(schema_version(&conn), CURRENT_SCHEMA_VERSION.to_string());
+        for (_, table, _) in SCHEMA_TABLES {
+            assert!(
+                names(&conn, "table").contains(&table.to_string()),
+                "{table}"
+            );
+        }
         let id: String = conn
             .query_row("SELECT id FROM documents", [], |row| row.get(0))
             .unwrap();
@@ -713,5 +774,60 @@ mod tests {
             schema_version(&open_project_db(dir.path()).unwrap()),
             CURRENT_SCHEMA_VERSION.to_string()
         );
+    }
+
+    /// Fills the index by hand, because no document is needed to damage it.
+    fn index_a_row(dir: &Path) {
+        let conn = open_project_db(dir).unwrap();
+        conn.execute_batch(
+            "INSERT INTO chunks_fts (rowid, title, heading_path, tags, rel_path, content)
+             VALUES (1, 't', '', '', 'a.md', 'word');
+             INSERT INTO search_documents VALUES ('d', 'h', 'a.md', '', '');
+             INSERT INTO project_parameters VALUES ('embedding_model', 'm', '', '');",
+        )
+        .unwrap();
+    }
+
+    fn rows(conn: &Connection, table: &str) -> i64 {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_damaged_search_index_is_emptied_and_not_reported() {
+        for damage in [
+            "UPDATE chunks_fts_content SET c4 = 'changed'",
+            "DROP TABLE chunks",
+            "DROP TABLE search_documents",
+            "UPDATE project_parameters SET value = '0' WHERE key = 'search_index_version'",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            index_a_row(dir.path());
+            let conn = open_project_db(dir.path()).unwrap();
+            assert_eq!(rows(&conn, "search_documents"), 1, "{damage}");
+            conn.execute_batch(damage).unwrap();
+            drop(conn);
+
+            let conn = open_project_db(dir.path()).unwrap();
+            for table in ["chunks", "chunks_fts", "search_documents"] {
+                assert_eq!(rows(&conn, table), 0, "{damage}: {table}");
+            }
+            assert_eq!(index::parameter(&conn, "embedding_model").unwrap(), None);
+            let version = index::parameter(&conn, "search_index_version").unwrap();
+            assert_eq!(version, Some(index::INDEX_VERSION.to_string()));
+        }
+    }
+
+    #[test]
+    fn every_project_database_can_compare_vectors() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open_project_db(dir.path()).unwrap();
+        let version: String = conn
+            .query_row("SELECT vec_version()", [], |row| row.get(0))
+            .unwrap();
+        assert!(version.starts_with('v'), "{version}");
+        assert!(!index::has_vectors(&conn).unwrap());
     }
 }

@@ -1,6 +1,9 @@
 use maud::{Markup, html};
 
-use crate::engine::{Credentials, ProfileView};
+use crate::{
+    engine::{Credentials, IndexStatus, ProfileView},
+    server::views::search::render_status,
+};
 
 fn field(id: &str, label: &str, kind: &str, autocomplete: &str, required: bool) -> Markup {
     html! {
@@ -45,7 +48,7 @@ fn profile_row(profile: &ProfileView) -> Markup {
     }
 }
 
-pub fn render_settings(profiles: &[ProfileView]) -> Markup {
+pub fn render_settings(profiles: &[ProfileView], search: &[IndexStatus]) -> Markup {
     html! {
         h1 { "Settings" }
         section class="card settings-card" {
@@ -58,6 +61,10 @@ pub fn render_settings(profiles: &[ProfileView]) -> Markup {
                 (field("repeat_password", "Repeat new password", "password", "new-password", true))
                 button type="submit" class="btn btn-primary" { "Change Password" }
             }
+        }
+        section class="card settings-card" {
+            h2 { "Search" }
+            (render_status(search))
         }
         section class="card settings-card" {
             h2 { "Confluence Profiles" }

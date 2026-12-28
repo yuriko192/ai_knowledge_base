@@ -120,6 +120,7 @@ pub(super) async fn build_webpage_with_assets(
         confluence_profiles,
         revision,
         notices: state.engine.notices(),
+        search: state.engine.search_banners().await,
         fixed_content: false,
     }
 }
@@ -608,7 +609,8 @@ pub async fn settings_page(State(state): State<AppState>) -> Result<Response, En
         vec!["/static/pages/settings.js"],
     )
     .await;
-    Ok(render_webpage(&webpage, render_settings(&profiles)).into_response())
+    let search = state.engine.search_status().await;
+    Ok(render_webpage(&webpage, render_settings(&profiles, &search)).into_response())
 }
 
 #[cfg(test)]

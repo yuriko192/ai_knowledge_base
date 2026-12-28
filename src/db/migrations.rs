@@ -4,6 +4,7 @@ use uuid::Uuid;
 use crate::{
     db::database::{CURRENT_SCHEMA_VERSION, utc_now_rfc3339},
     error::{EngineError, Result},
+    search::index::{INDEX_VERSION, TABLES_SQL, set_parameter},
 };
 
 const SCHEMA_BOOTSTRAP_SQL: &str = "
@@ -210,6 +211,10 @@ pub fn run_migrations(conn: &mut Connection) -> Result<()> {
             }
             2 => assign_subproject_uuids(&tx)?,
             3 => tx.execute_batch(MIGRATION_V3_SQL)?,
+            4 => {
+                tx.execute_batch(TABLES_SQL)?;
+                set_parameter(&tx, "search_index_version", &INDEX_VERSION.to_string())?;
+            }
             _ => unreachable!("unhandled migration version {version}"),
         }
         let now = utc_now_rfc3339();

@@ -6,10 +6,12 @@ use crate::{
     discovery::{DiscoveredProjectSummary, IssueSeverity, ProjectHealth},
     document::DocumentRecord,
     draft::DraftSummary,
+    engine::SearchBanners,
     server::views::{
         auth::{lock_dialog, login_dialog},
         components::{health_banner, sidebar_entry_tree},
         icons,
+        search::{render_search_banners, render_search_dialog},
     },
 };
 
@@ -52,6 +54,7 @@ pub struct WebpageContext {
     pub revision: String,
     /// Messages about the server itself, shown on every page.
     pub notices: Vec<String>,
+    pub search: SearchBanners,
     /// For old versions and commits, whose content never changes.
     pub fixed_content: bool,
 }
@@ -227,6 +230,10 @@ fn render_topbar(error_count: usize, warning_count: usize, has_toc: bool) -> Mar
                     span class="brand-mark" { "ak" }
                     span { "AI Knowledge" }
                 }
+            }
+            button type="button" class="search-field" data-search-open {
+                span { "Search" }
+                kbd data-search-shortcut { "Ctrl+K" }
             }
             div class="topbar-right" {
                 (live_part("counters", html! {
@@ -482,6 +489,7 @@ fn render_document(
         @if !banner_issues.is_empty() {
             (health_banner(&banner_issues))
         }
+        (render_search_banners(&ctx.search))
         (render_breadcrumbs(&ctx.breadcrumbs))
         (content)
     };
@@ -511,6 +519,9 @@ fn render_document(
                         (render_sidebar(ctx))
 
                         main class="main-content" {
+                            div class="floating-crumbs" {
+                                div class="breadcrumbs" data-floating-crumbs hidden {}
+                            }
                             (live_part("main", main))
                         }
 
@@ -523,6 +534,7 @@ fn render_document(
                         (live_part("dialogs", dialogs))
                     }
 
+                    (render_search_dialog(ctx))
                     (render_new_project_modal(ctx))
                     (login_dialog())
                     (lock_dialog())

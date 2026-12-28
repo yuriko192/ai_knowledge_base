@@ -167,7 +167,7 @@ The engine keeps a revision: a random ID of this server start and a counter, for
 
 `publish(slug)` is called at the end of every scan and of every engine function that changes live files, folders, settings or the order. It is also called when opening a document has recorded an outside edit. It increases the counter only if one of these differs from the last call for this project: the hash of `HEAD`, name, health, issues, subprojects, or order.
 
-**For Phase 6**: the search index subscribes to the same signal. It does not say what changed. The index stores the last commit that it processed for each project and works through the newer ones. A missed signal or a crash therefore loses nothing.
+**For Phase 6**: the search index is woken at the same points. It does not follow the commits but compares the documents with what it has indexed (Phase 6 spec, section 3.1), so a missed signal or a crash loses nothing.
 
 ### 5.2 Stream
 `GET /api/events?revision=k3f9-42` stays open and returns one JSON object per line: `{ "revision": "k3f9-43" }`.

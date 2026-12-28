@@ -2,7 +2,7 @@
 
 A local-first knowledge and document management server built in **Rust** for both **humans** and **AI agents** to store, search, review, and update project documentation.
 
-> **Project Status:** Phases 1 to 5 are implemented, and more automated tests are planned. The full system design is documented in [`notes.md`](example/plan/notes.md), and Phase 1 is specified in [`plan/phase-1/spec.md`](example/plan/phase-1/spec.md).
+> **Project Status:** Phases 1 to 6 are implemented, and more automated tests are planned. The full system design is documented in [`notes.md`](example/plan/notes.md), and Phase 1 is specified in [`plan/phase-1/spec.md`](example/plan/phase-1/spec.md).
 
 ## Key Features
 
@@ -102,7 +102,7 @@ Development is organized into 13 incremental phases so the base Web UI ships in 
 | **Phase 3** | Merkle DAG History, Concurrency, Drafts & Attachments | [`plan/phase-3/spec.md`](example/plan/phase-3/spec.md) — Implemented |
 | **Phase 4** | Live File Watcher (`external_fs` commits & rename detection) | [`plan/phase-4/spec.md`](example/plan/phase-4/spec.md) — Implemented |
 | **Phase 5** | Auth, Request Signing & Vault Encryption | [`plan/phase-5/spec.md`](example/plan/phase-5/spec.md) — Implemented |
-| **Phase 6** | Text & Hybrid Search (FTS5 + Ollama `sqlite-vec` + RRF) | Planned |
+| **Phase 6** | Text & Hybrid Search (FTS5 + Ollama `sqlite-vec` + RRF) | [`plan/phase-6/spec.md`](example/plan/phase-6/spec.md) — Implemented |
 | **Phase 7** | MCP Server (Streamable HTTP `/mcp`) | Planned |
 | **Phase 8** | Confluence-Flavored Markdown (CFM) Renderer | Planned |
 | **Phase 9** | Confluence Cloud Sync, Drift & Publishing | Planned |
@@ -119,6 +119,7 @@ Development is organized into 13 incremental phases so the base Web UI ships in 
 - [`plan/phase-3/spec.md`](example/plan/phase-3/spec.md) — Phase 3 specification (version history, conflict checks, shared drafts, and attachments).
 - [`plan/phase-4/spec.md`](example/plan/phase-4/spec.md) — Phase 4 specification (file watcher and live pages).
 - [`plan/phase-5/spec.md`](example/plan/phase-5/spec.md) — Phase 5 specification (password, signed requests, and vault encryption).
+- [`plan/phase-6/spec.md`](example/plan/phase-6/spec.md) — Phase 6 specification (keyword, semantic, and exact text search).
 
 ## License
 

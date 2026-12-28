@@ -6,6 +6,7 @@ mod guard;
 mod history_pages;
 mod links;
 mod pages;
+mod search_api;
 mod server;
 mod settings_api;
 pub mod views;

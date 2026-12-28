@@ -11,6 +11,7 @@ pub mod history;
 pub mod markdown;
 pub mod ordering;
 pub mod path;
+pub mod search;
 pub mod server;
 pub mod trash;
 pub mod watcher;

@@ -14,7 +14,9 @@ use crate::{
     attachment::MAX_ATTACHMENT_BYTES,
     engine::KnowledgeEngine,
     error::{EngineError, Result},
-    server::{api, assets, auth_api, draft_api, guard, history_pages, pages, settings_api},
+    server::{
+        api, assets, auth_api, draft_api, guard, history_pages, pages, search_api, settings_api,
+    },
     trash,
     watcher::watch_data_dir,
 };
@@ -106,6 +108,9 @@ fn api_router(state: AppState) -> Router<AppState> {
             "/settings/confluence/profiles/{name}",
             put(settings_api::save_profile).delete(settings_api::delete_profile),
         )
+        .route("/search", get(search_api::search))
+        .route("/search/status", get(search_api::status))
+        .route("/search/reindex", post(search_api::reindex))
         .route("/system/projects", get(api::list_projects))
         .route("/system/projects/refresh", post(api::refresh_projects))
         .route("/events", get(api::events))
@@ -184,6 +189,8 @@ pub async fn run_server(engine: Arc<KnowledgeEngine>, host: &str, port: u16) -> 
 
     tokio::spawn(erase_old_trash_daily(engine.data_dir().to_path_buf()));
     tokio::spawn(watch_data_dir(Arc::clone(&engine)));
+    let search = Arc::clone(&engine);
+    tokio::spawn(async move { search.run_search_tasks().await });
     let streams = Arc::clone(&engine);
     let listener = TcpListener::bind(addr).await?;
     let local_addr = listener.local_addr()?;
@@ -1588,6 +1595,9 @@ mod tests {
             ("GET", "/api/settings/confluence/profiles".to_string()),
             ("PUT", "/api/settings/confluence/profiles/a".to_string()),
             ("DELETE", "/api/settings/confluence/profiles/a".to_string()),
+            ("GET", "/api/search".to_string()),
+            ("GET", "/api/search/status".to_string()),
+            ("POST", "/api/search/reindex".to_string()),
             ("GET", "/api/system/projects".to_string()),
             ("POST", "/api/system/projects/refresh".to_string()),
             ("GET", "/api/events".to_string()),
@@ -1914,5 +1924,173 @@ mod tests {
         // A folder that does not exist yet hides no draft.
         assert_eq!(shown(&s.page("")).await, [false, true]);
         assert_eq!(shown(&sub).await, [true, false]);
+    }
+
+    #[tokio::test]
+    async fn search_understands_filters_and_scopes() {
+        let s = TestServer::start().await;
+        s.create("sub/a.md", "---\ntags: [api]\n---\nneedle one\n")
+            .await;
+        s.create("b.md", "needle two").await;
+        s.engine.create_project("two", "Two", None).await.unwrap();
+        s.engine
+            .create_document("two", "c.md", "needle three")
+            .await
+            .unwrap();
+        let sub = s.engine.list_subprojects("proj").await.unwrap()[0]
+            .id
+            .clone();
+        let page = format!("&project={}&subproject={sub}", s.project);
+
+        for (mode, list) in [("keyword", "results"), ("exact", "matches")] {
+            let paths = async |rest: &str| {
+                let reply = s.get(&format!("/api/search?mode={mode}&{rest}")).await;
+                assert_eq!(reply.status, 200, "{}", reply.body);
+                let mut paths: Vec<String> = reply.json()[list]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r["rel_path"].as_str().unwrap().to_string())
+                    .collect();
+                paths.sort();
+                paths
+            };
+            let all = ["b.md", "c.md", "sub/a.md"];
+            assert_eq!(paths("query=NEEDLE").await, all, "{mode}");
+            assert_eq!(paths("query=needle+tag%3Aapi").await, all[2..], "{mode}");
+            assert_eq!(paths("query=path%3Asub/+needle").await, all[2..], "{mode}");
+            assert_eq!(paths("query=needle&tags=api").await, all[2..], "{mode}");
+            assert_eq!(
+                paths("query=needle&path_prefix=b").await,
+                all[..1],
+                "{mode}"
+            );
+            assert_eq!(paths("query=needle&limit=1").await.len(), 1, "{mode}");
+            assert!(paths("query=tag%3Aapi").await.is_empty(), "{mode}");
+
+            let scope = |name: &str| format!("query=needle&scope={name}{page}");
+            assert_eq!(paths(&scope("all")).await, all, "{mode}");
+            assert_eq!(
+                paths(&scope("project")).await,
+                ["b.md", "sub/a.md"],
+                "{mode}"
+            );
+            assert_eq!(paths(&scope("subproject")).await, all[2..], "{mode}");
+        }
+        // The dialog sends plain text, not a pattern.
+        let reply = s.get("/api/search?mode=exact&query=n..dle").await;
+        assert_eq!(reply.json()["matches"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn invalid_searches_are_refused() {
+        let s = TestServer::start().await;
+        let long = "x".repeat(501);
+        for query in [
+            "mode=other&query=x".to_string(),
+            "limit=many&query=x".to_string(),
+            "subproject=x&query=x&mode=keyword".to_string(),
+            "subproject=x&query=x&mode=exact".to_string(),
+            format!("query={long}"),
+            format!("query={long}&mode=exact"),
+        ] {
+            let reply = s.get(&format!("/api/search?{query}")).await;
+            assert_eq!(reply.status, 400, "{query}");
+            assert_eq!(reply.error_code(), "INVALID_SEARCH", "{query}");
+        }
+        let unknown = s.get("/api/search?query=x&project=unknown").await;
+        assert_eq!(unknown.status, 404);
+    }
+
+    #[tokio::test]
+    async fn found_text_is_shown_as_text_and_links_to_its_heading() {
+        let s = TestServer::start().await;
+        let text = "# Same\n\nother\n\n# Same\n\n<script>needle</script>\n";
+        let id = s.create("a.md", text).await["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let href = format!("href=\"{}#h-same-1\"", s.page(&format!("/doc/{id}")));
+        for mode in ["keyword", "exact"] {
+            let path = format!("/api/search?mode={mode}&query=needle");
+            let html = s.htmx("GET", &path, "").await.body;
+            assert!(html.contains(&href), "{html}");
+            assert!(html.contains("&lt;script&gt;<mark>needle</mark>"), "{html}");
+            assert!(!html.contains("<script>"), "{html}");
+            assert!(html.contains("Proj · a.md"), "{html}");
+        }
+        let nothing = s
+            .htmx("GET", "/api/search?mode=keyword&query=zzz", "")
+            .await;
+        assert!(nothing.body.contains("No results."));
+        let empty = s.htmx("GET", "/api/search?mode=keyword&query=", "").await;
+        assert_eq!(empty.body, "");
+    }
+
+    #[tokio::test]
+    async fn the_state_of_the_index_is_shown_and_can_be_reset() {
+        let s = TestServer::start().await;
+        let config = s.dir.path().join("proj/config.yaml");
+        let text = std::fs::read_to_string(&config).unwrap();
+        let text = format!("{text}\nembeddings:\n  provider: other\n  model: m1\n");
+        std::fs::write(&config, text).unwrap();
+        s.engine.refresh_all().await.unwrap();
+        s.create("a.md", "needle").await;
+
+        let search = s.get("/api/search?query=needle").await.json();
+        assert_eq!(search["results"][0]["matched_by"], json!(["keyword"]));
+        assert_eq!(search["semantic"]["state"], "unavailable");
+        assert!(
+            search["semantic"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("'other'")
+        );
+        assert_eq!(search["waiting_sections"], 1);
+        let html = s.htmx("GET", "/api/search?query=needle", "").await.body;
+        assert!(
+            html.contains("Semantic search is not available: "),
+            "{html}"
+        );
+
+        let status = s.get("/api/search/status").await.json();
+        let project = &status["projects"][0];
+        assert_eq!(project["project_id"], s.project.as_str());
+        assert_eq!(
+            (&project["model"], &project["documents"]),
+            (&json!("m1"), &json!(1))
+        );
+        let settings = s.get("/settings").await.body;
+        assert!(settings.contains("id=\"search-status\"") && settings.contains("0 of 1"));
+
+        let reindex = async |id: &str| {
+            let body = json!({ "project": id });
+            s.json("POST", "/api/search/reindex", body).await.status
+        };
+        assert_eq!(reindex(&s.project).await, 200);
+        assert_eq!(reindex("unknown").await, 404);
+    }
+
+    #[tokio::test]
+    async fn every_page_has_the_search_dialog_with_its_scopes() {
+        let s = TestServer::start().await;
+        let id = s.create("sub/a.md", "x").await["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let scopes = async |path: &str| {
+            let page = s.get(path).await.body;
+            assert!(page.contains("data-search-dialog"), "{path}");
+            ["subproject", "project", "all"]
+                .map(|scope| page.contains(&format!("<option value=\"{scope}\"")))
+        };
+        assert_eq!(scopes("/").await, [false, false, true]);
+        assert_eq!(scopes("/settings").await, [false, false, true]);
+        assert_eq!(scopes(&s.page("")).await, [false, true, true]);
+        assert_eq!(scopes(&s.page(&format!("/doc/{id}"))).await, [true; 3]);
+        assert_eq!(
+            scopes(&s.page(&format!("/doc/{id}/edit"))).await[1..],
+            [true; 2]
+        );
     }
 }

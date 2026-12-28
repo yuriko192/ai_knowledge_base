@@ -121,6 +121,59 @@ html.sidebar-collapsed .sidebar-toggle-icon {
   }
 }
 
+.search-field {
+  display: flex;
+  flex: 0 1 360px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font: inherit;
+  cursor: pointer;
+
+  &:hover {
+    border-color: var(--border-strong);
+  }
+
+  kbd {
+    font-family: var(--font-sans);
+    font-size: 11px;
+  }
+}
+
+/* Takes no room, so the content does not move when the breadcrumb appears. */
+.floating-crumbs {
+  position: sticky;
+  top: var(--topbar-height);
+  z-index: 20;
+  height: 0;
+  margin-bottom: -20px;
+
+  .breadcrumbs {
+    position: absolute;
+    top: 0;
+    left: -32px;
+    right: -32px;
+    display: block;
+    max-width: none;
+    margin: 0;
+    padding: 8px 32px;
+    background: var(--bg-surface);
+    border-bottom: 1px solid var(--border);
+    box-shadow: var(--shadow-sm);
+
+    > * + * {
+      margin-left: 6px;
+    }
+  }
+}
+
 .topbar-right {
   display: flex;
   align-items: center;
@@ -135,6 +188,11 @@ html.sidebar-collapsed .sidebar-toggle-icon {
 }
 
 .sidebar {
+  position: sticky;
+  top: var(--topbar-height);
+  align-self: flex-start;
+  height: calc(100vh - var(--topbar-height));
+  overscroll-behavior: contain;
   flex: 0 0 var(--sidebar-width);
   width: var(--sidebar-width);
   min-width: 0;
@@ -453,6 +511,9 @@ html.tree-initializing {
   }
 
   .sidebar {
+    position: static;
+    align-self: stretch;
+    height: auto;
     flex: 0 0 auto;
     width: 100%;
     max-height: 280px;
@@ -483,5 +544,11 @@ html.tree-initializing {
   .main-content {
     flex: 1 1 auto;
     padding: 18px 16px 36px;
+  }
+
+  .floating-crumbs .breadcrumbs {
+    left: -16px;
+    right: -16px;
+    padding: 8px 16px;
   }
 }

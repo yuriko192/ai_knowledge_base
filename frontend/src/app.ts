@@ -5,6 +5,7 @@ import { signedFetch } from "./auth/fetch";
 import { initHtmxSigning } from "./auth/htmx";
 import { initAccountMenu } from "./auth/menu";
 import { initLive } from "./live";
+import { initSearch } from "./search";
 
 window.htmx = htmx;
 // Page scripts run after this file, and HTMX can send a request before `DOMContentLoaded` ends.
@@ -14,6 +15,7 @@ initHtmxSigning();
 const SIDEBAR_COLLAPSED_KEY = "ai_knowledge_sidebar_collapsed";
 const SIDEBAR_TREE_COLLAPSED_KEY = "ai_knowledge_sidebar_tree_collapsed";
 const TOC_COLLAPSED_KEY = "ai_knowledge_toc_collapsed";
+const OLLAMA_DISMISSED_KEY = "ai_knowledge_ollama_dismissed";
 
 function getCollapsedTreeKeys(): Set<string> {
   try {
@@ -671,6 +673,67 @@ function commitOrder(source: HTMLElement, previous: string[]): void {
   pendingOrderSave = pendingOrderSave.then(() => saveOrder(project, parent, paths));
 }
 
+function dismissedOutages(): string[] {
+  try {
+    const parsed: unknown = JSON.parse(window.localStorage.getItem(OLLAMA_DISMISSED_KEY) ?? "[]");
+    return Array.isArray(parsed) ? parsed.filter((key): key is string => typeof key === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function hideDismissedBanner(): void {
+  const banner = document.querySelector<HTMLElement>("[data-ollama-banner]");
+  if (!banner) {
+    return;
+  }
+  const dismissed = new Set(dismissedOutages());
+  banner.hidden = (banner.dataset.ollamaBanner ?? "").split(" ").every((key) => dismissed.has(key));
+}
+
+function initOllamaBanner(): void {
+  document.addEventListener("click", (event: MouseEvent) => {
+    const button = event.target instanceof Element ? event.target.closest("[data-dismiss-ollama]") : null;
+    const banner = button?.closest<HTMLElement>("[data-ollama-banner]");
+    if (!banner) {
+      return;
+    }
+    try {
+      const keys = (banner.dataset.ollamaBanner ?? "").split(" ");
+      window.localStorage.setItem(OLLAMA_DISMISSED_KEY, JSON.stringify(keys));
+    } catch {
+      // Without storage it stays hidden only on this page.
+    }
+    banner.hidden = true;
+  });
+  hideDismissedBanner();
+}
+
+/** A second breadcrumb once the title and the breadcrumb of the page are out of view. */
+function initFloatingCrumbs(): void {
+  const bar = document.querySelector<HTMLElement>("[data-floating-crumbs]");
+  const main = bar?.closest<HTMLElement>(".main-content");
+  // Only on project, subproject and document pages.
+  if (!bar || !main || !/^\/projects\/[^/]+(\/(doc|subprojects)\/[^/]+)?\/?$/.test(window.location.pathname)) {
+    return;
+  }
+  const update = (): void => {
+    const crumbs = main.querySelector<HTMLElement>('[data-live="main"] .breadcrumbs');
+    const title = main.querySelector<HTMLElement>(".page-header h1");
+    const top = document.querySelector(".topbar")?.getBoundingClientRect().bottom ?? 0;
+    const gone = (element: HTMLElement): boolean => element.getBoundingClientRect().bottom <= top;
+    const show = crumbs !== null && title !== null && gone(crumbs) && gone(title);
+    if (show && bar.innerHTML !== crumbs.innerHTML) {
+      bar.replaceChildren(...[...crumbs.childNodes].map((node) => node.cloneNode(true)));
+    }
+    bar.hidden = !show;
+  };
+  window.addEventListener("scroll", update, { passive: true });
+  window.addEventListener("resize", update);
+  document.addEventListener("live:replaced", update);
+  update();
+}
+
 /** Sets up a part that a live update has replaced. */
 function initReplaced(part: HTMLElement): void {
   if (part.dataset.live === "sidebar") {
@@ -682,6 +745,9 @@ function initReplaced(part: HTMLElement): void {
     if (toc) {
       toc.inert = document.documentElement.classList.contains("toc-collapsed");
     }
+  }
+  if (part.dataset.live === "main") {
+    hideDismissedBanner();
   }
   // The lists on the page are now the saved ones.
   savedOrders.clear();
@@ -857,6 +923,9 @@ document.addEventListener("DOMContentLoaded", () => {
   initLoginDialog();
   initAccountMenu(showToast);
   updateRelativeTimestamps(document);
+  initSearch();
+  initOllamaBanner();
+  initFloatingCrumbs();
   initLive(initReplaced);
 });
 

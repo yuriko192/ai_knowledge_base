@@ -344,9 +344,10 @@ On document create/update (or initial project scan):
    - **Config resolution**: If `<project>/config.yaml` defines an `embeddings` block, use that project-specific model/endpoint; otherwise fall back to the global `embeddings` config in root `<data_dir>/config.yaml`. The active `embedding_model` and `embedding_dim` are recorded in `project_parameters`.
    - Only embed modified chunks (skip unchanged chunks via `content_hash`).
    - Batch multiple chunks in a single Ollama `/api/embed` call for speed.
-   - Format inputs using EmbeddingGemma's recommended prompts (`title: <doc title + heading> | text: <chunk>` for documents; `task: search result | query: <query>` for queries) to maximize retrieval accuracy.
-   - Store vectors in SQLite via `sqlite-vec`. If Ollama is temporarily offline, mark chunks as `pending_embedding` so edits and FTS5 search continue uninterrupted and vectors backfill automatically once Ollama is reachable.
-   - **Changing embedding models *(Low Priority)***: Switching a project's or global embedding model drops/recreates `chunks_vec` with the new vector dimensions, updates `project_parameters`, and re-embeds all chunks in the background while FTS5 search stays live.
+   - Format inputs using EmbeddingGemma's recommended prompts (`title: <doc title + heading> | text: <chunk>` for documents; `task: search result | query: <query>` for queries) to maximize retrieval accuracy. Other models get the text without these prompts.
+   - Store vectors in SQLite via `sqlite-vec` (`chunks_vec` is created with the first answer from Ollama, when the dimensions are known). If Ollama is temporarily offline, mark chunks as `pending_embedding` so edits and FTS5 search continue uninterrupted and vectors backfill automatically once Ollama is reachable.
+   - **Changing embedding models *(Low Priority)***: Switching a project's or global embedding model drops/recreates `chunks_vec` with the new vector dimensions, updates `project_parameters`, and re-embeds all chunks in the background while FTS5 search stays live. This never starts by itself: after a model changed in `config.yaml`, Phase 6 shows an error with a **Reindex** button. Phase 12 adds model switching in the Web UI.
+5. The index compares `documents` with `search_documents` to find what has to be indexed, so it needs no list of changes. It can always be created again, so a damaged index never locks a project.
 
 ### 6.2 Query & Ranking Pipeline
 1. Accept query + optional filters (`project`, `subproject`, `tags`, `path_prefix`, `confluence_synced`).
@@ -354,7 +355,7 @@ On document create/update (or initial project scan):
 3. Combine results using **Reciprocal Rank Fusion (RRF)** (or configurable hybrid weighting).
 4. Return matched chunks with surrounding context, document metadata, section heading, line range, and relevance scores.
 
-While Ollama is unreachable, only the FTS5 search runs and its BM25 order is the result order.
+Semantic results below a minimum similarity are left out, so a query without any match returns nothing. While Ollama is unreachable, only the FTS5 search runs and its BM25 order is the result order.
 
 ### 6.3 Exact Text Search (`grep_documents`)
 - Scans the live `.md` files on disk line by line with a regular expression (Rust `regex` crate). It needs no index, and it never searches drafts.
@@ -491,6 +492,7 @@ All tables in 8.1 to 8.3 live inside `<project>/knowledge.db` (WAL mode). The on
 | `commits` | Merkle DAG | Project-wide immutable snapshots forming the version DAG |
 | `refs` | Merkle DAG | Named commit pointers (`HEAD`) |
 | `commit_changes` | Merkle DAG | Materialized per-file change index for O(1) document history queries |
+| `search_documents` | Hybrid Search | Which version of each document is in the search index |
 | `chunks` | Hybrid Search | Heading-aware document chunks and embedding backfill state |
 | `chunks_fts` | Hybrid Search | SQLite FTS5 virtual table for BM25 keyword search |
 | `chunks_vec` | Hybrid Search | `sqlite-vec` virtual table storing 768-dim `embeddinggemma:300m` vectors |
@@ -503,7 +505,7 @@ All tables in 8.1 to 8.3 live inside `<project>/knowledge.db` (WAL mode). The on
 #### `project_parameters`
 | Column | Type | Keys / Constraints | Notes |
 | --- | --- | --- | --- |
-| `key` | `TEXT` | `PRIMARY KEY` | e.g., `schema_version`, `embedding_model`, `embedding_dim` |
+| `key` | `TEXT` | `PRIMARY KEY` | e.g., `schema_version`, `search_index_version`, `embedding_model`, `embedding_dim` |
 | `value` | `TEXT` | `NOT NULL` | String/JSON value |
 | `created_at` | `TEXT` | `NOT NULL` | ISO-8601 UTC timestamp |
 | `updated_at` | `TEXT` | `NOT NULL` | ISO-8601 UTC timestamp |
@@ -616,6 +618,15 @@ All tables in 8.1 to 8.3 live inside `<project>/knowledge.db` (WAL mode). The on
 | `created_at` | `TEXT` | `NOT NULL` | ISO-8601 UTC timestamp |
 | `updated_at` | `TEXT` | `NOT NULL` | ISO-8601 UTC timestamp |
 
+#### `search_documents`
+| Column | Type | Keys / Constraints | Notes |
+| --- | --- | --- | --- |
+| `document_id` | `TEXT` | `PRIMARY KEY` | Ref: `documents.id` |
+| `blob_hash` | `TEXT` | `NOT NULL` | Indexed version. The document is indexed again if it differs from `documents.blob_hash` |
+| `rel_path` | `TEXT` | `NOT NULL` | Indexed path. The document is indexed again if it differs from `documents.rel_path` |
+| `created_at` | `TEXT` | `NOT NULL` | ISO-8601 UTC timestamp |
+| `updated_at` | `TEXT` | `NOT NULL` | ISO-8601 UTC timestamp |
+
 #### `chunks`
 | Column | Type | Keys / Constraints | Notes |
 | --- | --- | --- | --- |
@@ -623,18 +634,19 @@ All tables in 8.1 to 8.3 live inside `<project>/knowledge.db` (WAL mode). The on
 | `document_id` | `TEXT` | `NOT NULL` | Ref: `documents.id` — source live document |
 | `chunk_index` | `INTEGER` | `NOT NULL` | Order within document |
 | `heading_path` | `TEXT` | `NOT NULL` | Breadcrumb (e.g., `Architecture > Auth > Tokens`) |
+| `heading_id` | `TEXT` | `NULL` | Anchor of the heading in the rendered page (`NULL` before the first heading) |
 | `content` | `TEXT` | `NOT NULL` | Chunk text |
-| `content_hash` | `TEXT` | `NOT NULL` | BLAKE3 of chunk (skips re-embedding unchanged chunks) |
+| `content_hash` | `TEXT` | `NOT NULL` | BLAKE3 of the text sent to Ollama, including title and headings (skips re-embedding unchanged chunks) |
 | `start_line` | `INTEGER` | `NOT NULL` | 1-based start line in `.md` |
 | `end_line` | `INTEGER` | `NOT NULL` | 1-based end line in `.md` |
-| `embedding_status` | `TEXT` | `NOT NULL` | `'ready'` \| `'pending_embedding'` (for offline Ollama backfill) |
+| `embedding_status` | `TEXT` | `NOT NULL` | `'ready'` \| `'pending_embedding'` (for offline Ollama backfill) \| `'failed'` (Ollama rejected this chunk) |
 | `created_at` | `TEXT` | `NOT NULL` | ISO-8601 UTC timestamp |
 | `updated_at` | `TEXT` | `NOT NULL` | ISO-8601 UTC timestamp |
 
 #### `chunks_fts` *(Virtual Table — `FTS5`)*
 | Column | Type | Keys / Constraints | Notes |
 | --- | --- | --- | --- |
-| `chunk_id` | `UNINDEXED` | — | Ref: `chunks.id` — join key back to `chunks` / `documents` |
+| `rowid` | `INTEGER` | — | Ref: `chunks.id` — join key back to `chunks` / `documents` (an `UNINDEXED` column could not be looked up quickly) |
 | `title` | `TEXT` | Full-text indexed | Document title |
 | `heading_path` | `TEXT` | Full-text indexed | Section heading breadcrumb |
 | `tags` | `TEXT` | Full-text indexed | Space-delimited document tags |
@@ -645,7 +657,7 @@ All tables in 8.1 to 8.3 live inside `<project>/knowledge.db` (WAL mode). The on
 | Column | Type | Keys / Constraints | Notes |
 | --- | --- | --- | --- |
 | `chunk_id` | `INTEGER` | `PRIMARY KEY` | Ref: `chunks.id` |
-| `embedding` | `FLOAT[768]` | `NOT NULL` | `embeddinggemma:300m` float32 vector (cosine distance) |
+| `embedding` | `FLOAT[768]` | `NOT NULL` | `embeddinggemma:300m` float32 vector (cosine distance). Other models can have other dimensions |
 
 #### `confluence_pages`
 | Column | Type | Keys / Constraints | Notes |
@@ -718,6 +730,7 @@ All tables in 8.1 to 8.3 live inside `<project>/knowledge.db` (WAL mode). The on
 | `commit_changes` | `idx_commit_changes_document_id` | `(document_id, commit_hash)` | O(1) full document history across renames |
 | `commit_changes` | `idx_commit_changes_path` | `(path, commit_hash)` | History lookup by path (including deleted docs) |
 | `chunks` | `idx_chunks_document_order` | `(document_id, chunk_index)` | Fetch/replace all chunks for a document in section order |
+| `chunks` | `idx_chunks_content_hash` | `(content_hash)` | Copy the embedding of an identical chunk |
 | `chunks` | `idx_chunks_pending_embedding` | `(id) WHERE embedding_status = 'pending_embedding'` | Fast background embedding backfill when Ollama comes online |
 | `confluence_pages` | `idx_confluence_pages_sync_status` | `(sync_status)` | Instant drifted/diverged alert badge & filter |
 | `confluence_pages` | `idx_confluence_pages_last_checked` | `(last_checked_at)` | 30-min background poller selecting pages due for refresh |
@@ -855,11 +868,12 @@ Implementation is broken into **13 incremental phases**, designed so **Phase 1 s
 ### Phase 6: Text & Hybrid Search
 **What it does:**
 - **Heading-aware chunking & SQLite FTS5**: Split live documents into heading-aware chunks (`chunks`) with heading breadcrumbs, line offsets, and `content_hash`, and index immediately into `chunks_fts` for BM25 keyword search. Re-index incrementally on live document writes, watcher changes, and Phase 2's `knowledge.db` rebuild; existing documents are indexed on the first start.
-- **Exact text search**: `grep_documents` engine function (section 6.3), exposed as an MCP tool in Phase 7.
+- **Exact text search**: `grep_documents` engine function (section 6.3), also a mode of the Search Bar, exposed as an MCP tool in Phase 7.
 - **Ollama semantic embeddings (`sqlite-vec`)**: Batch-embed modified chunks via local Ollama (`POST /api/embed`, default `embeddinggemma:300m`, 768-dim vectors) using EmbeddingGemma document/query prompts, store vectors in `chunks_vec`, honor per-project `config.yaml` embedding overrides with root fallback, and record active `embedding_model` / `embedding_dim` in `project_parameters`.
-- **Offline Ollama resilience**: Mark unembedded chunks as `pending_embedding` when Ollama is unreachable so edits and FTS5 search continue uninterrupted, with automatic background backfill (and status visibility in the Web UI) once Ollama returns.
+- **Offline Ollama resilience**: Mark unembedded chunks as `pending_embedding` when Ollama is unreachable so edits and FTS5 search continue uninterrupted, with automatic background backfill (and status visibility in the Web UI, including a dismissible banner) once Ollama returns.
 - **Hybrid RRF query pipeline**: Execute FTS5 BM25 and `sqlite-vec` cosine similarity in parallel, combine with **Reciprocal Rank Fusion (RRF)**, and support mode (`hybrid` | `keyword` | `semantic`) plus filters (`project`, `subproject`, `tags`, `path_prefix`; Phase 9 adds `confluence_synced`).
-- **Web UI Search Bar**: Instant search in all modes, with highlighted section snippets and scope filters. Phase 7 exposes the same search to agents as `search_knowledge`.
+- **Web UI Search Bar**: A search dialog on every page (`Cmd/Ctrl+K`) with instant search in all modes, highlighted section snippets and scope filters. Phase 7 exposes the same search to agents as `search_knowledge`.
+- **Layout**: A breadcrumb that stays visible while scrolling, and a left sidebar that does not scroll with the page.
 
 **Milestone:**
 - Users can run fast hybrid, keyword, and semantic search with highlighted section snippets and scope filters across projects and subprojects, in the Web UI Search Bar, with live incremental re-indexing on UI and IDE edits and graceful FTS5 fallback + automatic vector backfill when Ollama goes offline/online.
@@ -938,8 +952,8 @@ Implementation is broken into **13 incremental phases**, designed so **Phase 1 s
 ### Phase 12: Embedding Model Switching *(Low Priority)*
 **What it does:**
 - **Global & per-project model switching**: Allow changing the embedding model/endpoint in global `<data_dir>/config.yaml`, per-project `<project>/config.yaml`, or Web UI settings.
-- **Mismatch detection & safe vector migration**: Compare active config against `embedding_model` and `embedding_dim` in `project_parameters`; on change, drop and recreate `chunks_vec` with the new dimensions and update `project_parameters`.
-- **Zero-downtime background re-embedding**: Mark all chunks `pending_embedding` and re-embed in batches via Ollama in the background with live progress/status feedback in the Web UI while FTS5 keyword search and all document operations remain live.
+- **Safe vector migration**: Phase 6 already detects another model and offers **Reindex**, which recreates `chunks_vec` and embeds all chunks again. This phase keeps the old vectors in use until the new ones are complete.
+- **Zero-downtime background re-embedding**: Re-embed in batches via Ollama in the background with live progress/status feedback in the Web UI while FTS5 keyword search and all document operations remain live.
 
 **Milestone:**
 - Switching the global or per-project embedding model from the Web UI (or config) shows live background re-embedding progress while reading, editing, and FTS5 search stay live, restoring full hybrid search once migration completes.

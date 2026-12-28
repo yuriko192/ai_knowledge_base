@@ -57,11 +57,17 @@ use crate::{
 mod drafts;
 mod history_ops;
 mod live;
+mod search;
 mod settings;
 
 pub use drafts::{DraftView, SaveRequest, SavedDraft};
 pub use history_ops::{CommitDetail, FileChange, RevertDraft, RevertFile, RevertPreview};
 pub use live::ScanOutcome;
+pub use search::{
+    DisconnectedOllama, GrepMatch, GrepRequest, GrepResponse, IndexStatus, ModelMismatch,
+    SearchBanners, SearchMode, SearchRequest, SearchResponse, SearchResult, SemanticInfo,
+    SemanticState,
+};
 pub use settings::{Credentials, ProfileView};
 
 /// How long a rebuild or delete waits for running requests to close the old database.
@@ -94,6 +100,7 @@ pub struct KnowledgeEngine {
     file_locks: std::sync::Mutex<FileLocks>,
     pub(crate) sessions: Sessions,
     live: live::Live,
+    search: search::SearchState,
     auth: Auth,
     /// Where the server listens, for messages that name a page.
     address: OnceLock<String>,
@@ -149,6 +156,7 @@ impl KnowledgeEngine {
                 file_locks: std::sync::Mutex::new(HashMap::new()),
                 sessions: Sessions::default(),
                 live: live::Live::default(),
+                search: search::SearchState::default(),
             },
             is_new,
         ))

@@ -75,6 +75,7 @@ impl KnowledgeEngine {
     pub(super) async fn take_root_config(&self, config: RootConfig) {
         let changed = self.auth.replace_config(config.auth.clone());
         *self.root_config.write().await = config;
+        self.search.wake();
         if changed {
             tracing::warn!("the password settings changed, so all sessions ended");
             self.warn_if_no_password();

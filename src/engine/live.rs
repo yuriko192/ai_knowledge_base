@@ -53,7 +53,11 @@ impl Default for Live {
 }
 
 impl Live {
-    fn bump(&self) {
+    pub(super) fn start(&self) -> &str {
+        &self.start
+    }
+
+    pub(super) fn bump(&self) {
         self.counter.send_modify(|count| *count += 1);
     }
 
@@ -88,6 +92,7 @@ impl KnowledgeEngine {
 
     /// Increases the revision if the project differs from what was last published.
     pub(super) async fn publish(&self, slug: &str) {
+        self.search.wake();
         let mut published = self.live.published.lock().await;
         let summary = match self.get_project_summary(slug).await {
             Ok(summary) => summary,

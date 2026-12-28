@@ -57,7 +57,7 @@ export function initLive(replaced: (part: HTMLElement) => void): void {
   const dialogOpen = (): boolean =>
     Boolean(
       document.querySelector(
-        "dialog[open], [data-modal]:not([hidden]), [data-move-modal]:not([hidden]), [data-inline-rename-form]:not([hidden])",
+        "dialog[open]:not([data-search-dialog]), [data-modal]:not([hidden]), [data-move-modal]:not([hidden]), [data-inline-rename-form]:not([hidden])",
       ),
     );
 

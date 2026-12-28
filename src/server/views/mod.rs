@@ -7,4 +7,5 @@ pub mod history;
 pub mod icons;
 pub mod layout;
 pub mod project;
+pub mod search;
 pub mod settings;

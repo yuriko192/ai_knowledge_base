@@ -18,6 +18,9 @@ pub enum EngineError {
     #[error("Invalid configuration: {0}")]
     InvalidConfig(String),
 
+    #[error("Invalid search: {0}")]
+    InvalidSearch(String),
+
     #[error("Cannot change {field} in frontmatter of '{path}', frontmatter is invalid")]
     InvalidFrontmatter { field: &'static str, path: String },
 
@@ -187,6 +190,7 @@ impl EngineError {
             Self::InvalidPath(_) | Self::InvalidConfig(_) | Self::InvalidFrontmatter { .. } => {
                 "INVALID_INPUT"
             }
+            Self::InvalidSearch(_) => "INVALID_SEARCH",
             Self::ProjectNotFound(_)
             | Self::SubprojectNotFound(_)
             | Self::DocumentNotFound(_)
@@ -221,6 +225,7 @@ impl EngineError {
             Self::InvalidPath(_) | Self::InvalidConfig(_) | Self::InvalidFrontmatter { .. } => {
                 StatusCode::BAD_REQUEST
             }
+            Self::InvalidSearch(_) => StatusCode::BAD_REQUEST,
             Self::ProjectNotFound(_)
             | Self::SubprojectNotFound(_)
             | Self::DocumentNotFound(_)
@@ -257,6 +262,7 @@ impl EngineError {
         match self {
             Self::InvalidPath(_)
             | Self::InvalidConfig(_)
+            | Self::InvalidSearch(_)
             | Self::InvalidFrontmatter { .. }
             | Self::UnsupportedContentType
             | Self::AttachmentTooLarge(_) => 2,

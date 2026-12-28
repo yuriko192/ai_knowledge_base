@@ -82,6 +82,67 @@ fn assign_heading_ids(events: &mut [Event]) -> Vec<TocEntry> {
     toc
 }
 
+fn parser_options() -> Options {
+    let mut options = Options::empty();
+    options.insert(Options::ENABLE_TABLES);
+    options.insert(Options::ENABLE_STRIKETHROUGH);
+    options.insert(Options::ENABLE_TASKLISTS);
+    options.insert(Options::ENABLE_FOOTNOTES);
+    options
+}
+
+/// A heading with the same anchor as in the rendered page, at its byte range in the body.
+pub(crate) struct Heading {
+    pub level: u8,
+    pub id: String,
+    pub title: String,
+    pub start: usize,
+    pub end: usize,
+}
+
+pub(crate) fn headings(body: &str) -> Vec<Heading> {
+    let mut events = Vec::new();
+    let mut ranges = Vec::new();
+    for (event, range) in Parser::new_ext(body, parser_options()).into_offset_iter() {
+        if matches!(event, Event::Start(Tag::Heading { .. })) {
+            ranges.push(range);
+        }
+        // The renderer shows inline HTML as text, so it is part of the anchor.
+        events.push(match event {
+            Event::InlineHtml(raw) => Event::Text(raw),
+            other => other,
+        });
+    }
+    assign_heading_ids(&mut events)
+        .into_iter()
+        .zip(ranges)
+        .map(|(entry, range)| Heading {
+            level: entry.level,
+            id: entry.id,
+            title: entry.title,
+            start: range.start,
+            end: range.end,
+        })
+        .collect()
+}
+
+/// Where the blocks of the top level start.
+pub(crate) fn block_starts(body: &str) -> Vec<usize> {
+    let mut depth = 0usize;
+    let mut starts = Vec::new();
+    for (event, range) in Parser::new_ext(body, parser_options()).into_offset_iter() {
+        if depth == 0 && !matches!(event, Event::End(_)) {
+            starts.push(range.start);
+        }
+        match event {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    starts
+}
+
 fn escape_html(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
@@ -229,13 +290,7 @@ pub fn render_html_with(
 ) -> RenderedMarkdown {
     let (_frontmatter, body) = split_frontmatter(raw_markdown);
 
-    let mut options = Options::empty();
-    options.insert(Options::ENABLE_TABLES);
-    options.insert(Options::ENABLE_STRIKETHROUGH);
-    options.insert(Options::ENABLE_TASKLISTS);
-    options.insert(Options::ENABLE_FOOTNOTES);
-
-    let parser = Parser::new_ext(body, options);
+    let parser = Parser::new_ext(body, parser_options());
 
     let mut script_warning = false;
     let mut warnings = Vec::new();
