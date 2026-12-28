@@ -40,8 +40,13 @@ const INSTRUCTIONS: &str = "\
 Cowrite holds the project documentation of the user as Markdown documents. Start with \
 search_knowledge. Use grep_documents for exact text, then read_document.
 
-Read only the lines you need: pass the line of a match to read_document as offset, with a limit. \
-A document over 50 KB is not returned without them. You get a list of its sections instead.
+Search with limit 5. Use more only if the answer is not there.
+
+Use few steps: each one sends the whole conversation again. If size_kb is 20 or less, read \
+the whole document once, without offset and limit, and do not read or grep it again. From a larger \
+document, read all sections you need in one turn: pass the offset and limit of each search result \
+unchanged, or the line of a grep match with a small limit. Without them you get only a list of its \
+sections.
 
 Live and draft: change the live document by default. Change the draft (target \"draft\") if the \
 user asks for a draft, or if a tool returns DRAFT_EXISTS.
@@ -71,8 +76,10 @@ const MODEL_CHECK_EVERY: Duration = Duration::from_millis(500);
 const MAX_IMAGE_BYTES: usize = 3 * 1024 * 1024;
 const MAX_PATHS: usize = 20;
 const DEFAULT_PAGE_LINES: usize = 2000;
-/// About 22,000 tokens. Agents should not load more than this by accident.
-const MAX_UNASKED_BYTES: usize = output::MAX_BYTES;
+const DEFAULT_SEARCH_RESULTS: usize = 5;
+/// About 7,000 tokens. Agents should not load more than this by accident, but reading less than
+/// this in parts costs more, because each step sends the whole conversation again.
+const MAX_UNASKED_BYTES: usize = 20_000;
 const MAX_SECTIONS: usize = 100;
 
 type ToolResult = Result<CallToolResult, ToolError>;
@@ -164,7 +171,7 @@ struct SearchKnowledge {
     subproject: Option<String>,
     tags: Option<Vec<String>>,
     path_prefix: Option<String>,
-    /// Default 20, at most 50.
+    /// Default 5, at most 50. Use more only if 5 results do not have the answer.
     limit: Option<usize>,
 }
 
@@ -623,6 +630,15 @@ impl Tools {
         &self.state.engine
     }
 
+    /// `None` if the file cannot be read, for example because it was just deleted.
+    async fn size_kb(&self, folder: &str, path: &str) -> Option<u64> {
+        let file = RelPath::parse(path)
+            .ok()?
+            .join_fs(&self.engine().data_dir().join(folder));
+        let size = tokio::fs::metadata(file).await.ok()?.len();
+        Some(size.div_ceil(1000))
+    }
+
     async fn project(&self, reference: &str) -> Result<Project, ToolError> {
         let slug = self.engine().project_slug(reference).await?;
         let id = self.engine().project_id(&slug).await;
@@ -783,7 +799,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Search all documents by words and meaning. Start here. Returns sections with their line numbers.",
+        description = "Search all documents by words and meaning. Start here. Returns sections, each with the size_kb of its document, and the offset and limit to pass to read_document if that is over 20. Use limit 5.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn search_knowledge(&self, Parameters(p): Parameters<SearchKnowledge>) -> ToolResult {
@@ -810,7 +826,7 @@ impl Tools {
             subproject,
             tags: p.tags.unwrap_or_default(),
             path_prefix: p.path_prefix,
-            limit: Some(p.limit.unwrap_or(20).clamp(1, 50)),
+            limit: Some(p.limit.unwrap_or(DEFAULT_SEARCH_RESULTS).clamp(1, 50)),
         };
         // An agent would take the first answer for the final one.
         let deadline = Instant::now() + MODEL_WAIT;
@@ -823,19 +839,20 @@ impl Tools {
         };
         let mut folders = Vec::with_capacity(response.results.len());
         for found in &response.results {
-            folders.push(
-                self.engine()
-                    .project_slug(&found.project_id)
-                    .await
-                    .unwrap_or_default(),
-            );
+            let folder = self
+                .engine()
+                .project_slug(&found.project_id)
+                .await
+                .unwrap_or_default();
+            let size = self.size_kb(&folder, &found.rel_path).await;
+            folders.push((folder, size));
         }
         let (results, more) = output::fit(
             response
                 .results
                 .into_iter()
                 .zip(folders)
-                .map(|(r, folder)| {
+                .map(|(r, (folder, size))| {
                     let snippet: String = r.snippet.into_iter().map(|f| f.text).collect();
                     json!({
                         "project_id": r.project_id,
@@ -843,9 +860,10 @@ impl Tools {
                         "document_id": r.document_id,
                         "path": r.rel_path,
                         "title": r.title,
+                        "size_kb": size,
                         "heading_path": r.heading_path,
-                        "start_line": r.start_line,
-                        "end_line": r.end_line,
+                        "offset": r.start_line,
+                        "limit": r.end_line - r.start_line + 1,
                         "snippet": snippet,
                         "matched_by": r.matched_by,
                     })
@@ -875,7 +893,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Search the live documents line by line with a regular expression.",
+        description = "Search the live documents line by line with a regular expression. Returns the size_kb of each document, and line numbers for the offset of read_document.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn grep_documents(&self, Parameters(p): Parameters<GrepDocuments>) -> ToolResult {
@@ -934,6 +952,15 @@ impl Tools {
                 _ => documents.push(entry),
             }
         }
+        for document in &mut documents {
+            let (Some(id), Some(path)) =
+                (document["project_id"].as_str(), document["path"].as_str())
+            else {
+                continue;
+            };
+            let folder = self.engine().project_slug(id).await.unwrap_or_default();
+            document["size_kb"] = self.size_kb(&folder, path).await.into();
+        }
         let mut out = object(json!({ "documents": documents }));
         if cut || response.more {
             out.insert("more".into(), true.into());
@@ -945,7 +972,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Read a document, or its draft. Pass offset and limit to read only one section; a document over 50 KB needs them. Lines are numbered; the number and the tab are not part of the text.",
+        description = "Read a document, or its draft. If its size_kb is 20 or less, leave out offset and limit: you then have all of it and need no other read or grep of it. A larger document needs them: pass the offset and limit of a search result unchanged, or the line of a grep match as offset with a small limit, and read all sections you need in one turn. Lines are numbered; the number and the tab are not part of the text.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn read_document(&self, Parameters(p): Parameters<ReadDocument>) -> ToolResult {

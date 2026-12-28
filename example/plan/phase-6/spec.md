@@ -202,7 +202,7 @@ pub async fn search(&self, request: SearchRequest) -> Result<SearchResponse>
 | `subproject` | Needs `project`. Includes nested subprojects. |
 | `tags` | The document must have all of them. Upper and lower case are the same. |
 | `path_prefix` | Start of the path inside the project, for example `billing-service/` |
-| `limit` | Default 20, at most 50. There are no further pages. |
+| `limit` | Default 20, or 5 for the MCP tool. At most 50. There are no further pages. |
 
 If one project cannot be read, a search over all projects skips it. If it was named in the request, the known error is returned.
 
