@@ -123,8 +123,10 @@ impl KnowledgeEngine {
                 (draft.draft_id, draft.rel_path, by_agent)
             })
             .collect();
+        let confluence = self.confluence_marks(slug).await.unwrap_or_default();
         let shown = (
             drafts,
+            confluence,
             head,
             summary.name,
             summary.health,

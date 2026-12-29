@@ -13,6 +13,9 @@ pub struct ParsedFrontmatter {
     pub tags: Vec<String>,
     pub created_at: Option<String>,
     pub confluence_page_id: Option<String>,
+    pub confluence_profile: Option<String>,
+    /// The page uses the whole width of the window.
+    pub is_full_width: bool,
 }
 
 /// Returns `None` when the block is malformed or not a mapping.
@@ -32,6 +35,12 @@ pub fn has_frontmatter_field(raw: &str, key: &str) -> bool {
         .0
         .and_then(parse_mapping)
         .is_some_and(|map| map.contains_key(key))
+}
+
+/// A field that holds text.
+pub fn frontmatter_text(raw: &str, key: &str) -> Option<String> {
+    let map = split_frontmatter(raw).0.and_then(parse_mapping)?;
+    map.get(key)?.as_str().map(|text| text.trim().to_string())
 }
 
 fn yaml_scalar(key: &str, value: &str) -> String {
@@ -108,6 +117,41 @@ pub fn set_frontmatter_field(raw: &str, key: &str, value: &str) -> String {
     let opening_fence = "---\n";
     let closing_fence_and_body = &raw[opening_fence.len() + yaml.len()..];
     format!("{opening_fence}{updated}{closing_fence_and_body}")
+}
+
+/// Removes top-level fields and leaves every other byte alone. An empty block is removed too.
+/// Returns the input unchanged if the edit would affect anything else.
+pub fn remove_frontmatter_fields(raw: &str, keys: &[&str]) -> String {
+    let (Some(yaml), body) = split_frontmatter(raw) else {
+        return raw.to_string();
+    };
+    let Some(mut expected) = parse_mapping(yaml) else {
+        return raw.to_string();
+    };
+    expected.retain(|key, _| !keys.contains(&key.as_str()));
+
+    let mut updated = String::with_capacity(yaml.len());
+    let mut lines = yaml.split_inclusive('\n').peekable();
+    while let Some(line) = lines.next() {
+        let is_removed = line
+            .split_once(':')
+            .is_some_and(|(key, _)| keys.contains(&key));
+        if !is_removed {
+            updated.push_str(line);
+            continue;
+        }
+        while lines.next_if(|l| l.starts_with([' ', '\t'])).is_some() {}
+    }
+    if parse_mapping(&updated).as_ref() != Some(&expected) {
+        return raw.to_string();
+    }
+    if updated.trim().is_empty() {
+        return body.trim_start_matches(['\r', '\n']).to_string();
+    }
+    let start = raw.len() - body.len();
+    let yaml_start = raw[..start].find('\n').map_or(0, |at| at + 1);
+    let fence = &raw[yaml_start + yaml.len()..];
+    format!("{}{updated}{fence}", &raw[..yaml_start])
 }
 
 /// Computes lowercase hex BLAKE3 digest of raw UTF-8 content.
@@ -194,6 +238,8 @@ pub fn parse_frontmatter(raw: &str, rel_path: &RelPath) -> ParsedFrontmatter {
                 .filter(|value| value.is_number())
                 .map(ToString::to_string)
         }),
+        confluence_profile: text("confluence_profile").map(str::to_string),
+        is_full_width: text("confluence_width") == Some("full"),
     }
 }
 
@@ -332,5 +378,35 @@ mod tests {
         for value in ["", "''", "'  '", "null", "true", "[1]"] {
             assert_eq!(page(value), None, "{value}");
         }
+    }
+
+    #[test]
+    fn removing_fields_leaves_every_other_byte_alone() {
+        for (raw, expected) in [
+            (
+                "---\ntitle: A # why\nurl: x\ntags:\n  - a\nid: 7\n---\nurl: body\n",
+                "---\ntitle: A # why\ntags:\n  - a\n---\nurl: body\n",
+            ),
+            (
+                "---\nurl:\n  nested: 1\n  more: 2\ntitle: A\n---\nbody",
+                "---\ntitle: A\n---\nbody",
+            ),
+            ("---\nurls: x\n---\nbody", "---\nurls: x\n---\nbody"),
+            ("no block\nurl: x", "no block\nurl: x"),
+            ("---\n: [\nurl: x\n---\nbody", "---\n: [\nurl: x\n---\nbody"),
+        ] {
+            assert_eq!(remove_frontmatter_fields(raw, &["url", "id"]), expected);
+        }
+        let empty = remove_frontmatter_fields("---\nurl: x\n---\nbody", &["url"]);
+        assert!(!empty.contains("---") && empty.ends_with("body"), "{empty}");
+    }
+
+    #[test]
+    fn only_a_text_field_has_a_text() {
+        let raw = "---\na: ' x '\nb: 7\nc: \"7\"\n---\nd: x";
+        assert_eq!(frontmatter_text(raw, "a").as_deref(), Some("x"));
+        assert_eq!(frontmatter_text(raw, "b"), None);
+        assert_eq!(frontmatter_text(raw, "c").as_deref(), Some("7"));
+        assert_eq!(frontmatter_text(raw, "d"), None);
     }
 }

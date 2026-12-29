@@ -2,7 +2,7 @@
 
 > **Source design**: [`notes.md`](../notes.md) (Sections 3.3, 3.4, 4.3 to 4.5, 7.2, 7.3 and 8, and Section 10 — *Phase 9: Confluence Cloud Sync, Drift & Publishing*)
 > **Builds on**: [`phase-5/spec.md`](../phase-5/spec.md) (vault and profiles), [`phase-7/spec.md`](../phase-7/spec.md) (MCP), [`phase-8/spec.md`](../phase-8/spec.md) (CFM, and its open points in section 10)
-> **Status**: Draft of 2026-12-29, not reviewed. Nothing is implemented. The open questions are in section 1.4.
+> **Status**: Implemented on 2026-12-29, but only checked against a small imitation of Confluence, not against the real one. The storage XHTML of the test pages was read to confirm section 3.2, but the app has not run against them. These steps of section 10 need the saved profile of the user and are open: 3 (saving the six pages in `test-pages/`), 7 (comparing them) and 13 (testing the API on the test page). Sections 3.2 and 7 can still change after them.
 
 ---
 
@@ -54,6 +54,8 @@ The phase has four parts. Each part is usable without the next one.
 | What happens to an unknown element? | It is kept as XML and listed after the import. Only XHTML that cannot be read stops the import. The Phase 8 spec wanted to stop at every unknown element. |
 | `hmac`? | Not needed. `blake3`, which the app already uses, can derive keys and make keyed hashes (section 8.2). |
 | Where are publishes and resolved drifts recorded? | In a new table `confluence_events`. Publishing does not change a file, so it makes no commit. |
+| Dialogs or pages? | **Pages**, like **New Document**: import, link, review of changes and publishing. They hold long differences, and a link can open them. |
+| In which form are texts compared? | Reviews, merges and the texts for agents use the links of the local document. Only publishing and its preview use the names in Confluence. |
 
 ### 1.4 Open Questions for the User
 1. **Is the split into 9.1 to 9.4 right?** Recommended, because 9.1 alone allows the comparison with real pages that Phase 8 still waits for.
@@ -77,6 +79,8 @@ The fields and limits come from the official API descriptions ([v2](https://dac-
 | Live page | `GET /api/v2/pages/{id}?body-format=storage` |
 | Draft | `GET /api/v2/pages/{id}?body-format=storage&get-draft=true` |
 | Space | `GET /api/v2/spaces?ids=…` |
+| Width of the page | `GET /api/v2/pages/{id}/properties?key=content-appearance-published` |
+| Page by title | `GET /api/v2/pages?title=…&space-id=…` |
 | Names of mentioned people | `POST /api/v2/users-bulk` |
 | List of attachments | `GET /api/v2/pages/{id}/attachments?limit=250`, further pages through the `Link` header |
 | Attachment file | `GET /rest/api/content/{id}/child/attachment/{attachmentId}/download` |
@@ -122,7 +126,7 @@ API tokens with scopes use another address (`api.atlassian.com`) than the site. 
 - The conversion is one function without network or database: `to_cfm(xhtml, context) -> Imported { body, blocks, report }`. `context` has the names of people, the links of attachments and the address of the site. The same input always gives the same output.
 
 ### 3.2 Mapping
-**Expected, not confirmed.** The six test pages are saved in the editor format, not in the storage format. Step 3 loads them as storage XHTML and corrects this table before the converter is written.
+**Confirmed on 2026-12-29** with the storage XHTML of the six test pages and of the page for write tests. Synced blocks, diagrams, panels, `jira`, `view-file`, widths and marks were read there. Block cards, layouts with other types, and images by address do not occur on these pages, so those rows are still expected.
 
 | Storage | CFM |
 | --- | --- |
@@ -137,19 +141,25 @@ API tokens with scopes use another address (`api.atlassian.com`) than the site. 
 | `ac:image` | Image with `width` and `align`, and the caption as the title |
 | `time` | `:date[…]` |
 | `ac:emoticon` | The Unicode emoji. An emoji of the site without one becomes its short name, such as `:logo:`. |
+| Macro `jira` with a `key` | `:jira[KEY]`. This is the usual form of a Jira card: 63 on the test pages, none as `a`. With other parameters, such as a `jqlQuery`, it stays XML. |
+| Macro `view-file` | Link to the file in `_assets/` |
 | Macro `code` | Code block. The language `mermaid` becomes ` ```mermaid source `. |
-| Macro of the Mermaid app | ` ```mermaid ` |
+| `ac:adf-extension` with an `extension` node and a `code` in its `guest-params` | ` ```mermaid ` |
 | Macros `info`, `tip`, `note`, `warning` | `:::info`, `:::success`, `:::warning`, `:::error` |
 | `ac:adf-extension` with a panel | `:::note` or `:::panel{…}`. The copy in `ac:adf-fallback` is ignored. |
 | Macro `expand` | `:::expand[…]` |
 | Macro `status` | `:status[…]{color=…}` |
 | Macro `toc` | `::toc`, with `minLevel` and `maxLevel` |
 | `ac:layout` | `:::columns`. A section with one column has no border or width of its own, so its content is written without a container. |
-| Synced block | `:::synced{id=…}` |
+| `ac:adf-extension` with `bodied-sync-block` | `:::synced{id=…}`, with the ID from `resource-id` |
 | `table` | GFM table if possible (section 3.3), otherwise a raw table |
-| `ac:inline-comment-marker` | Only its text |
+| `ac:inline-comment-marker` | Only its content, which can be formatted |
+| Widths | `breakoutWidth` of a macro, `data-width` of a rule, `data-table-width` of a table, or the `breakout` mark of an `ac:adf-node`. `mode` and `breakoutMode` are not kept, because the width decides. |
+| `p` with `text-align` or `margin-left` | In a raw table, the alignment is kept. Elsewhere the block stays XML. |
 | Everything else | Section 3.4 |
 
+- **Decisions** (`decision-list`) have no CFM syntax and stay XML.
+- **Links to pages** have only a title and, for another space, a space key. The address is found with `GET /api/v2/pages?title=…&space-id=…`. If that fails, the link leads to the search of the site, and publishing writes the original link to the page again.
 - **Mermaid app**: on the test pages, the source of the diagram is in the parameter `code` of the macro. So it can be read without the app.
 - **Text** is escaped, so that `*`, `_`, `|`, `<`, `:status[` or a line that starts with `1.` stay text.
 - **Empty paragraphs** at the end of a page or a cell are left out. Other empty paragraphs are visible space, and become a paragraph with `&nbsp;`.
@@ -186,7 +196,7 @@ The import shows a **report**: how many blocks stayed XML, with the names of the
 | --- | --- |
 | `/wiki/spaces/<KEY>/pages/<ID>/…` and `…/pages/edit-v2/<ID>` | In the path |
 | `/wiki/pages/viewpage.action?pageId=<ID>` | In the query |
-| `/wiki/x/<CODE>` | Base64 (URL-safe, without padding) of the ID in little-endian order. Checked with the five short links in `test-pages/README.md`. |
+| `/wiki/x/<CODE>` | Base64 without padding of the ID in little-endian order, with `_` for `+` and `-` for `/`. This is the reverse of the URL-safe alphabet. Checked with 1,000 pages of the site, of which 30 contain one of these characters. |
 
 The host must be the host of a saved profile. So a pasted URL can never make the server send a request to another address. If several profiles have this host, the default of the project wins, then the user chooses.
 
@@ -203,14 +213,14 @@ confluence_width: full
 ---
 ```
 
-- `confluence_width` is written only for a page with full width. The renderer then uses the available space (Phase 8 spec, section 3.9).
+- `confluence_width` is written only for a page with full width. The page property `content-appearance-published` has the values `default`, `full-width` and `max`. The last two become `full`. The renderer then uses the available space (Phase 8 spec, section 3.9).
 - The profile of the document wins over the default of the project, also for Jira links (Phase 8 spec, section 3.4).
 - **Attachments**: only files that the page uses are saved, to `_assets/<doc-slug>/<short-id>-<filename>`. The type is detected from the content, as for uploads. A file over 50 MB is not saved; its link leads to Confluence, and the report names it.
 - Everything is one commit with the author type `sync`, the author `confluence` and the summary `Import from Confluence, version 12`. If a step fails, no file and no row is left.
 - The closing of the browser does not stop an import halfway (`run_to_end`).
 
 ### 4.4 Linking an Existing Document
-The dialog shows the difference between the document and the page. The user chooses:
+The page shows the difference between the document and the page. The user chooses:
 
 - **Replace with the page**: the document gets the content of the page, in one commit.
 - **Keep the document**: only the frontmatter changes. The page becomes the baseline, and the document counts as changed. Publishing then overwrites the page, after the usual preview.
@@ -273,7 +283,7 @@ A check runs every `poll_interval_seconds` (1800), after login if the last check
 
 1. Load the live page and its list of attachments.
 2. **Same title and XHTML** as the baseline: no drift.
-3. **Same title and CFM, and same attachments**, but other XHTML, for example after a new inline comment: the baseline moves to this version. The document does not change, and nobody is asked.
+3. **Same title and CFM, and same attachments** (by ID, name and version), but other XHTML, for example after a new inline comment: the baseline moves to this version. The document does not change, and nobody is asked.
 4. **Otherwise**: store it as `latest` and set `drifted`. If the page goes back to the content of the baseline later, the flag is removed.
 5. Load the draft. If its content differs from the live page, store it, otherwise delete the stored one.
 
@@ -318,6 +328,7 @@ Jira and page cards show the key or address today. The app now loads the title a
 
 ### 5.8 Search
 - `search_knowledge` and the search dialog get the filter `confluence_synced` (`true` or `false`).
+- In the search dialog, `synced:yes` and `synced:no` in the query set the filter.
 - Results of drifted documents contain `confluence_drift: true`. Both work while the vault is locked, because they read only `drifted`.
 - Content of Confluence that was not merged is never indexed.
 
@@ -354,7 +365,7 @@ A comment is attached to a marker in the XHTML. Unchanged blocks keep it. In a c
 
 ## 7. Publishing
 
-### 7.1 Dialog
+### 7.1 Preview
 **Publish** on a linked document shows a preview:
 
 - The difference between the current page and the new one, as CFM and as XHTML.
@@ -366,7 +377,7 @@ Only Local Live is published. `POST /api/projects/{project_id}/documents/{id}/co
 ### 7.2 Steps
 1. **Blocked** if the document is drifted, needs a baseline, or contains a `confluence:` link.
 2. **Load the page again.** If its content is not that of the baseline, store it as drift and return `CONFLUENCE_CHANGED`. Section 5.3 decides, so a new comment does not block, but its marker is taken over.
-3. **Upload** files that are new or have another hash than `confluence_blob_hash`. If two files have the same name, the second gets its short ID in front. A failed publish can leave unused files on the page, which are used at the next try. Files are never deleted in Confluence.
+3. **Upload** files that are new or have another hash than `confluence_blob_hash`. If two files have the same name, the second gets its short ID in front. A failed publish can leave unused files on the page, which are used at the next try. Files are never deleted in Confluence. An uploaded file that the page uses goes into the baseline at once, so it is no drift if a later step fails.
 4. **`PUT`** with the version plus one. The message is `Published from Cowrite` and the short commit hash.
 5. **Load the page again**, and store it as the new baseline. Confluence changes some XHTML when it saves.
 6. Write the row in `confluence_events`.
@@ -419,9 +430,13 @@ Depends on question 2 in section 1.4. Without a positive test, the button is not
 | Tool | Parameters | Result |
 | --- | --- | --- |
 | `get_confluence_sync_status` | `project`, `document` (optional) | Section 8.1 |
+| `import_confluence_page` | `project`, `url`, `path`, `profile`, `author_name` | A new linked document |
+| `link_confluence_page` | `project`, `document`, `url`, `expected_hash`, `profile`, `author_name` | The link fields in the frontmatter. The text stays. |
 | `get_confluence_drift` | `project`, `document`, `merge_token`, `merge_handle`, `version`, `offset`, `limit` | The two differences. With `version` `base` or `latest_remote`, the text of that version. |
 | `resolve_confluence_drift` | `project`, `document`, `merge_token`, `merge_handle`, `expected_hash` | The new baseline |
 
+- **Import and link** need no token. Through `import_confluence_page`, an agent can read every page that a profile can read.
+- `link_confluence_page` refuses a document that has a page, because a new baseline would settle drift without a token.
 - **Single agent**: the first `get_confluence_drift` returns a `merge_handle`. Each later call must send it. An agent that has only the token is then rejected.
 - The agent merges with `update_document`, and then resolves. `expected_hash` makes sure that it resolves the version that it knows.
 - If the page changed since the token was created, `resolve_confluence_drift` returns `CONFLUENCE_CHANGED`. The user has to create a new token.
@@ -445,11 +460,11 @@ Depends on question 2 in section 1.4. Without a positive test, the button is not
 | `src/document/frontmatter.rs` | New fields, removing a field |
 | `src/engine.rs` | Section 4.6, profile of the document in `jira_site`, cross-project moves |
 | `src/markdown/cfm.rs`, `src/markdown/markdown.rs` | `:confluence-xml[…]`, links in captions, titles of cards |
-| `src/engine/search.rs`, `src/search/query.rs` | Section 5.8 |
-| `src/mcp/tools.rs`, `src/mcp/errors.rs`, `src/mcp/mod.rs` | Section 8 |
+| `src/engine/search.rs` | Section 5.8 |
+| `src/mcp/tools.rs`, `src/mcp/errors.rs` | Section 8 |
 | `src/server/confluence_api.rs`, `src/server/confluence_pages.rs` | New: routes |
-| `src/server/views/` | Dialogs, Confluence panel, mode switch, badges |
-| `frontend/src/pages/document.ts`, `frontend/styles/pages/document.scss` | The same |
+| `src/server/views/confluence.rs` | New: pages, menu, mode switch, badges |
+| `frontend/src/pages/confluence.ts`, `frontend/styles/pages/confluence.scss` | New: the same |
 
 Versions from crates.io on 2026-12-29. **The user approved installing these on 2026-12-29.** They are installed in steps 2 and 4 of section 10, not before. Any other package needs a new approval.
 

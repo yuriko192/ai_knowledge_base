@@ -14,6 +14,7 @@ use uuid::Uuid;
 use crate::{
     attachment,
     config::{ProjectConfig, load_project_config, to_yaml, write_in_existing_dir, write_new_file},
+    confluence::store,
     db::{open_project_db, utc_now_rfc3339},
     discovery::{PathCheck, check_subproject_path, reconcile::restore_rows_from_commit},
     error::{EngineError, Result},
@@ -281,6 +282,14 @@ const DRAFT_COLUMNS: &str = "draft_id, document_id, subproject_id, rel_path, bas
 const ATTACHMENT_COLUMNS: &str = "id, document_id, draft_id, rel_path, filename, mime_type, \
                                   size_bytes, blob_hash, confluence_attachment_id, \
                                   confluence_version, created_at, updated_at";
+/// What the page of a document needs. A damaged snapshot is noticed when it is decrypted.
+const CONFLUENCE_TABLES: [(&str, &str); 5] = [
+    ("confluence_pages", store::PAGE_COLUMNS),
+    ("confluence_attachments", store::FILE_COLUMNS),
+    ("confluence_cards", store::CARD_COLUMNS),
+    ("confluence_events", store::EVENT_COLUMNS),
+    ("merge_tokens", store::TOKEN_COLUMNS),
+];
 
 /// Copies history, drafts and attachments from the old database. It goes row by row, because blobs
 /// can be too large for memory, and copies only what is still intact.
@@ -384,6 +393,23 @@ pub fn copy_history(backup: &Path, project_dir: &Path) -> Result<()> {
             Ok(())
         },
     );
+    // Apart from the row, because a database before version 5 has no such column.
+    each_row(
+        &old,
+        "SELECT id, confluence_blob_hash FROM attachments WHERE confluence_blob_hash IS NOT NULL",
+        |row| {
+            new.execute(
+                "UPDATE attachments SET confluence_blob_hash = ?2 WHERE id = ?1",
+                params![row.get::<_, String>(0)?, row.get::<_, String>(1)?],
+            )?;
+            Ok(())
+        },
+    );
+    for (table, columns) in CONFLUENCE_TABLES {
+        each_row(&old, &format!("SELECT {columns} FROM {table}"), |row| {
+            copy_row(row, &new, table, columns)
+        });
+    }
     new.commit()?;
     Ok(())
 }

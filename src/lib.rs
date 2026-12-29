@@ -1,6 +1,7 @@
 pub mod attachment;
 pub mod auth;
 pub mod config;
+pub mod confluence;
 pub mod db;
 pub mod discovery;
 pub mod document;

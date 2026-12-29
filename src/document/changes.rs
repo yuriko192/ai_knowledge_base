@@ -14,6 +14,7 @@ use uuid::Uuid;
 use crate::{
     attachment::{self, Attachment, links::linked_assets},
     config::ProjectConfig,
+    confluence::store,
     db::utc_now_rfc3339,
     discovery::ProjectHandle,
     document::{
@@ -56,6 +57,8 @@ pub struct AssetWrite {
     pub document_id: Option<String>,
 }
 
+pub type Finish = Box<dyn FnOnce(&Connection, &Applied) -> Result<()> + Send>;
+
 #[derive(Default)]
 pub struct Extra {
     /// Revert and restore write old bytes without touching the frontmatter.
@@ -71,6 +74,8 @@ pub struct Extra {
     pub moved_folder: Option<(RelPath, RelPath)>,
     /// Gets the position of the change whose path was refused, so that an error can name it.
     pub refused: Arc<OnceLock<usize>>,
+    /// Runs last in the transaction, so that rows of a page are never without their document.
+    pub finish: Option<Finish>,
 }
 
 pub struct Applied {
@@ -104,7 +109,11 @@ struct Planned {
     content: Option<String>,
 }
 
-fn draft_blocks(conn: &Connection, document_id: &str, saved: Option<&str>) -> Result<bool> {
+pub(crate) fn draft_blocks(
+    conn: &Connection,
+    document_id: &str,
+    saved: Option<&str>,
+) -> Result<bool> {
     let draft: Option<String> = conn
         .query_row(
             "SELECT draft_id FROM document_drafts WHERE document_id = ?1 AND version >= 1",
@@ -554,6 +563,7 @@ fn apply_in(
         let Some(new) = &mut p.new else {
             let old = p.old.clone().expect("a delete has an old document");
             release.extend(delete_draft_of(tx, &old.id)?);
+            store::delete_page(tx, &old.id)?;
             changed = true;
             documents.push(old);
             continue;
@@ -643,14 +653,15 @@ fn apply_in(
     attachment::adopt(root, tx, &links)?;
     let released = attachment::release(root, tx, &release)?;
     let commit = history::record(tx, info, &old_ids)?;
-    Ok((
-        Applied {
-            commit,
-            documents,
-            changed,
-        },
-        released,
-    ))
+    let applied = Applied {
+        commit,
+        documents,
+        changed,
+    };
+    if let Some(finish) = extra.finish {
+        finish(tx, &applied)?;
+    }
+    Ok((applied, released))
 }
 
 /// Deletes the draft of a deleted document and returns the files to check.

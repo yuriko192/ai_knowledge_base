@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use maud::{DOCTYPE, Markup, PreEscaped, html};
 
@@ -49,6 +49,8 @@ pub struct WebpageContext {
     pub project_docs: BTreeMap<String, Vec<DocumentRecord>>,
     /// The drafts that are shown, by project ID.
     pub project_drafts: BTreeMap<String, Vec<DraftSummary>>,
+    /// The documents of all projects whose page changed in Confluence.
+    pub drifted: BTreeSet<String>,
     pub confluence_profiles: Vec<String>,
     /// The revision from before the data of this page was read.
     pub revision: String,
@@ -181,6 +183,13 @@ fn render_sidebar_projects(ctx: &WebpageContext) -> Markup {
                                                 {
                                                     "New Document"
                                                 }
+                                                a
+                                                    href=(format!("/projects/{project_id}/import"))
+                                                    class="dropdown-menu-item"
+                                                    role="menuitem"
+                                                {
+                                                    "Import from Confluence"
+                                                }
                                                 button
                                                     type="button"
                                                     class="dropdown-menu-item"
@@ -202,6 +211,7 @@ fn render_sidebar_projects(ctx: &WebpageContext) -> Markup {
                                             p,
                                             p_docs,
                                             p_drafts,
+                                            &ctx.drifted,
                                             None,
                                             if is_active { ctx.active_subproject_id.as_deref() } else { None },
                                             if is_active { ctx.active_doc_id.as_deref() } else { None },

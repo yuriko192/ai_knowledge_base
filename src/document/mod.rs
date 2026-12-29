@@ -9,6 +9,7 @@ pub use document::{
     resolve_document_row, sync_document, update_document,
 };
 pub use frontmatter::{
-    ParsedFrontmatter, compute_blob_hash, has_frontmatter_field, normalize_newlines,
-    parse_frontmatter, set_frontmatter_field, split_frontmatter,
+    ParsedFrontmatter, compute_blob_hash, frontmatter_text, has_frontmatter_field,
+    normalize_newlines, parse_frontmatter, remove_frontmatter_fields, set_frontmatter_field,
+    split_frontmatter,
 };

@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use maud::{Markup, PreEscaped, html};
 
 use crate::{
@@ -6,7 +8,7 @@ use crate::{
     draft::DraftSummary,
     markdown::{RenderWarning, RenderedMarkdown},
     ordering::{ProjectEntry, ordered_children},
-    server::views::icons,
+    server::views::{confluence::drift_mark, icons},
 };
 
 fn recovery_button(slug: &str, project_id: &str, action: &RecoveryAction) -> Markup {
@@ -218,6 +220,7 @@ pub fn sidebar_entry_tree(
     project: &DiscoveredProjectSummary,
     docs: &[DocumentRecord],
     drafts: &[DraftSummary],
+    drifted: &BTreeSet<String>,
     parent: Option<&str>,
     active_subproject_id: Option<&str>,
     active_doc_id: Option<&str>,
@@ -250,6 +253,7 @@ pub fn sidebar_entry_tree(
                                         draggable="false"
                                     {
                                         span class="tree-item-label" { (doc.title) }
+                                        @if drifted.contains(&doc.id) { (drift_mark()) }
                                     }
                                 }
                                 ProjectEntry::Subproject(sub) => {
@@ -283,7 +287,7 @@ pub fn sidebar_entry_tree(
                                     }
                                     div class="tree-children" data-tree-panel=(node_key) {
                                         div class="tree-children-inner" {
-                                            (sidebar_entry_tree(project, docs, drafts, Some(&sub.id), active_subproject_id, active_doc_id))
+                                            (sidebar_entry_tree(project, docs, drafts, drifted, Some(&sub.id), active_subproject_id, active_doc_id))
                                         }
                                     }
                                 }
@@ -358,8 +362,10 @@ pub fn inline_rename_name_heading(
                     value=(title)
                     aria-label=(input_aria_label)
                     required;
-                button type="submit" class="btn btn-primary btn-sm" { "Save" }
-                button type="button" class="btn btn-sm" data-inline-rename-cancel { "Cancel" }
+                div class="inline-rename-buttons" {
+                    button type="submit" class="btn btn-primary btn-sm" { "Save" }
+                    button type="button" class="btn btn-sm" data-inline-rename-cancel { "Cancel" }
+                }
             }
             div class="form-error" data-form-error hidden {}
         }

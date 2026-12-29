@@ -18,6 +18,9 @@ use crate::{
 
 #[derive(Deserialize)]
 struct ProfileRequest {
+    /// The name of the edited profile, if the form changes it.
+    #[serde(default)]
+    previous_name: String,
     base_url: String,
     email: String,
     #[serde(default)]
@@ -51,15 +54,28 @@ pub async fn save_profile(
     body: Bytes,
 ) -> Result<Response> {
     let request: ProfileRequest = parse_payload(&headers, &body)?;
-    state
-        .engine
-        .save_confluence_profile(
-            &name,
-            &request.base_url,
-            &request.email,
-            Zeroizing::new(request.api_token),
-        )
-        .await?;
+    let token = Zeroizing::new(request.api_token);
+    let (engine, url, email) = (&state.engine, &request.base_url, &request.email);
+    match request.previous_name.as_str() {
+        "" => {
+            engine
+                .save_confluence_profile(&name, url, email, token)
+                .await?
+        }
+        previous => {
+            engine
+                .rename_confluence_profile(previous, &name, url, email, token)
+                .await?
+        }
+    }
+    Ok(Json(json!({})).into_response())
+}
+
+pub async fn test_profile(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+) -> Result<Response> {
+    state.engine.test_confluence_profile(&name).await?;
     Ok(Json(json!({})).into_response())
 }
 

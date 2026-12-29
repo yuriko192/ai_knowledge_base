@@ -6,7 +6,10 @@ pub mod vault;
 
 use std::{
     net::IpAddr,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use ed25519_dalek::VerifyingKey;
@@ -30,10 +33,26 @@ struct State {
     sessions: Sessions,
     /// Counts the changes that make a running password check outdated.
     epoch: u64,
+    /// Counts how often the vault was locked, for work that runs in the background.
+    locks: Arc<AtomicU64>,
+}
+
+/// Tells work that started with an open vault whether it may go on.
+#[derive(Clone)]
+pub struct Gate {
+    locks: Arc<AtomicU64>,
+    at_start: u64,
+}
+
+impl Gate {
+    pub fn is_open(&self) -> bool {
+        self.locks.load(Ordering::SeqCst) == self.at_start
+    }
 }
 
 impl State {
     fn lock_vault(&mut self) {
+        self.locks.fetch_add(1, Ordering::SeqCst);
         self.key = None;
         self.sessions.clear();
         self.epoch += 1;
@@ -61,6 +80,7 @@ impl Auth {
                 key: None,
                 sessions: Sessions::default(),
                 epoch: 0,
+                locks: Arc::default(),
             }),
             limiter: Limiter::default(),
             hashing: Arc::new(Semaphore::new(1)),
@@ -208,6 +228,15 @@ impl Auth {
         self.state().sessions.verify(cookie, request, now_ms)
     }
 
+    /// Taken before the key, so that a lock in between closes it.
+    pub fn gate(&self) -> Gate {
+        let locks = Arc::clone(&self.state().locks);
+        Gate {
+            at_start: locks.load(Ordering::SeqCst),
+            locks,
+        }
+    }
+
     pub fn vault_key(&self) -> Result<VaultKey> {
         self.state().key.clone().ok_or(EngineError::VaultLocked)
     }
@@ -325,5 +354,16 @@ mod tests {
             login(&auth, None).await,
             Err(EngineError::SetupRequired)
         ));
+    }
+
+    #[test]
+    fn a_gate_stays_closed_after_the_vault_was_locked() {
+        let auth = Auth::new(None);
+        let gate = auth.gate();
+        assert!(gate.is_open());
+        auth.lock();
+        assert!(!gate.is_open());
+        assert!(auth.gate().is_open());
+        assert!(!gate.is_open());
     }
 }

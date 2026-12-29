@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod components;
+pub mod confluence;
 pub mod dashboard;
 pub mod document;
 pub mod error;

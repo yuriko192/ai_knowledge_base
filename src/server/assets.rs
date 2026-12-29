@@ -77,8 +77,31 @@ pub struct AssetQuery {
     commit: Option<String>,
 }
 
-/// A file from `_assets/`. An SVG or HTML file from this address could run scripts with the rights
-/// of the Web UI, so every response is sandboxed and only images are shown in the browser.
+/// An SVG or HTML file from this address could run scripts with the rights of the Web UI, so every
+/// file is sandboxed and only images are shown in the browser.
+pub(super) fn file_response(bytes: Vec<u8>, mime: &'static str) -> Response {
+    let mut resp = (StatusCode::OK, bytes).into_response();
+    let headers = resp.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; sandbox"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    if !mime.starts_with("image/") {
+        headers.insert(
+            header::CONTENT_DISPOSITION,
+            HeaderValue::from_static("attachment"),
+        );
+    }
+    resp
+}
+
+/// A file from `_assets/`.
 pub async fn serve_attachment(
     State(state): State<AppState>,
     Path((project_id, path)): Path<(String, String)>,
@@ -101,25 +124,7 @@ pub async fn serve_attachment(
     let name = rel_path.rsplit('/').next().unwrap_or(&rel_path);
     let mime = attachment::mime_type(&bytes, name);
 
-    let mut resp = (StatusCode::OK, bytes).into_response();
-    let headers = resp.headers_mut();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
-    headers.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    headers.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; sandbox"),
-    );
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    if !mime.starts_with("image/") {
-        headers.insert(
-            header::CONTENT_DISPOSITION,
-            HeaderValue::from_static("attachment"),
-        );
-    }
-    Ok(resp)
+    Ok(file_response(bytes, mime))
 }
 
 #[cfg(test)]

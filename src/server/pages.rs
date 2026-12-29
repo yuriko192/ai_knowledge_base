@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, net::SocketAddr};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::SocketAddr,
+};
 
 use axum::{
     extract::{Path, Query, Request, State},
@@ -18,7 +21,7 @@ use crate::{
         views::{
             auth::{render_login, render_setup},
             dashboard::render_dashboard,
-            document::{render_document_view, render_new_document},
+            document::{ConfluenceLink, render_document_view, render_new_document},
             error::{render_error_page, render_missing_document_page},
             layout::{Breadcrumb, WebpageContext, render_webpage},
             project::{
@@ -80,6 +83,7 @@ pub(super) async fn build_webpage_with_assets(
     let projects = state.engine.list_project_summaries().await;
     let mut project_docs = BTreeMap::new();
     let mut project_drafts = BTreeMap::new();
+    let mut drifted = BTreeSet::new();
     for p in &projects {
         if p.health != ProjectHealth::Error {
             // The sidebar of every page lists every project, so one failure must not break it.
@@ -101,6 +105,13 @@ pub(super) async fn build_webpage_with_assets(
                     Vec::new()
                 });
             project_drafts.insert(p.id.clone(), drafts);
+            drifted.extend(
+                state
+                    .engine
+                    .drifted_documents(&p.slug)
+                    .await
+                    .unwrap_or_default(),
+            );
         }
     }
     let active_project_id = active_project
@@ -119,6 +130,7 @@ pub(super) async fn build_webpage_with_assets(
         active_doc_id: active_doc_id.map(ToString::to_string),
         project_docs,
         project_drafts,
+        drifted,
         confluence_profiles,
         revision,
         notices: state.engine.notices(),
@@ -577,7 +589,19 @@ pub async fn document_view(
         Ok(draft) => draft,
         Err(err) => return (err.status_code(), render_error_page(&webpage, &err)).into_response(),
     };
-    render_document_view(&webpage, &summary, &doc, &rendered, draft.as_ref()).into_response()
+    let sync = match state.engine.sync_state(&slug, &doc.id).await {
+        Ok(sync) => sync,
+        Err(err) => return (err.status_code(), render_error_page(&webpage, &err)).into_response(),
+    };
+    let has_cards = state
+        .engine
+        .has_cards(&slug, &doc.rel_path, &doc.content)
+        .await;
+    let link = ConfluenceLink {
+        sync: sync.as_ref(),
+        has_cards,
+    };
+    render_document_view(&webpage, &summary, &doc, &rendered, draft.as_ref(), &link).into_response()
 }
 
 pub async fn setup_page(State(state): State<AppState>) -> Response {

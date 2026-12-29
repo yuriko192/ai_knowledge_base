@@ -41,6 +41,8 @@ fn profile_row(profile: &ProfileView) -> Markup {
                     data-email=(profile.email.as_deref().unwrap_or_default())
                 { "Edit" }
                 " "
+                button type="button" class="btn btn-sm" data-profile-test=(profile.name) { "Test Connection" }
+                " "
                 button type="button" class="btn btn-sm btn-danger" data-profile-delete=(profile.name) {
                     "Delete"
                 }
@@ -131,11 +133,16 @@ pub fn render_settings(
             }
             form class="form-stack" method="post" data-profile-form {
                 div class="form-error" data-settings-error role="alert" hidden {}
+                p data-profile-done role="status" hidden {}
+                input type="hidden" name="previous_name";
                 (field("name", "Name", "text", "off", true))
                 (field("base_url", "Base URL", "url", "off", true))
                 (field("email", "Email", "email", "off", true))
                 (field("api_token", "API token", "password", "new-password", false))
-                small { "Leave the token empty to keep the saved one while the base URL stays the same." }
+                small {
+                    "Use an API token without scopes. A token with scopes works only at another address, which is not supported."
+                }
+                small { "Leave the token empty to keep the saved one while the base URL stays the same. After Edit, a new name renames the profile." }
                 button type="submit" class="btn btn-primary" { "Save Profile" }
             }
         }

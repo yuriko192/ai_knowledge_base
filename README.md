@@ -2,7 +2,7 @@
 
 A local-first knowledge and document management server built in **Rust** for both **humans** and **AI agents** to store, search, review, and update project documentation.
 
-> **Project Status:** Phases 1 to 7 are implemented, and more automated tests are planned. The full system design is documented in [`notes.md`](example/plan/notes.md), and Phase 1 is specified in [`plan/phase-1/spec.md`](example/plan/phase-1/spec.md).
+> **Project Status:** Phases 1 to 9 are implemented, and Phase 9 is not yet checked against a real Confluence site. More automated tests are planned. The full system design is documented in [`notes.md`](example/plan/notes.md), and Phase 1 is specified in [`plan/phase-1/spec.md`](example/plan/phase-1/spec.md).
 
 ## Key Features
 
@@ -14,7 +14,7 @@ A local-first knowledge and document management server built in **Rust** for bot
 - **Text & Hybrid Search**: Exact text search in live documents for agents (`grep_documents`), plus ranked search that combines SQLite **FTS5** (BM25) full-text search and semantic vector search (**`sqlite-vec`** + local **Ollama** `embeddinggemma:300m`) ranked with Reciprocal Rank Fusion (RRF), with automatic offline backfill.
 - **Confluence Cloud Bi-Directional Sync**: Manual single-page URL import, periodic encrypted non-destructive drift polling (Live & Draft), 3-way diffs, scoped single-agent revocable merge tokens for assisted merges, and human-triggered Draft/Live publishing.
 - **Customizable Web UI Themes**: Built-in Light, Dark, and System themes plus user-defined CSS-token themes stored in `<data_dir>/themes/` with a live Web UI Theme Editor, YAML import/export, and zero-FOUC switching.
-- **Security-First LAN Design**: Single-user password login with Argon2id + AEAD envelope encryption for Confluence credentials, cached remote snapshots, and merge tokens, plus split-key browser **Ed25519 request signing** protecting every `/api/*` call. `/mcp` has no authentication by design. By default only programs on the computer of the server can connect; with `mcp_access: network`, any client that can reach the server can use `/mcp` to read and change local documents. Through it, an agent cannot publish to Confluence, and it exposes remote Confluence content only with a merge token from the Web UI.
+- **Security-First LAN Design**: Single-user password login with Argon2id + AEAD envelope encryption for Confluence credentials, cached remote snapshots, and merge tokens, plus split-key browser **Ed25519 request signing** protecting every `/api/*` call. `/mcp` has no authentication by design. By default only programs on the computer of the server can connect; with `mcp_access: network`, any client that can reach the server can use `/mcp` to read and change local documents. Through it, an agent cannot publish to Confluence. While the vault is unlocked, it can import any Confluence page that a saved profile can read. The changes of a linked page are shown only with a merge token from the Web UI.
 
 ## Architecture
 
@@ -133,9 +133,9 @@ The root `config.yaml` is not tracked by Git, because it will hold encrypted cre
 | Config & Core Utilities | `serde`, `serde-saphyr` (pure-Rust YAML), `jiff` (UTC timestamps) |
 | Database & Search | `rusqlite` (bundled SQLite + FTS5), `regex` (exact text search), `sqlite-vec`, local Ollama (`embeddinggemma:300m`) |
 | MCP Server | `rmcp` 3.x (stateless Streamable HTTP transport at `/mcp`, MCP 2026-07-28) |
-| Markdown & Confluence | `pulldown-cmark`, `quick-xml` / `scraper` / `html5ever` |
+| Markdown & Confluence | `pulldown-cmark`, `quick-xml` |
 | Versioning & Watcher | `blake3`, `zstd`, `diffy` / `similar`, `notify` |
-| Security & Crypto | `argon2`, `chacha20poly1305` / `aes-gcm`, `ed25519-dalek`, `hmac` + `sha2`, `zeroize`; `@noble/*` in browser |
+| Security & Crypto | `argon2`, `chacha20poly1305` / `aes-gcm`, `ed25519-dalek`, `sha2`, `zeroize`; `@noble/*` in browser |
 
 ## Implementation Roadmap
 
@@ -152,7 +152,7 @@ Development is organized into 13 incremental phases so the base Web UI ships in 
 | **Phase 7** | MCP Server (Streamable HTTP `/mcp`) | [`plan/phase-7/spec.md`](example/plan/phase-7/spec.md) — Implemented |
 | **Phase 8** | Confluence-Flavored Markdown (CFM) Renderer | [`plan/phase-8/spec.md`](example/plan/phase-8/spec.md) — Implemented, not yet compared with real pages |
 | **Phase 8.5** | Mermaid Diagram Rendering | [`plan/phase-8/spec.md`](example/plan/phase-8/spec.md), section 7 — Implemented |
-| **Phase 9** | Confluence Cloud Sync, Drift & Publishing | Planned |
+| **Phase 9** | Confluence Cloud Sync, Drift & Publishing | [`plan/phase-9/spec.md`](example/plan/phase-9/spec.md) — Implemented, not yet checked against a real site |
 | **Phase 10** | Performance: Partial Page Rendering & Sidebar Refresh | Planned |
 | **Phase 11** | Custom Web UI Themes | Planned |
 | **Phase 12** | Zero-Downtime Embedding Model Switching | Planned |
@@ -168,6 +168,7 @@ Development is organized into 13 incremental phases so the base Web UI ships in 
 - [`plan/phase-5/spec.md`](example/plan/phase-5/spec.md) — Phase 5 specification (password, signed requests, and vault encryption).
 - [`plan/phase-6/spec.md`](example/plan/phase-6/spec.md) — Phase 6 specification (keyword, semantic, and exact text search).
 - [`plan/phase-7/spec.md`](example/plan/phase-7/spec.md) — Phase 7 specification (MCP server for agents, installation, and background service).
+- [`plan/phase-9/spec.md`](example/plan/phase-9/spec.md) — Phase 9 specification (import, drift, merging, and publishing with Confluence Cloud).
 
 ## License
 

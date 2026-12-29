@@ -549,13 +549,20 @@ function findConfirmErrorBox(elt: HTMLElement | undefined): HTMLElement | null {
   return dialog?.querySelector<HTMLElement>("[data-form-error]") ?? null;
 }
 
-function showRequestError(elt: HTMLElement | undefined, message: string, sticky = false): void {
+function showRequestError(elt: HTMLElement | undefined, message: string, code?: string): void {
   const box = findConfirmErrorBox(elt) ?? findFormErrorBox(elt);
   if (!box) {
-    showToast(message, sticky);
+    // It holds the backup path, and the banner may be gone.
+    showToast(message, code === "ROLLBACK_FAILED");
     return;
   }
   box.textContent = message;
+  if (code === "CONFLUENCE_AUTH") {
+    const link = document.createElement("a");
+    link.href = "/settings";
+    link.textContent = "Open the settings";
+    box.append(". ", link, ".");
+  }
   box.removeAttribute("hidden");
   box.scrollIntoView({ block: "nearest" });
 }
@@ -581,8 +588,7 @@ function initHtmxErrorFeedback(): void {
       return;
     }
     const { message, code } = readError(xhr.status, xhr.responseText);
-    // It holds the backup path, and the banner may be gone.
-    showRequestError(detail.elt, message, code === "ROLLBACK_FAILED");
+    showRequestError(detail.elt, message, code);
   });
 
   document.body.addEventListener("htmx:sendError", (event: Event) => {
@@ -658,7 +664,12 @@ function updateRelativeTimestamps(root: ParentNode): void {
     if (Number.isNaN(date.getTime())) {
       return;
     }
-    const diffSeconds = Math.max(0, (nowMs - date.getTime()) / 1000);
+    const diffSeconds = (nowMs - date.getTime()) / 1000;
+    // An expiry. A smaller difference is only a clock that is a little wrong.
+    if (diffSeconds < -60) {
+      el.textContent = formatAbsolute(date);
+      return;
+    }
     el.textContent = `${formatRelative(diffSeconds)}, ${formatAbsolute(date)}`;
   });
 }

@@ -13,7 +13,7 @@ use crate::{
     search::index,
 };
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 4;
+pub const CURRENT_SCHEMA_VERSION: i64 = 5;
 
 /// The `busy_timeout` of a project database.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -252,6 +252,87 @@ const SCHEMA_TABLES: &[(i64, &str, &[&str])] = &[
             "updated_at",
         ],
     ),
+    (
+        5,
+        "confluence_pages",
+        &[
+            "document_id",
+            "profile",
+            "page_id",
+            "page_url",
+            "space_key",
+            "page_status",
+            "base_version",
+            "base_enc",
+            "base_local_hash",
+            "latest_version",
+            "latest_enc",
+            "drifted",
+            "draft_enc",
+            "last_checked_at",
+            "last_synced_at",
+            "last_error",
+            "created_at",
+            "updated_at",
+        ],
+    ),
+    (
+        5,
+        "confluence_attachments",
+        &[
+            "id",
+            "document_id",
+            "confluence_attachment_id",
+            "filename",
+            "mime_type",
+            "remote_version",
+            "payload_enc",
+            "created_at",
+            "updated_at",
+        ],
+    ),
+    (
+        5,
+        "confluence_cards",
+        &[
+            "url",
+            "payload_enc",
+            "fetched_at",
+            "created_at",
+            "updated_at",
+        ],
+    ),
+    (
+        5,
+        "confluence_events",
+        &[
+            "id",
+            "document_id",
+            "kind",
+            "remote_version",
+            "commit_hash",
+            "author_type",
+            "author_name",
+            "created_at",
+            "updated_at",
+        ],
+    ),
+    (
+        5,
+        "merge_tokens",
+        &[
+            "token_mac",
+            "document_id",
+            "target_remote_version",
+            "payload_enc",
+            "status",
+            "expires_at",
+            "created_at",
+            "updated_at",
+        ],
+    ),
+    // The other columns of this table are older.
+    (5, "attachments", &["confluence_blob_hash"]),
 ];
 
 fn column_names(conn: &Connection, table: &str) -> Result<Vec<String>> {
@@ -463,8 +544,13 @@ mod tests {
                 "chunks_fts_idx",
                 "commit_changes",
                 "commits",
+                "confluence_attachments",
+                "confluence_cards",
+                "confluence_events",
+                "confluence_pages",
                 "document_drafts",
                 "documents",
+                "merge_tokens",
                 "project_parameters",
                 "refs",
                 "search_documents",
@@ -829,5 +915,29 @@ mod tests {
             .unwrap();
         assert!(version.starts_with('v'), "{version}");
         assert!(!index::has_vectors(&conn).unwrap());
+    }
+
+    #[test]
+    fn a_version_4_database_gets_the_confluence_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open_project_db(dir.path()).unwrap();
+        conn.execute_batch(
+            "DROP TABLE confluence_pages;
+             DROP TABLE confluence_attachments;
+             DROP TABLE confluence_events;
+             DROP TABLE confluence_cards;
+             DROP TABLE merge_tokens;
+             ALTER TABLE attachments DROP COLUMN confluence_blob_hash;
+             UPDATE project_parameters SET value = '4' WHERE key = 'schema_version';",
+        )
+        .unwrap();
+        drop(conn);
+        let conn = open_project_db(dir.path()).unwrap();
+        assert_eq!(schema_version(&conn), CURRENT_SCHEMA_VERSION.to_string());
+        let tables = names(&conn, "table");
+        assert!(tables.contains(&"confluence_pages".to_string()));
+        assert!(tables.contains(&"merge_tokens".to_string()));
+        conn.prepare("SELECT confluence_blob_hash FROM attachments")
+            .unwrap();
     }
 }

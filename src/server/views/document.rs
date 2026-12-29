@@ -4,13 +4,22 @@ use crate::{
     discovery::{DiscoveredProjectSummary, ProjectHealth},
     document::DocumentWithContent,
     draft::Draft,
+    engine::{SyncState, SyncStatus},
     markdown::{RenderedMarkdown, TocEntry},
     server::views::{
         components::{inline_rename_name_heading, render_preview_fragment},
+        confluence::{confluence_menu, mode_switch, status_badge, sync_notes},
         icons,
         layout::{WebpageContext, render_webpage, render_webpage_with_dialogs},
     },
 };
+
+/// What the page of a document shows about Confluence.
+pub struct ConfluenceLink<'a> {
+    pub sync: Option<&'a SyncState>,
+    /// The titles of cards are loaded after the page is shown.
+    pub has_cards: bool,
+}
 
 pub fn render_document_view(
     webpage: &WebpageContext,
@@ -18,6 +27,7 @@ pub fn render_document_view(
     doc: &DocumentWithContent,
     rendered: &RenderedMarkdown,
     draft: Option<&Draft>,
+    confluence: &ConfluenceLink,
 ) -> Markup {
     let project_id = &project.id;
     let doc_id = &doc.id;
@@ -51,6 +61,7 @@ pub fn render_document_view(
                 ))
                 p class="page-subtitle" {
                     code class="mono" { (current_filename) }
+                    @if let Some(sync) = confluence.sync { " " (status_badge(sync.status)) }
                 }
                 @if !doc.tags.is_empty() {
                     div class="tag-list" style="margin-top: 8px;" {
@@ -64,6 +75,7 @@ pub fn render_document_view(
                 div class="page-actions" {
                     a href=(format!("/projects/{project_id}/doc/{doc_id}/edit")) class="btn btn-primary" { "Edit" }
                     a href=(format!("/projects/{project_id}/doc/{doc_id}/history")) class="btn" { "History" }
+                    (confluence_menu(project_id, doc_id, &doc.hash, confluence.sync))
                     button
                         type="button"
                         class="btn"
@@ -98,6 +110,21 @@ pub fn render_document_view(
             }
         }
 
+        @if confluence.sync.is_some_and(|sync| sync.status != SyncStatus::NeedsBaseline) {
+            div class="source-bar" {
+                (mode_switch(project_id, doc_id, false))
+            }
+        }
+
+        @if let Some(sync) = confluence.sync { (sync_notes(project_id, doc_id, &doc.hash, sync)) }
+        @if confluence.has_cards {
+            div
+                hidden
+                hx-post=(format!("/api/projects/{project_id}/documents/{doc_id}/confluence/cards"))
+                hx-trigger="load"
+                hx-swap="none"
+            {}
+        }
         @if let Some(draft) = draft {
             div class="draft-banner" {
                 span {

@@ -35,6 +35,7 @@ fn edit_type(commit: &Commit) -> Markup {
         "user" => ("badge badge-ui", "UI"),
         "agent" => ("badge badge-agent", "Agent"),
         "external_fs" => ("badge badge-external", "External"),
+        "sync" => ("badge badge-neutral", "Confluence"),
         other => ("badge badge-neutral", other),
     };
     html! {

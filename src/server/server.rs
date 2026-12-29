@@ -17,7 +17,8 @@ use crate::{
     error::{EngineError, Result},
     mcp,
     server::{
-        api, assets, auth_api, draft_api, guard, history_pages, pages, search_api, settings_api,
+        api, assets, auth_api, confluence_api, confluence_pages, draft_api, guard, history_pages,
+        pages, search_api, settings_api,
     },
     trash,
     watcher::watch_data_dir,
@@ -67,6 +68,10 @@ fn page_router(state: AppState) -> Router<AppState> {
             "/projects/{project_id}/assets/{*path}",
             get(assets::serve_attachment),
         )
+        .route(
+            "/projects/{project_id}/doc/{id}/confluence/files/{attachment_id}",
+            get(confluence_pages::confluence_file),
+        )
         .route_layer(middleware::from_fn_with_state(state.clone(), guard::file));
     let pages = Router::new()
         .route("/", get(pages::dashboard))
@@ -81,7 +86,24 @@ fn page_router(state: AppState) -> Router<AppState> {
                     "/subprojects/{subproject_id}",
                     get(pages::subproject_overview),
                 )
+                .route("/import", get(confluence_pages::import_page))
                 .route("/doc/{id}", get(pages::document_view))
+                .route(
+                    "/doc/{id}/confluence",
+                    get(confluence_pages::confluence_page),
+                )
+                .route(
+                    "/doc/{id}/confluence/link",
+                    get(confluence_pages::link_page),
+                )
+                .route(
+                    "/doc/{id}/confluence/changes",
+                    get(confluence_pages::changes_page),
+                )
+                .route(
+                    "/doc/{id}/confluence/publish",
+                    get(confluence_pages::publish_page),
+                )
                 .route("/doc/{id}/edit", get(history_pages::document_edit))
                 .route("/drafts/{draft_id}/edit", get(history_pages::draft_edit))
                 .route("/doc/{id}/history", get(history_pages::document_history))
@@ -123,6 +145,10 @@ fn api_router(state: AppState) -> Router<AppState> {
         .route(
             "/settings/confluence/profiles/{name}",
             put(settings_api::save_profile).delete(settings_api::delete_profile),
+        )
+        .route(
+            "/settings/confluence/profiles/{name}/test",
+            post(settings_api::test_profile),
         )
         .route("/search", get(search_api::search))
         .route("/search/status", get(search_api::status))
@@ -173,6 +199,9 @@ fn project_router() -> Router<AppState> {
             .route("/documents/{id}/move", post(api::move_document))
             .route("/documents/{id}/history", get(draft_api::document_history))
             .route("/documents/{id}/restore", post(draft_api::restore_document))
+            .route("/confluence/preview", post(confluence_api::preview_import))
+            .route("/confluence/import", post(confluence_api::import))
+            .nest("/documents/{id}/confluence", confluence_router())
             .route("/commits", get(draft_api::list_commits))
             .route("/commits/{commit_hash}", get(draft_api::get_commit))
             .route("/commits/{commit_hash}/revert", post(draft_api::revert))
@@ -202,6 +231,24 @@ fn project_router() -> Router<AppState> {
     )
 }
 
+fn confluence_router() -> Router<AppState> {
+    Router::new()
+        .route("/link/preview", post(confluence_api::preview_link))
+        .route("/link", post(confluence_api::link))
+        .route("/unlink", post(confluence_api::unlink))
+        .route("/check", post(confluence_api::check))
+        .route("/merge", post(confluence_api::merge))
+        .route("/take-over", post(confluence_api::take_over))
+        .route("/resolve", post(confluence_api::resolve))
+        .route("/publish", post(confluence_api::publish))
+        .route("/publish-new", post(confluence_api::publish_new))
+        .route(
+            "/merge-token",
+            post(confluence_api::create_token).delete(confluence_api::revoke_token),
+        )
+        .route("/cards", post(confluence_api::refresh_cards))
+}
+
 pub async fn run_server(engine: Arc<KnowledgeEngine>, host: &str, port: u16) -> Result<()> {
     let addr_str = format!("{host}:{port}");
     let addr: SocketAddr = addr_str.parse().map_err(|e| {
@@ -212,6 +259,8 @@ pub async fn run_server(engine: Arc<KnowledgeEngine>, host: &str, port: u16) -> 
     tokio::spawn(watch_data_dir(Arc::clone(&engine)));
     let search = Arc::clone(&engine);
     tokio::spawn(async move { search.run_search_tasks().await });
+    let checks = Arc::clone(&engine);
+    tokio::spawn(async move { checks.run_confluence_checks().await });
     let streams = Arc::clone(&engine);
     let listener = TcpListener::bind(addr).await?;
     let local_addr = listener.local_addr()?;
@@ -293,6 +342,7 @@ mod tests {
 
     use super::*;
     use crate::auth::vault;
+    use crate::confluence::fake::Fake;
 
     struct Reply {
         status: u16,
@@ -1709,6 +1759,20 @@ mod tests {
             ("GET", project("/drafts/d/attachments")),
             ("POST", project("/drafts/d/attachments")),
             ("DELETE", project("/drafts/d/attachments/a")),
+            ("POST", project("/confluence/preview")),
+            ("POST", project("/confluence/import")),
+            ("POST", project("/documents/d/confluence/link/preview")),
+            ("POST", project("/documents/d/confluence/link")),
+            ("POST", project("/documents/d/confluence/unlink")),
+            ("POST", project("/documents/d/confluence/check")),
+            ("POST", project("/documents/d/confluence/merge")),
+            ("POST", project("/documents/d/confluence/take-over")),
+            ("POST", project("/documents/d/confluence/resolve")),
+            ("POST", project("/documents/d/confluence/publish")),
+            ("POST", project("/documents/d/confluence/publish-new")),
+            ("POST", project("/documents/d/confluence/merge-token")),
+            ("POST", project("/documents/d/confluence/cards")),
+            ("DELETE", project("/documents/d/confluence/merge-token")),
             ("GET", "/api/unknown".to_string()),
         ];
         let origin = "Origin: http://x\r\n";
@@ -2246,16 +2310,25 @@ mod tests {
         let listed = s.new_client("tools/list", json!({})).await.json();
         let tools = listed["result"]["tools"].as_array().unwrap();
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names.len(), 18, "{names:?}");
+        assert_eq!(names.len(), 23, "{names:?}");
         assert!(names.is_sorted(), "{names:?}");
         for tool in tools {
             let name = tool["name"].as_str().unwrap();
             let hints = &tool["annotations"];
-            assert_eq!(hints["openWorldHint"], false, "{name}");
+            // They load content from Confluence.
+            let is_outside = [
+                "import_confluence_page",
+                "link_confluence_page",
+                "resolve_confluence_drift",
+            ]
+            .contains(&name);
+            assert_eq!(hints["openWorldHint"], is_outside, "{name}");
             let reads = ["list_", "read_", "get_", "search_", "grep_"]
                 .iter()
                 .any(|prefix| name.starts_with(prefix));
-            if reads {
+            // It binds the merge token to the first agent.
+            let binds = name == "get_confluence_drift";
+            if reads && !binds {
                 assert_eq!(hints["readOnlyHint"], true, "{name}");
             } else {
                 let destroys = ["delete_document", "batch_update_documents"].contains(&name);
@@ -2571,5 +2644,124 @@ mod tests {
         );
         assert!(settings.contains(&command), "{settings}");
         assert!(settings.contains("This computer only"));
+    }
+
+    const PAGE_XHTML: &str = "<p>First</p><p>Second</p>";
+
+    /// A project with the document `page.md` from page 7 of an imitation of Confluence.
+    async fn linked_server() -> (TestServer, Fake, String) {
+        let s = TestServer::start().await;
+        let fake = Fake::start().await;
+        fake.save("7", "The Page", PAGE_XHTML);
+        let token = "token-1234".to_string().into();
+        s.engine
+            .save_confluence_profile("work", &fake.site(), "me@example.com", token)
+            .await
+            .unwrap();
+        let body = json!({ "url": fake.url("7"), "rel_path": "page.md" });
+        let imported = s.json("POST", &s.api("/confluence/import"), body).await;
+        assert!(imported.status < 300, "{}", imported.body);
+        let document = s.engine.read_document("proj", "page.md").await.unwrap();
+        (s, fake, document.id)
+    }
+
+    #[tokio::test]
+    async fn the_views_of_a_page_are_not_cached() {
+        let (s, fake, id) = linked_server().await;
+        for rest in ["/confluence", "/confluence/publish", "/confluence/changes"] {
+            if rest == "/confluence/changes" {
+                fake.save("7", "The Page", "<p>Second and more</p>");
+                s.engine
+                    .check_confluence_page("proj", "page.md")
+                    .await
+                    .unwrap();
+            }
+            let reply = s.get(&s.page(&format!("/doc/{id}{rest}"))).await;
+            assert_eq!(reply.status, 200, "{rest}: {}", reply.body);
+            assert_eq!(reply.header("cache-control"), Some("no-store"), "{rest}");
+        }
+        s.engine.auth().lock();
+        let locked = s.get(&s.page(&format!("/doc/{id}/confluence"))).await;
+        assert!(!locked.body.contains("Second"), "{}", locked.body);
+        assert_eq!(fake.count("PUT"), 0);
+    }
+
+    #[tokio::test]
+    async fn a_page_is_checked_and_published_through_the_api() {
+        let (s, fake, id) = linked_server().await;
+        let api = |rest: &str| s.api(&format!("/documents/{id}/confluence/{rest}"));
+        let checked = s.json("POST", &api("check"), json!({})).await;
+        assert_eq!(checked.status, 200, "{}", checked.body);
+        assert_eq!(checked.json()["status"], "in_sync");
+
+        let read = s.engine.read_document("proj", "page.md").await.unwrap();
+        let text = read.content.replace("First", "Mine");
+        let update = s.engine.update_document("proj", "page.md", &text, None, "");
+        let hash = update.await.unwrap().hash;
+        let body = json!({ "expected_hash": "old", "base_version": 1, "status": "current" });
+        let stale = s.json("POST", &api("publish"), body).await;
+        assert_eq!(
+            (stale.status, stale.error_code().as_str()),
+            (409, "STALE_VERSION")
+        );
+        assert_eq!(fake.count("PUT"), 0);
+        let body = json!({ "expected_hash": hash, "base_version": "1", "status": "current" });
+        let published = s.json("POST", &api("publish"), body).await;
+        assert!(published.status < 300, "{}", published.body);
+        assert_eq!(fake.model().pages["7"].xhtml, "<p>Mine</p><p>Second</p>");
+    }
+
+    #[tokio::test]
+    async fn an_agent_needs_a_token_to_see_the_text_of_a_changed_page() {
+        let (s, fake, id) = linked_server().await;
+        fake.save("7", "The Page", "<p>First</p><p>Remote words</p>");
+        s.engine
+            .check_confluence_page("proj", "page.md")
+            .await
+            .unwrap();
+
+        let target = json!({ "project": "proj", "document": "page.md" });
+        let status = s.tool("get_confluence_sync_status", target.clone()).await;
+        assert_eq!(status.json()["status"], "drifted");
+        let read = s.tool("read_document", target).await;
+        let search = json!({ "query": "Second", "project": "proj" });
+        let search = s.tool("search_knowledge", search).await;
+        for reply in [&status, &read, &search] {
+            let text = Value::Array(reply.blocks.clone()).to_string();
+            assert!(!text.contains("Remote words"), "{text}");
+        }
+        for reply in [&read, &search] {
+            let text = Value::Array(reply.blocks.clone()).to_string();
+            assert!(text.contains("confluence_drift"), "{text}");
+        }
+
+        let drift =
+            |token: &str| json!({ "project": "proj", "document": "page.md", "merge_token": token });
+        let refused = s.tool("get_confluence_drift", drift("cwm_wrong")).await;
+        assert!(refused.error().contains("MERGE_TOKEN_INVALID"));
+        let path = s.api(&format!("/documents/{id}/confluence/merge-token"));
+        let token = s.json("POST", &path, json!({})).await;
+        assert_eq!(token.header("cache-control"), Some("no-store"));
+        let token = token.json()["token"].as_str().unwrap().to_string();
+        let shown = s.tool("get_confluence_drift", drift(&token)).await;
+        assert!(!shown.is_error);
+        let text = Value::Array(shown.blocks).to_string();
+        assert!(
+            text.contains("Remote words") && text.contains("merge_handle"),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn grep_shows_which_documents_are_drifted() {
+        let (s, fake, _) = linked_server().await;
+        fake.save("7", "The Page", "<p>Other</p>");
+        s.engine
+            .check_confluence_page("proj", "page.md")
+            .await
+            .unwrap();
+        let arguments = json!({ "project": "proj", "pattern": "Second" });
+        let found = s.tool("grep_documents", arguments).await.json();
+        assert_eq!(found["documents"][0]["confluence_drift"], true, "{found}");
     }
 }

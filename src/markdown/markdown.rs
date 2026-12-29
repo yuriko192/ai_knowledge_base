@@ -257,6 +257,65 @@ fn contains_script_markup(raw: &str) -> bool {
 
 type Rewrite<'a> = &'a dyn Fn(&str) -> Option<String>;
 
+/// What Jira or Confluence calls the target of a card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardLabel {
+    pub title: String,
+    pub status: Option<String>,
+    pub color: &'static str,
+}
+
+/// The text of a caption, with each link as `(text, address)`. Nothing else is formatted in it.
+pub(crate) fn caption_parts(caption: &str) -> Vec<(String, Option<String>)> {
+    let mut parts: Vec<(String, Option<String>)> = Vec::new();
+    let mut plain = String::new();
+    let mut rest = caption;
+    while let Some(c) = rest.chars().next() {
+        if let Some(after) = rest.strip_prefix('\\')
+            && let Some(next) = after.chars().next().filter(|c| "\\[]".contains(*c))
+        {
+            plain.push(next);
+            rest = &after[next.len_utf8()..];
+            continue;
+        }
+        if let Some((text, address, length)) = caption_link(rest) {
+            if !plain.is_empty() {
+                parts.push((std::mem::take(&mut plain), None));
+            }
+            parts.push((text, Some(address)));
+            rest = &rest[length..];
+            continue;
+        }
+        plain.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    if !plain.is_empty() {
+        parts.push((plain, None));
+    }
+    parts
+}
+
+fn caption_link(input: &str) -> Option<(String, String, usize)> {
+    let inner = input.strip_prefix('[')?;
+    let mut text = String::new();
+    let mut chars = inner.char_indices();
+    let close = loop {
+        match chars.next()? {
+            (_, '\\') => text.push(chars.next()?.1),
+            (at, ']') => break at,
+            (_, '[') => return None,
+            (_, c) => text.push(c),
+        }
+    };
+    let target = inner[close + 1..].strip_prefix('(')?;
+    let end = target.find(')')?;
+    let address = &target[..end];
+    if text.is_empty() || address.is_empty() || address.contains(char::is_whitespace) {
+        return None;
+    }
+    Some((text, address.to_string(), 1 + close + 2 + end + 1))
+}
+
 /// What only the server knows about the place of a document.
 #[derive(Default)]
 pub struct RenderContext<'a> {
@@ -264,7 +323,11 @@ pub struct RenderContext<'a> {
     pub rewrite_image: Option<Rewrite<'a>>,
     /// For example `https://acme.atlassian.net`.
     pub jira_site: Option<String>,
+    /// The title and status for the address of an issue or page.
+    pub card: Option<Card<'a>>,
 }
+
+type Card<'a> = &'a dyn Fn(&str) -> Option<CardLabel>;
 
 /// Shared renderer used by both Local Live View and `POST /api/preview`.
 ///
@@ -393,14 +456,17 @@ fn container_end(kind: ContainerKind) -> &'static str {
     }
 }
 
-fn xml_card(xml: &str) -> String {
-    let name = xml
-        .split_once("ac:name=\"")
+pub(crate) fn xml_name(xml: &str) -> Option<String> {
+    xml.split_once("ac:name=\"")
         .and_then(|(_, rest)| rest.split_once('"'))
-        .map_or_else(
-            || "Confluence content".to_string(),
-            |(name, _)| format!("Confluence macro: {name}"),
-        );
+        .map(|(name, _)| name.to_string())
+}
+
+fn xml_card(xml: &str) -> String {
+    let name = xml_name(xml).map_or_else(
+        || "Confluence content".to_string(),
+        |name| format!("Confluence macro: {name}"),
+    );
     format!(
         "<div class=\"cfm-xml\"><p class=\"cfm-xml-header\">{}</p><p class=\"cfm-xml-note\">Not rendered here. The XML is kept unchanged.</p><pre><code>{}</code></pre></div>\n",
         escape_html(&name),
@@ -455,12 +521,7 @@ impl Writer<'_> {
     }
 
     fn link_start(&mut self, href: &str, title: &str) {
-        let safe = sanitize_url(href, &mut self.script_warning);
-        let safe = self
-            .context
-            .rewrite_link
-            .and_then(|rewrite| rewrite(&safe))
-            .unwrap_or(safe);
+        let safe = self.address(href, self.context.rewrite_link);
         let href = escape_html(&safe);
         let title = if title.is_empty() {
             String::new()
@@ -495,6 +556,63 @@ impl Writer<'_> {
         }
     }
 
+    /// A badge with the title of its target, if that is known.
+    fn card(&mut self, class: &str, href: Option<&str>, text: &str) {
+        let label = href.and_then(|href| self.context.card?(href));
+        let Some(label) = label else {
+            return self.badge(class, href, text);
+        };
+        let title = if class == "cfm-jira" {
+            format!("{text}: {}", label.title)
+        } else {
+            label.title
+        };
+        self.badge(class, href, &title);
+        if let Some(status) = label.status {
+            self.html(" ");
+            self.badge(
+                &format!("cfm-status cfm-status-{}", label.color),
+                None,
+                &status,
+            );
+        }
+    }
+
+    fn caption(&mut self, caption: &str) -> String {
+        let mut out = String::new();
+        for (text, address) in caption_parts(caption) {
+            let text = escape_html(&text);
+            match address {
+                Some(address) => {
+                    let href = self.address(&address, self.context.rewrite_link);
+                    let new_tab = if is_external_url(&href) {
+                        r#" target="_blank" rel="noopener noreferrer""#
+                    } else {
+                        ""
+                    };
+                    out.push_str(&format!(
+                        r#"<a href="{}"{new_tab}>{text}</a>"#,
+                        escape_html(&href)
+                    ));
+                }
+                None => out.push_str(&text),
+            }
+        }
+        out
+    }
+
+    /// Where an address of the document leads. A file that is only in Confluence has an address
+    /// that works nowhere else, so it needs a rewrite.
+    fn address(&mut self, raw: &str, rewrite: Option<Rewrite>) -> String {
+        if raw.starts_with(cfm::REMOTE_FILE) {
+            return rewrite
+                .and_then(|rewrite| rewrite(raw))
+                .unwrap_or_else(|| "#file-not-saved".to_string());
+        }
+        let safe = sanitize_url(raw, &mut self.script_warning);
+        rewrite.and_then(|rewrite| rewrite(&safe)).unwrap_or(safe)
+    }
+
     fn image_start(&mut self, event: Event<'static>, caption: bool) {
         let Event::Start(Tag::Image {
             link_type,
@@ -505,12 +623,7 @@ impl Writer<'_> {
         else {
             return;
         };
-        let safe = sanitize_url(&dest_url, &mut self.script_warning);
-        let safe = self
-            .context
-            .rewrite_image
-            .and_then(|rewrite| rewrite(&safe))
-            .unwrap_or(safe);
+        let safe = self.address(&dest_url, self.context.rewrite_image);
         self.out.push(Event::Start(Tag::Image {
             link_type,
             dest_url: safe.into(),
@@ -593,10 +706,8 @@ impl Writer<'_> {
                                 "<figure{}>",
                                 sized(&format!("cfm-figure cfm-align-{align}"), width)
                             ));
-                            close = format!(
-                                "<figcaption>{}</figcaption></figure>\n",
-                                escape_html(title)
-                            );
+                            let caption = self.caption(title);
+                            close = format!("<figcaption>{caption}</figcaption></figure>\n");
                         } else {
                             let alone = if lone.is_some() { " cfm-alone" } else { "" };
                             self.html(format!(
@@ -672,13 +783,13 @@ impl Writer<'_> {
                         .jira_site
                         .as_ref()
                         .map(|site| format!("{site}/browse/{key}"));
-                    self.badge("cfm-jira", href.as_deref(), key);
+                    self.card("cfm-jira", href.as_deref(), key);
                 }
                 CfmEvent::Mention { name, .. } => self.badge("cfm-mention", None, name),
-                CfmEvent::Card { url, large: false } => self.badge("cfm-card", Some(url), url),
+                CfmEvent::Card { url, large: false } => self.card("cfm-card", Some(url), url),
                 CfmEvent::Card { url, large: true } => {
                     self.html("<div class=\"cfm-card-block\">");
-                    self.badge("cfm-card cfm-card-large", Some(url), url);
+                    self.card("cfm-card cfm-card-large", Some(url), url);
                     self.html("</div>\n");
                 }
                 CfmEvent::Date(date) => {
@@ -717,6 +828,14 @@ impl Writer<'_> {
                     code_close = Some("</div>\n");
                 }
                 CfmEvent::ConfluenceXml(xml) => self.html(xml_card(xml)),
+                CfmEvent::InlineXml(xml) => {
+                    let name = xml_name(xml).unwrap_or_else(|| "content".to_string());
+                    self.html(format!(
+                        r#"<span class="cfm-xml-inline" title="{}">Confluence: {}</span>"#,
+                        escape_html(xml),
+                        escape_html(&name)
+                    ));
+                }
                 CfmEvent::Mermaid(source) => self.html(format!(
                     "<div class=\"cfm-mermaid\"><pre><code class=\"language-mermaid\">{}</code></pre></div>\n",
                     escape_html(source)
@@ -761,7 +880,7 @@ impl Writer<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::render_html;
+    use super::{CardLabel, RenderContext, caption_parts, render_html, render_html_with};
 
     #[test]
     fn only_external_links_open_in_a_new_tab() {
@@ -913,5 +1032,56 @@ mod tests {
         let html = super::render_html_with("[x](a.md) ![y](a.md)", &context).html;
         assert!(html.contains("href=\"/doc/1\""), "{html}");
         assert!(html.contains("src=\"a.md\""), "{html}");
+    }
+
+    #[test]
+    fn only_links_are_formatted_in_a_caption() {
+        let parts = |caption: &str| -> Vec<(String, String)> {
+            caption_parts(caption)
+                .into_iter()
+                .map(|(text, address)| (text, address.unwrap_or_default()))
+                .collect()
+        };
+        let part = |text: &str, address: &str| (text.to_string(), address.to_string());
+        assert_eq!(
+            parts("é [a\\]b](https://a.dev) **c**"),
+            [
+                part("é ", ""),
+                part("a]b", "https://a.dev"),
+                part(" **c**", "")
+            ]
+        );
+        for plain in ["[a]", "[a](b c)", "[](x)", "[a](x", "[a [b"] {
+            assert_eq!(parts(plain), [part(plain, "")]);
+        }
+        assert_eq!(parts("\\[a](x)"), [part("[a](x)", "")]);
+        assert!(parts("").is_empty());
+
+        let html = render_html(r#"![](a.png "<b> [x](javascript:alert) [y](https://a.dev)")"#).html;
+        assert!(
+            html.contains("&lt;b&gt;") && html.contains("https://a.dev"),
+            "{html}"
+        );
+        assert!(!html.contains("href=\"javascript:"), "{html}");
+    }
+
+    #[test]
+    fn a_known_card_shows_its_title_and_status() {
+        let label = |address: &str| {
+            address.ends_with("/browse/AB-1").then(|| CardLabel {
+                title: "Fix <it>".to_string(),
+                status: Some("Done".to_string()),
+                color: "green",
+            })
+        };
+        let context = RenderContext {
+            jira_site: Some("https://acme.atlassian.net".to_string()),
+            card: Some(&label),
+            ..RenderContext::default()
+        };
+        let html = render_html_with(":jira[AB-1] :jira[AB-2]", &context).html;
+        assert!(html.contains("AB-1: Fix &lt;it&gt;"), "{html}");
+        assert_eq!(html.matches("cfm-status-green").count(), 1, "{html}");
+        assert!(html.contains(">AB-2<"), "{html}");
     }
 }

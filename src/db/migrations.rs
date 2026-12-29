@@ -151,6 +151,87 @@ CREATE INDEX IF NOT EXISTS idx_attachments_blob_hash
     ON attachments (blob_hash);
 ";
 
+const MIGRATION_V5_SQL: &str = "
+CREATE TABLE IF NOT EXISTS confluence_pages (
+    document_id     TEXT PRIMARY KEY,
+    profile         TEXT NOT NULL,
+    page_id         TEXT NOT NULL UNIQUE,
+    page_url        TEXT NOT NULL,
+    space_key       TEXT NOT NULL,
+    page_status     TEXT NOT NULL,
+    base_version    INTEGER NULL,
+    base_enc        BLOB NULL,
+    base_local_hash TEXT NULL,
+    latest_version  INTEGER NULL,
+    latest_enc      BLOB NULL,
+    drifted         INTEGER NOT NULL DEFAULT 0,
+    draft_enc       BLOB NULL,
+    last_checked_at TEXT NULL,
+    last_synced_at  TEXT NULL,
+    last_error      TEXT NULL,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS confluence_attachments (
+    id                       TEXT PRIMARY KEY,
+    document_id              TEXT NOT NULL,
+    confluence_attachment_id TEXT NOT NULL,
+    filename                 TEXT NOT NULL,
+    mime_type                TEXT NOT NULL,
+    remote_version           INTEGER NOT NULL,
+    payload_enc              BLOB NOT NULL,
+    created_at               TEXT NOT NULL,
+    updated_at               TEXT NOT NULL,
+    UNIQUE (document_id, confluence_attachment_id, remote_version)
+);
+
+CREATE TABLE IF NOT EXISTS confluence_cards (
+    url         TEXT PRIMARY KEY,
+    payload_enc BLOB NOT NULL,
+    fetched_at  TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS confluence_events (
+    id             TEXT PRIMARY KEY,
+    document_id    TEXT NOT NULL,
+    kind           TEXT NOT NULL,
+    remote_version INTEGER NULL,
+    commit_hash    TEXT NULL,
+    author_type    TEXT NOT NULL,
+    author_name    TEXT NOT NULL,
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS merge_tokens (
+    token_mac             TEXT PRIMARY KEY,
+    document_id           TEXT NOT NULL,
+    target_remote_version INTEGER NOT NULL,
+    payload_enc           BLOB NOT NULL,
+    status                TEXT NOT NULL,
+    expires_at            TEXT NOT NULL,
+    created_at            TEXT NOT NULL,
+    updated_at            TEXT NOT NULL
+);
+";
+
+fn add_confluence_tables(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(MIGRATION_V5_SQL)?;
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('attachments')
+                        WHERE name = 'confluence_blob_hash')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        tx.execute_batch("ALTER TABLE attachments ADD COLUMN confluence_blob_hash TEXT NULL")?;
+    }
+    Ok(())
+}
+
 /// Version 1 used the folder path as the subproject `id`.
 fn assign_subproject_uuids(tx: &Transaction<'_>) -> Result<()> {
     let old_ids = tx
@@ -215,6 +296,7 @@ pub fn run_migrations(conn: &mut Connection) -> Result<()> {
                 tx.execute_batch(TABLES_SQL)?;
                 set_parameter(&tx, "search_index_version", &INDEX_VERSION.to_string())?;
             }
+            5 => add_confluence_tables(&tx)?,
             _ => unreachable!("unhandled migration version {version}"),
         }
         let now = utc_now_rfc3339();

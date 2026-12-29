@@ -1,7 +1,12 @@
+use std::collections::BTreeMap;
+
 use crate::{
+    confluence::links::remote_name,
     discovery::DiscoveredProjectSummary,
     engine::KnowledgeEngine,
-    markdown::{RenderContext, RenderedMarkdown, render_html_with, resolve_relative_link},
+    markdown::{
+        CardLabel, RenderContext, RenderedMarkdown, render_html_with, resolve_relative_link,
+    },
     path::RESERVED_ASSETS_DIR,
 };
 
@@ -42,7 +47,22 @@ pub async fn render_document_html(
         .await
         .unwrap_or_default();
     let project_id = &project.id;
+    let document = documents.iter().find(|doc| doc.rel_path == doc_rel_path);
+    let remote_files = match document {
+        // An old version belongs to an old page, whose files are not kept.
+        Some(doc) if commit.is_none() => engine.remote_files(&project.slug, &doc.id, content).await,
+        _ => BTreeMap::new(),
+    };
     let asset = |href: &str| {
+        if let (Some(name), Some(doc)) = (remote_name(href), document) {
+            let file = remote_files.get(&name)?;
+            return Some(format!(
+                "/projects/{project_id}/doc/{}/confluence/files/{}?version={}",
+                doc.id,
+                encode_path(&file.id),
+                file.version
+            ));
+        }
         let (target, _) = resolve_relative_link(doc_rel_path, href)?;
         asset_url(project_id, &target, commit)
     };
@@ -67,11 +87,25 @@ pub async fn render_document_html(
     };
 
     // Before the context, which is not `Send` and so cannot live across an await.
-    let jira_site = engine.jira_site(&project.slug).await;
+    let jira_site = engine.jira_site(&project.slug, doc_rel_path, content).await;
+    let titles = engine.card_titles(&project.slug).await;
+    let card = |url: &str| {
+        let known = titles.get(url)?;
+        Some(CardLabel {
+            title: known.title.clone(),
+            status: known.status.clone(),
+            color: match known.category.as_deref() {
+                Some("indeterminate") => "blue",
+                Some("done") => "green",
+                _ => "grey",
+            },
+        })
+    };
     let context = RenderContext {
         rewrite_link: Some(&link),
         rewrite_image: Some(&asset),
         jira_site,
+        card: Some(&card),
     };
     render_html_with(content, &context)
 }

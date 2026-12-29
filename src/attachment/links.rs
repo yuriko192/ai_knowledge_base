@@ -49,7 +49,33 @@ fn destination(text: &str, from: usize, end: usize) -> Option<(Range<usize>, boo
     (len > 0).then_some((start..start + len, false))
 }
 
-fn asset_links<'a>(content: &'a str, doc_rel_path: &str) -> Vec<AssetLink<'a>> {
+/// The end of the text of a link or image that starts at `from`, which is where its `(` is. A
+/// caption can contain a link too, so the last `](` is not always the right one.
+fn end_of_text(text: &str, from: usize, end: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut chars = text[from..end].char_indices();
+    while let Some((at, c)) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '[' => depth += 1,
+            ']' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    let after = from + at + 1;
+                    return text[after..end].starts_with('(').then_some(after);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Where the links and images of a document lead, in their order, and whether each destination is
+/// in `<` and `>`.
+pub(crate) fn destinations(content: &str) -> Vec<(Range<usize>, bool)> {
     let (_, body) = split_frontmatter(content);
     let offset = content.len() - body.len();
     let mut options = Options::empty();
@@ -69,19 +95,26 @@ fn asset_links<'a>(content: &'a str, doc_rel_path: &str) -> Vec<AssetLink<'a>> {
     for (event, range) in parser.into_offset_iter() {
         if let Event::Start(Tag::Link { .. } | Tag::Image { .. }) = event
             && body[range.clone()].ends_with(')')
-            // The last one, because a linked image holds the `](` of the image before its own.
-            && let Some(at) = body[range.clone()].rfind("](")
+            // Brackets in code are not paired, and a linked image holds the `](` of the image
+            // before its own.
+            && let Some(at) = end_of_text(body, range.start, range.end)
+                .or_else(|| Some(range.start + body[range.clone()].rfind("](")? + 1))
         {
-            spans.extend(destination(body, range.start + at + 2, range.end));
+            spans.extend(destination(body, at + 1, range.end));
         }
     }
     spans.sort_by_key(|(span, _)| span.start);
     spans.dedup_by_key(|(span, _)| span.start);
-
     spans
         .into_iter()
+        .map(|(span, angled)| (span.start + offset..span.end + offset, angled))
+        .collect()
+}
+
+fn asset_links<'a>(content: &'a str, doc_rel_path: &str) -> Vec<AssetLink<'a>> {
+    destinations(content)
+        .into_iter()
         .filter_map(|(span, angled)| {
-            let span = span.start + offset..span.end + offset;
             let (target, suffix) = resolve_relative_link(doc_rel_path, &content[span.clone()])?;
             target
                 .strip_prefix(RESERVED_ASSETS_DIR)
@@ -107,7 +140,7 @@ pub fn linked_assets(content: &str, doc_rel_path: &str) -> Vec<String> {
     out
 }
 
-fn encode(path: &str) -> String {
+pub(crate) fn encode(path: &str) -> String {
     path.chars()
         .map(|c| match c {
             ' ' => "%20".to_string(),
@@ -245,5 +278,15 @@ mod tests {
             link_to("a/b/c.md", "_assets/a/x.png"),
             "../../_assets/a/x.png"
         );
+    }
+
+    #[test]
+    fn the_link_in_a_caption_is_not_the_address_of_the_image() {
+        let text = "---\na: [x](front)\n---\n![a](one.png \"see [b](two)\") [c](<three four>)";
+        let found: Vec<(&str, bool)> = destinations(text)
+            .into_iter()
+            .map(|(range, angled)| (&text[range], angled))
+            .collect();
+        assert_eq!(found, [("one.png", false), ("three four", true)]);
     }
 }

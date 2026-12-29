@@ -292,10 +292,17 @@ pub async fn file(State(state): State<AppState>, request: Request, next: Next) -
         return EngineError::LoginRequired.into_response();
     }
     let mut response = next.run(request).await;
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, no-cache"),
-    );
+    let headers = response.headers_mut();
+    // A file of Confluence must not stay in the browser at all.
+    if headers
+        .get(header::CACHE_CONTROL)
+        .is_none_or(|value| value != "no-store")
+    {
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-cache"),
+        );
+    }
     response
 }
 

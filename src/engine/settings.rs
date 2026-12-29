@@ -6,7 +6,7 @@ use reqwest::Url;
 use serde::Serialize;
 use zeroize::Zeroizing;
 
-use super::KnowledgeEngine;
+use super::{KnowledgeEngine, with_db};
 use crate::{
     auth::{
         session::{CookieHash, NewSession, parse_public_key},
@@ -16,7 +16,14 @@ use crate::{
         ConfluenceProfileConfig, RootBlock, RootConfig, load_project_config, load_root_config,
         write_root_block,
     },
+    confluence::store,
+    document::{
+        changes::{self, Change, Extra},
+        parse_frontmatter, set_frontmatter_field, sync_document,
+    },
     error::{EngineError, Result},
+    history::CommitInfo,
+    path::RelPath,
 };
 
 const MAX_PROFILE_NAME: usize = 64;
@@ -48,6 +55,21 @@ fn aad<'a>(name: &'a str, base_url: &'a str, field: &'a str) -> [&'a str; 4] {
 fn decrypt(key: &VaultKey, aad: &[&str], value: &str) -> Option<Zeroizing<String>> {
     let plain = key.decrypt(aad, value).ok()?;
     String::from_utf8(plain.to_vec()).ok().map(Zeroizing::new)
+}
+
+/// The email and the token of a profile.
+pub(super) fn credentials(
+    key: &VaultKey,
+    name: &str,
+    profile: &ConfluenceProfileConfig,
+) -> Option<(Zeroizing<String>, Zeroizing<String>)> {
+    let read = |value: &Option<String>, field: &str| {
+        decrypt(key, &aad(name, &profile.base_url, field), value.as_deref()?)
+    };
+    Some((
+        read(&profile.email_enc, "email")?,
+        read(&profile.api_token_enc, "api_token")?,
+    ))
 }
 
 fn view(key: &VaultKey, name: &str, profile: &ConfluenceProfileConfig) -> ProfileView {
@@ -216,15 +238,41 @@ impl KnowledgeEngine {
         email: &str,
         api_token: Zeroizing<String>,
     ) -> Result<()> {
+        self.store_profile(None, name, base_url, email, api_token)
+            .await
+    }
+
+    /// Saves the profile `previous` as `name`, and moves everything that refers to it.
+    pub async fn rename_confluence_profile(
+        &self,
+        previous: &str,
+        name: &str,
+        base_url: &str,
+        email: &str,
+        api_token: Zeroizing<String>,
+    ) -> Result<()> {
+        self.store_profile(Some(previous), name, base_url, email, api_token)
+            .await
+    }
+
+    async fn store_profile(
+        &self,
+        previous: Option<&str>,
+        name: &str,
+        base_url: &str,
+        email: &str,
+        api_token: Zeroizing<String>,
+    ) -> Result<()> {
         let invalid = |reason: &str| EngineError::InvalidConfig(reason.to_string());
+        let name = name.trim();
         if name.is_empty()
             || name.len() > MAX_PROFILE_NAME
             || !name
                 .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                .all(|c| c.is_ascii_alphanumeric() || "-_ ".contains(c))
         {
             return Err(invalid(
-                "A profile name has 1 to 64 letters, digits, '-' or '_'",
+                "A profile name has 1 to 64 letters, digits, spaces, '-' or '_'",
             ));
         }
         let base_url = base_url.trim();
@@ -239,14 +287,36 @@ impl KnowledgeEngine {
         let _recovery_guard = self.recovery_lock.lock().await;
         let mut confluence = self.root_config_on_disk().await?.confluence;
         let key = self.auth.vault_key()?;
+        let previous = previous.filter(|previous| *previous != name);
+        if let Some(previous) = previous {
+            if !confluence.profiles.contains_key(previous) {
+                return Err(invalid(&format!("There is no profile '{previous}'")));
+            }
+            if confluence.profiles.contains_key(name) {
+                return Err(invalid(&format!("There is already a profile '{name}'")));
+            }
+            // A project that cannot be read would keep the old name.
+            for slug in self.project_slugs().await {
+                let handle = self.get_project_handle(&slug).await?;
+                with_db(&handle, |conn| store::pages(conn)).await?;
+            }
+        }
+        let saved_as = previous.unwrap_or(name);
         let api_token_enc = if api_token.is_empty() {
-            confluence
+            let (old, token) = confluence
                 .profiles
-                .get(name)
+                .get(saved_as)
                 .filter(|old| old.base_url == base_url)
                 .and_then(|old| old.api_token_enc.clone())
-                .filter(|old| decrypt(&key, &aad(name, base_url, "api_token"), old).is_some())
-                .ok_or_else(|| invalid("Enter the API token"))?
+                .and_then(|old| {
+                    let token = decrypt(&key, &aad(saved_as, base_url, "api_token"), &old)?;
+                    Some((old, token))
+                })
+                .ok_or_else(|| invalid("Enter the API token"))?;
+            match previous {
+                Some(_) => key.encrypt(&aad(name, base_url, "api_token"), token.as_bytes())?,
+                None => old,
+            }
         } else {
             key.encrypt(&aad(name, base_url, "api_token"), api_token.as_bytes())?
         };
@@ -260,6 +330,64 @@ impl KnowledgeEngine {
         );
         let config = write_root_block(self.data_dir(), RootBlock::Confluence(&confluence))?;
         *self.root_config.write().await = config;
+        self.confluence.forget(name);
+
+        // Both names exist until here, so that no project ever refers to a missing profile.
+        if let Some(previous) = previous {
+            for slug in self.project_slugs().await {
+                self.rename_profile_in(&slug, previous, name).await?;
+            }
+            confluence.profiles.remove(previous);
+            let config = write_root_block(self.data_dir(), RootBlock::Confluence(&confluence))?;
+            *self.root_config.write().await = config;
+            self.confluence.forget(previous);
+        }
+        Ok(())
+    }
+
+    async fn rename_profile_in(&self, slug: &str, previous: &str, name: &str) -> Result<()> {
+        let (handle, _write_guard) = self.lock_project(slug).await?;
+        with_db(&handle, |conn| {
+            let mut updates = Vec::new();
+            for row in store::pages(conn)? {
+                // A draft blocks the change. The page of a document decides its profile anyway.
+                if row.profile != previous || changes::draft_blocks(conn, &row.document_id, None)? {
+                    continue;
+                }
+                let (record, content) =
+                    match sync_document(&handle.root_dir, conn, &row.document_id) {
+                        Err(EngineError::DocumentNotFound(_)) => continue,
+                        found => found?,
+                    };
+                let rel = RelPath::parse(&record.rel_path)?;
+                let own = parse_frontmatter(&content, &rel).confluence_profile;
+                if own.as_deref() == Some(previous) {
+                    updates.push(Change::Update {
+                        document_id: row.document_id,
+                        content: set_frontmatter_field(&content, "confluence_profile", name),
+                    });
+                }
+            }
+            if !updates.is_empty() {
+                let summary = format!("Rename the Confluence profile to '{name}'");
+                changes::apply(
+                    &handle.root_dir,
+                    &handle.config,
+                    conn,
+                    updates,
+                    &CommitInfo::user(summary),
+                    Extra::default(),
+                )?;
+            }
+            store::rename_profile(conn, previous, name)
+        })
+        .await?;
+        let mut config = load_project_config(&handle.root_dir)?;
+        if config.default_confluence_profile.as_deref() == Some(previous) {
+            config.default_confluence_profile = Some(name.to_string());
+            self.apply_project_config(&handle, &config).await?;
+        }
+        self.changed(slug).await;
         Ok(())
     }
 
@@ -483,7 +611,7 @@ mod tests {
         let f = Fixture::new().await;
         setup(&f.engine).await.unwrap();
         let long = "a".repeat(65);
-        for name in ["", "a b", "a/b", "ü", "a\nb", &long] {
+        for name in ["", "  ", "a/b", "ü", "a\nb", &long] {
             assert!(f.save_profile(name, URL, TOKEN).await.is_err(), "{name:?}");
         }
         for url in ["", "https://", "http://example.com"] {
