@@ -104,6 +104,40 @@ pub enum EngineError {
     #[error("The profile is used by these projects: {}", .0.join(", "))]
     ProfileInUse(Vec<String>),
 
+    #[error("Confluence rejected the email or API token of the profile '{0}'")]
+    ConfluenceAuth(String),
+
+    #[error("The page does not exist in Confluence, or this account may not see it")]
+    ConfluenceNotFound,
+
+    #[error("Confluence is not available: {0}")]
+    ConfluenceUnavailable(String),
+
+    #[error("Confluence did not accept this: {0}")]
+    ConfluenceRejected(String),
+
+    #[error("The page changed in Confluence. Review the changes first.")]
+    ConfluenceChanged,
+
+    #[error("The page is already linked to '{0}'")]
+    AlreadyLinked(String),
+
+    #[error(
+        "The last common version of this document and its page is not known. Choose which one to keep first."
+    )]
+    NeedsBaseline,
+
+    #[error("The merge token is not valid")]
+    MergeTokenInvalid,
+
+    #[error(
+        "The draft still has conflicts. Edit the text between the lines that start with <<<<<<< and >>>>>>>, and remove these lines."
+    )]
+    MergeConflicts,
+
+    #[error("The page in Confluence did not change, so there is nothing to resolve")]
+    NotDrifted,
+
     #[error("Too many wrong passwords. Try again in {retry_after_secs} seconds.")]
     TooManyAttempts { retry_after_secs: u64 },
 
@@ -225,6 +259,16 @@ impl EngineError {
             Self::SetupRequired => "SETUP_REQUIRED",
             Self::ProfileInUse(_) => "PROFILE_IN_USE",
             Self::TooManyAttempts { .. } => "TOO_MANY_ATTEMPTS",
+            Self::ConfluenceAuth(_) => "CONFLUENCE_AUTH",
+            Self::ConfluenceNotFound => "CONFLUENCE_NOT_FOUND",
+            Self::ConfluenceUnavailable(_) => "CONFLUENCE_UNAVAILABLE",
+            Self::ConfluenceRejected(_) => "CONFLUENCE_REJECTED",
+            Self::ConfluenceChanged => "CONFLUENCE_CHANGED",
+            Self::AlreadyLinked(_) => "ALREADY_LINKED",
+            Self::NeedsBaseline => "NEEDS_BASELINE",
+            Self::MergeTokenInvalid => "MERGE_TOKEN_INVALID",
+            Self::MergeConflicts => "MERGE_CONFLICTS",
+            Self::NotDrifted => "NOT_DRIFTED",
             Self::UnsupportedSchemaVersion { .. }
             | Self::DatabaseCorruption(_)
             | Self::BlobIntegrityError(_) => "STORAGE_CORRUPTION",
@@ -265,6 +309,16 @@ impl EngineError {
             }
             Self::InvalidSignature | Self::ClockSkew { .. } => StatusCode::FORBIDDEN,
             Self::TooManyAttempts { .. } => StatusCode::TOO_MANY_REQUESTS,
+            // 401 would open the login dialog in the browser.
+            Self::ConfluenceAuth(_) | Self::ConfluenceUnavailable(_) => StatusCode::BAD_GATEWAY,
+            Self::ConfluenceNotFound => StatusCode::NOT_FOUND,
+            Self::ConfluenceRejected(_) => StatusCode::BAD_REQUEST,
+            Self::ConfluenceChanged
+            | Self::AlreadyLinked(_)
+            | Self::MergeConflicts
+            | Self::NotDrifted
+            | Self::NeedsBaseline => StatusCode::CONFLICT,
+            Self::MergeTokenInvalid => StatusCode::FORBIDDEN,
             Self::UnsupportedSchemaVersion { .. }
             | Self::DatabaseCorruption(_)
             | Self::BlobIntegrityError(_)
@@ -284,18 +338,25 @@ impl EngineError {
             | Self::TextNotUnique { .. }
             | Self::InvalidFrontmatter { .. }
             | Self::UnsupportedContentType
+            | Self::ConfluenceRejected(_)
             | Self::AttachmentTooLarge(_) => 2,
             Self::ProjectNotFound(_)
             | Self::SubprojectNotFound(_)
             | Self::DocumentNotFound(_)
             | Self::CommitNotFound(_)
             | Self::DraftNotFound(_)
+            | Self::ConfluenceNotFound
             | Self::AttachmentNotFound(_) => 3,
             Self::AlreadyExists(_)
             | Self::StaleVersion { .. }
             | Self::WriteInProgress
             | Self::DraftExists(_)
             | Self::SetupRequired
+            | Self::ConfluenceChanged
+            | Self::AlreadyLinked(_)
+            | Self::NeedsBaseline
+            | Self::MergeConflicts
+            | Self::NotDrifted
             | Self::ProfileInUse(_) => 4,
             Self::LoginRequired
             | Self::VaultLocked
@@ -303,6 +364,9 @@ impl EngineError {
             | Self::InvalidSignature
             | Self::McpLocalOnly
             | Self::ClockSkew { .. }
+            | Self::ConfluenceAuth(_)
+            | Self::ConfluenceUnavailable(_)
+            | Self::MergeTokenInvalid
             | Self::TooManyAttempts { .. } => 1,
             Self::ProjectUnhealthy { .. } => 5,
             Self::UnsupportedSchemaVersion { .. }

@@ -56,5 +56,37 @@ pub fn render_dashboard(webpage: &WebpageContext) -> Markup {
         }
     };
 
+    let content = html! {
+        (content)
+        (render_drifted(webpage))
+    };
     render_webpage(webpage, content)
+}
+
+/// The documents whose page changed, over all projects.
+fn render_drifted(webpage: &WebpageContext) -> Markup {
+    let drifted = webpage.projects.iter().flat_map(|project| {
+        webpage
+            .project_docs
+            .get(&project.id)
+            .into_iter()
+            .flatten()
+            .filter(|doc| webpage.drifted.contains(&doc.id))
+            .map(move |doc| (project, doc))
+    });
+    html! {
+        @if !webpage.drifted.is_empty() {
+            section class="card dashboard-drift" {
+                h2 { "Changed in Confluence" }
+                ul {
+                    @for (project, doc) in drifted {
+                        li {
+                            a href=(format!("/projects/{}/doc/{}/confluence/changes", project.id, doc.id)) { (doc.title) }
+                            " " span class="project-card-slug" { (project.name) " · " (doc.rel_path) }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

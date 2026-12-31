@@ -165,6 +165,13 @@ All documents are stored as `.md` files using **Confluence-Flavored Markdown**â€
    - Active script markup outside code blocks/inline code (e.g., `<script>` tags, inline event handlers like `onerror=`/`onclick=`, or `javascript:`/`vbscript:` links) is always neutralized/HTML-escaped (never executed) **and** surfaces a visible warning banner in both Local Live View and editor live preview so suspicious or pasted script content is immediately flagged to the user.
 
 ### 3.3 Confluence Cloud Sync, Drift & Publish Workflow
+> The [Phase 9 spec](phase-9/spec.md) has the details and wins where it differs from this section. The main changes:
+> - **Fidelity**: a block that did not change is published with its original XHTML, instead of converting the whole page.
+> - **Drift** means other content on the live page, not only a higher version number. A changed Confluence draft is a notice, and does not block publishing.
+> - **Attachments** are listed with each check, but loaded only when they are needed. A picture that is only in Confluence is linked as `confluence:<filename>` until the drift is resolved.
+> - **A lost database** means that a linked document needs a new baseline before it can be published.
+> - Publishes and resolved drifts are recorded in `confluence_events`, not as commits.
+
 Targets **Confluence Cloud** (`*.atlassian.net`, e.g., `https://borobudur.atlassian.net`) via **Confluence Cloud REST API v2** (`/wiki/api/v2/pages/{id}`, Basic Auth using the encrypted email and API token stored in `config.yaml`).
 
 - **Manual Single-Page Import / Linking (by URL)**:
@@ -206,7 +213,7 @@ Targets **Confluence Cloud** (`*.atlassian.net`, e.g., `https://borobudur.atlass
   - **On "Discard Draft"**: Delete all `attachments` with `draft_id = <draft_id>`, remove those files from `_assets/`, and delete `document_drafts` (a live asset that the draft linked to stays while any live document or other draft links to it, otherwise it is deleted with its own commit and stays in the history).
 - **History & Revert via `blobs`**: Viewing a historical commit resolves old images directly from `blobs` (even if no longer in `_assets/`), and **reverting a commit or document automatically recreates the restored image/file in `_assets/` from `blobs`**.
 - **Web UI Integration**: Drag-and-drop or clipboard paste (`Cmd/Ctrl+V`) images directly into **Edit Mode** (uploads via `multipart/form-data` and inserts Markdown at cursor). The live preview then shows the image.
-- **Confluence Bi-Directional Attachment Sync (Live & Draft)**:
+- **Confluence Bi-Directional Attachment Sync (Live & Draft)** (changed by the [Phase 9 spec](phase-9/spec.md), sections 5.4, 5.6 and 7.2):
   - **Import / Poll**: Fetches attachments for both **Confluence Live** and **Confluence Draft** (`GET /wiki/api/v2/pages/{id}/attachments`) and maps `<ac:image><ri:attachment ri:filename="..."/></ac:image>` <-> `![...](./_assets/...)` and `<ac:link><ri:attachment .../></ac:link>` <-> `[...](./_assets/...)`.
   - **Confluence Mode Previews (Encrypted at Rest)**: Unmerged Confluence Live/Draft attachments are cached **AEAD-encrypted** in `confluence_attachments` (never written plaintext to `_assets/` until imported/merged into Local Live) and decrypted on the fly when viewing **Confluence Mode (Live / Draft)** in the browser.
   - **Publish (Draft or Live)**: Uploads new or hash-changed local attachments referenced by the page via Confluence Cloud's attachment API (`POST /wiki/rest/api/content/{id}/child/attachment`) and emits `<ac:image>` / `<ri:attachment>` tags in Storage XHTML.
@@ -512,6 +519,7 @@ All tables in 8.1 to 8.3 live inside `<project>/knowledge.db` (WAL mode). The on
 | `merge_tokens` | Confluence | HMAC-indexed, AEAD-encrypted single-agent revocable drift merge tokens |
 
 ### 8.2 Detailed Table Schemas
+The Confluence tables below were a first design. The real ones are in the [Phase 9 spec](phase-9/spec.md), section 5.2.
 
 #### `project_parameters`
 | Column | Type | Keys / Constraints | Notes |
@@ -768,7 +776,7 @@ All tables in 8.1 to 8.3 live inside `<project>/knowledge.db` (WAL mode). The on
 - **Config Store (YAML)**: `serde` + `serde-saphyr` (pure Rust, rich YAML error diagnostics)
 - **Timestamps**: `jiff` (ISO-8601 / RFC 3339 UTC timestamps)
 - **Auth, Signing & Encryption**:
-  - Server (Rust): `argon2` (KDF), `chacha20poly1305` or `aes-gcm` (AEAD envelope encryption), `ed25519-dalek` (browser request signature verification), `hmac` + `sha2` (token MAC), `zeroize`, `rand`
+  - Server (Rust): `argon2` (KDF), `chacha20poly1305` or `aes-gcm` (AEAD envelope encryption), `ed25519-dalek` (browser request signature verification), keyed `blake3` (token MAC), `zeroize`, `rand`
   - Browser (TypeScript): `@noble/curves` (Ed25519), `@noble/ciphers` (XChaCha20-Poly1305), `@noble/hashes` (bundled via `esbuild`; works over plain HTTP on LAN IPs)
 - **Outbound HTTP**: `reqwest` (standard Confluence Cloud HTTPS API & local Ollama `/api/embed`)
 - **MCP**: `rmcp` 3.x (official Rust MCP SDK with Streamable HTTP transport; supports MCP 2026-07-28)
@@ -776,7 +784,7 @@ All tables in 8.1 to 8.3 live inside `<project>/knowledge.db` (WAL mode). The on
 - **Exact Text Search**: `regex` (`grep_documents`)
 - **Embeddings**: Local Ollama (`embeddinggemma:300m`) called via `reqwest` (`/api/embed`)
 - **File Watching**: `notify`
-- **Markdown / Confluence Conversion**: `pulldown-cmark` + `quick-xml` / `scraper` / `html5ever` for lossless XHTML <-> Markdown conversion
+- **Markdown / Confluence Conversion**: `pulldown-cmark` + `quick-xml` for lossless XHTML <-> Markdown conversion
 - **Hashing, Diffing & Compression**: `blake3` (Merkle DAG content addressing), `diffy` / `similar` (deterministic unified diffs & patching), `zstd` (blob compression)
 - **Web UI (Server-Rendered + HTMX + TS/SCSS)**:
   - `maud` (compile-time checked HTML-in-Rust macros with `axum` `IntoResponse` support) + **HTMX v2** (`htmx.org` `^2`).

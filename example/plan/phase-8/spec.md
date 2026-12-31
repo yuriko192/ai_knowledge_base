@@ -237,7 +237,7 @@ An image that is alone in its paragraph and has a Markdown title becomes a figur
 <figure class="cfm-figure"><img src="..." alt="flow.png"><figcaption>High Level Diagram</figcaption></figure>
 ```
 
-- The caption is plain text. The image has no `title` attribute then, because it would repeat the caption.
+- The caption is plain text, except for links, which Phase 9 added because captions in Confluence contain them. The image has no `title` attribute then, because it would repeat the caption.
 - An image inside a sentence, a list item without its own paragraph, or a GFM table cell keeps its title as a tooltip, as in Phase 1.
 - **Size and alignment** follow the image directly: `![flow.png](./_assets/design/a1b2c3d4-flow.png "High Level Diagram"){width=278 align=left}`. `width` is in pixels. `align` is `center` (default), `left`, `right`, `wide` or `full`. Text after an image that is not valid here stays visible, and so does an escaped `\{`.
 - The parser delivers this `{...}` as normal text after the image. It is read from the events, without a placeholder.
@@ -562,6 +562,8 @@ Each step leaves the app working. Commit only when the user asks, not after each
 ---
 
 ## 10. Open Points for Phase 9
+
+> **Answered in the [Phase 9 spec](../phase-9/spec.md)**, sections 3 and 6. In short: `success` is the name that an import writes for the macro `tip`. A title that a panel cannot store becomes a bold first line. An unknown macro inside a sentence is kept as the new inline directive `:confluence-xml[…]`. An element without a mapping is kept as XML and listed, and does not stop the import. Comment markers of unchanged blocks are kept. A new Mermaid diagram takes the IDs of the app from another linked page, or else becomes a code block. The storage of the six pages is still to be checked.
 
 These do not affect the renderer, but the syntax must be able to answer them:
 

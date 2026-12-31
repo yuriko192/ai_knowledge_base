@@ -316,7 +316,7 @@ impl KnowledgeEngine {
 
     /// The one way the text of a draft changes. The caller holds the database of the project.
     #[allow(clippy::too_many_arguments)]
-    fn accept_changes(
+    pub(super) fn accept_changes(
         &self,
         slug: &str,
         conn: &mut Connection,
@@ -662,6 +662,17 @@ fn find_draft(conn: &Connection, reference: &str) -> Result<Option<Draft>> {
     }
 }
 
+/// The lines around the two sides of a conflict that a merge with Confluence leaves in a draft.
+pub(super) const CONFLICT_START: &str = "<<<<<<< This document";
+pub(super) const CONFLICT_MIDDLE: &str = "======= Or in Confluence";
+pub(super) const CONFLICT_END: &str = ">>>>>>> Confluence";
+
+fn has_conflicts(content: &str) -> bool {
+    content
+        .lines()
+        .any(|line| [CONFLICT_START, CONFLICT_MIDDLE, CONFLICT_END].contains(&line))
+}
+
 /// The path of a new document, which can still be changed when it is saved.
 fn new_target(conn: &Connection, draft: &Draft, request: &SaveRequest) -> Result<RelPath> {
     let Some(filename) = request.filename.as_deref().map(str::trim) else {
@@ -714,6 +725,9 @@ fn save(
         ));
     }
     let content = found.content.clone();
+    if has_conflicts(&content) {
+        return Err(EngineError::MergeConflicts);
+    }
     let change = match &live {
         Some(doc) => {
             let known = request

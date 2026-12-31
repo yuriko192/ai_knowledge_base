@@ -41,13 +41,41 @@ function saveOllamaUrl(form: HTMLFormElement): void {
   });
 }
 
+function showDone(form: HTMLFormElement, text: string): void {
+  const done = form.querySelector<HTMLElement>("[data-profile-done]")!;
+  done.textContent = text;
+  done.hidden = text === "";
+}
+
+async function testProfile(form: HTMLFormElement, name: string): Promise<void> {
+  showDone(form, `Testing the connection of "${name}"...`);
+  try {
+    await send(`${profileUrl(name)}/test`, "POST");
+    showDone(form, `The connection of "${name}" works.`);
+  } catch (error) {
+    showDone(form, "");
+    throw error;
+  }
+}
+
 function saveProfile(form: HTMLFormElement): void {
   void submit(form, async () => {
-    await send(profileUrl(value(form, "name")), "PUT", {
+    const name = value(form, "name").trim();
+    await send(profileUrl(name), "PUT", {
+      previous_name: value(form, "previous_name"),
       base_url: value(form, "base_url"),
       email: value(form, "email"),
       api_token: value(form, "api_token"),
     });
+    // The page stays if the test fails, and a second save must not rename again.
+    (form.elements.namedItem("previous_name") as HTMLInputElement).value = "";
+    // A profile that does not work is saved too, so the test only tells.
+    try {
+      await testProfile(form, name);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : "Could not reach the server.";
+      throw new Error(`The profile is saved, but the connection does not work: ${reason}`);
+    }
     window.location.reload();
   });
 }
@@ -79,10 +107,15 @@ document.addEventListener("click", (event: MouseEvent) => {
   };
   const edit = clicked?.closest<HTMLElement>("[data-profile-edit]");
   if (edit) {
+    fill("previous_name", edit.dataset.profileEdit!);
     fill("name", edit.dataset.profileEdit!);
     fill("base_url", edit.dataset.baseUrl!);
     fill("email", edit.dataset.email!);
     fill("api_token", "");
+  }
+  const test = clicked?.closest<HTMLElement>("[data-profile-test]")?.dataset.profileTest;
+  if (test) {
+    void submit(profileForm, () => testProfile(profileForm, test));
   }
   const remove = clicked?.closest<HTMLElement>("[data-profile-delete]")?.dataset.profileDelete;
   if (remove && window.confirm(`Delete the profile "${remove}"?`)) {

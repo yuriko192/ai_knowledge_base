@@ -235,7 +235,7 @@ fn decode_entities(value: &str) -> String {
     out
 }
 
-pub(super) fn color(value: &str) -> Option<String> {
+pub(crate) fn color(value: &str) -> Option<String> {
     let value = value.trim();
     let hex = value.strip_prefix('#').is_some_and(|h| {
         matches!(h.len(), 3 | 4 | 6 | 8) && h.bytes().all(|b| b.is_ascii_hexdigit())

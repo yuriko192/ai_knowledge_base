@@ -277,6 +277,13 @@ pub fn render_project_overview(
                         {
                             "New Document"
                         }
+                        a
+                            href=(format!("/projects/{project_id}/import"))
+                            class="dropdown-menu-item"
+                            role="menuitem"
+                        {
+                            "Import from Confluence"
+                        }
                         button
                             type="button"
                             class="dropdown-menu-item"
@@ -383,6 +390,7 @@ pub fn render_subproject_overview(
             }
             div class="page-actions" {
                 a href=(new_doc_href) class="btn btn-primary" { "+ New Document" }
+                a href=(format!("/projects/{project_id}/import?subproject={subproject_id}")) class="btn" { "Import from Confluence" }
                 a href=(format!("/projects/{project_id}/history?subproject={subproject_id}")) class="btn" { "History" }
                 (delete_folder_button(
                     "Delete subproject",

@@ -1,0 +1,32 @@
+.card.form-stack p,
+.card h2 {
+  margin: 0;
+}
+
+.confluence-diff {
+  margin-top: 16px;
+  overflow-x: auto;
+
+  .page-subtitle {
+    margin: 4px 0 8px;
+  }
+
+  summary {
+    cursor: pointer;
+    font-weight: 600;
+  }
+}
+
+.confluence-confirm {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.merge-token {
+  overflow-wrap: anywhere;
+}
+
+#confluence-result {
+  margin-top: 16px;
+}

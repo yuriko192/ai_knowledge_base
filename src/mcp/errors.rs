@@ -73,6 +73,17 @@ fn explain(error: &EngineError) -> (String, Option<&'static str>) {
         | EngineError::DatabaseUnavailable(_) => {
             Some("Tell the user. The Web UI shows how to repair it.")
         }
+        EngineError::VaultLocked | EngineError::LoginRequired => {
+            Some("Ask the user to log in to the Web UI.")
+        }
+        EngineError::MergeTokenInvalid => Some(
+            "It may be expired, used, revoked, or bound to another agent. Send the merge_handle \
+             from the first result, or ask the user for a new token.",
+        ),
+        EngineError::ConfluenceChanged => {
+            message = "The page changed again in Confluence.".to_string();
+            Some("Ask the user to review it and to create a new merge token.")
+        }
         _ => None,
     };
     (message, next)

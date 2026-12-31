@@ -420,7 +420,7 @@ pub fn update_document(
 
 /// Turns a title into a filename stem. The result differs from the title if the title holds
 /// characters a filename cannot have, or is too long.
-fn file_stem_from_title(title: &str) -> Result<String> {
+pub(crate) fn file_stem_from_title(title: &str) -> Result<String> {
     // Most filesystems allow 255 bytes per name, including the `.md` suffix.
     const MAX_STEM_BYTES: usize = 252;
     let replaced: String = title

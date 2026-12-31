@@ -1,4 +1,4 @@
-fn percent_decode(input: &str) -> Option<String> {
+pub(crate) fn percent_decode(input: &str) -> Option<String> {
     let mut bytes = input.bytes();
     let mut out = Vec::with_capacity(input.len());
     while let Some(byte) = bytes.next() {

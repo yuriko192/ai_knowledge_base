@@ -5,7 +5,7 @@ use maud::{Markup, html};
 use crate::{
     engine::{GrepResponse, IndexStatus, SearchBanners, SearchResponse, SemanticState},
     search::query::Fragment,
-    server::views::layout::WebpageContext,
+    server::views::{confluence::drift_mark, layout::WebpageContext},
 };
 
 pub struct Hit<'a> {
@@ -74,7 +74,8 @@ pub fn render_search_dialog(ctx: &WebpageContext) -> Markup {
                     input type="hidden" name="subproject" value=(subproject);
                 }
                 small class="search-help" {
-                    "Filter with " code { "tag:api" } " and " code { "path:billing-service/" } "."
+                    "Filter with " code { "tag:api" } ", " code { "path:billing-service/" }
+                    " and " code { "synced:yes" } " for documents with a Confluence page."
                 }
             }
             div id="search-results" class="search-results" {}
@@ -97,10 +98,11 @@ fn result_item(
     heading_path: &str,
     heading_id: Option<&str>,
     snippet: &[Fragment],
+    has_drift: bool,
 ) -> Markup {
     html! {
         a class="search-hit" href=(link(hit, heading_id)) data-search-hit {
-            span class="search-hit-title" { (title) }
+            span class="search-hit-title" { (title) @if has_drift { " " (drift_mark()) } }
             span class="search-hit-path" {
                 @if let Some(project) = hit.project_name {
                     (project) " · "
@@ -167,6 +169,7 @@ pub fn render_results(
                 &result.heading_path,
                 result.heading_id.as_deref(),
                 &result.snippet,
+                result.confluence_drift,
             ))
         }
         @if asked && response.results.is_empty() && semantic.state != SemanticState::Loading {
@@ -220,6 +223,7 @@ pub fn render_matches(response: &GrepResponse, hits: &[Hit], query: &str) -> Mar
                 &found.heading_path,
                 found.heading_id.as_deref(),
                 &highlighted(&found.text, query),
+                found.confluence_drift,
             ))
         }
         @if !query.trim().is_empty() && response.matches.is_empty() {

@@ -29,11 +29,11 @@ use crate::{
         open_global_db, utc_now_rfc3339,
     },
     discovery::{
-        Backup, DiscoveredProject, DiscoveredProjectSummary, HealthIssue, PathCheck, ProjectHandle,
-        ProjectHealth, RecoveryAction, SubprojectInfo, check_subproject_path, copy_history,
-        create_database, discover_all, discover_project, discover_with, init_project_config,
-        is_project_dir_name, list_subprojects_from_db, read_old_rows, reconnect_drafts,
-        remove_created_folders, remove_subproject, restore_subproject,
+        Backup, DiscoveredProject, DiscoveredProjectSummary, HealthIssue, IssueSeverity, PathCheck,
+        ProjectHandle, ProjectHealth, RecoveryAction, SubprojectInfo, check_subproject_path,
+        copy_history, create_database, discover_all, discover_project, discover_with,
+        init_project_config, is_project_dir_name, list_subprojects_from_db, read_old_rows,
+        reconnect_drafts, remove_created_folders, remove_subproject, restore_subproject,
         save_existing_project_config, sync_subprojects_table, walk_subprojects,
     },
     document::{
@@ -57,6 +57,7 @@ use crate::{
 };
 
 mod agent;
+mod confluence;
 mod drafts;
 mod folder_move;
 mod history_ops;
@@ -65,6 +66,11 @@ mod search;
 mod settings;
 
 pub use agent::{BatchChange, BatchError, BatchResult, Committed};
+pub use confluence::{
+    AgentDrift, ChangeReview, FileView, LINK_FIELDS, LinkMode, LinkReview, MergeToken,
+    MergeTokenState, NewPage, PagePreview, PageView, PublishPreview, PublishRequest, Settled,
+    SyncState, SyncStatus,
+};
 pub use drafts::{DraftView, SaveRequest, SavedDraft};
 pub use history_ops::{CommitDetail, FileChange, LogEntry, RevertDraft, RevertFile, RevertPreview};
 pub use live::ScanOutcome;
@@ -107,6 +113,7 @@ pub struct KnowledgeEngine {
     live: live::Live,
     search: search::SearchState,
     auth: Auth,
+    confluence: confluence::ConfluenceState,
     /// Where the server listens, for messages that name a page.
     address: OnceLock<String>,
     /// Kept from the start, because a change of it needs a restart.
@@ -165,6 +172,7 @@ impl KnowledgeEngine {
                 sessions: Sessions::default(),
                 live: live::Live::default(),
                 search: search::SearchState::default(),
+                confluence: confluence::ConfluenceState::default(),
             },
             is_new,
         ))
@@ -217,17 +225,6 @@ impl KnowledgeEngine {
 
     pub async fn root_config(&self) -> RootConfig {
         self.root_config.read().await.clone()
-    }
-
-    /// Where the Jira issues of a project are, from its Confluence profile.
-    pub async fn jira_site(&self, slug: &str) -> Option<String> {
-        let handle = self.get_project_handle(slug).await.ok()?;
-        let profile = handle.config.default_confluence_profile.as_ref()?;
-        let config = self.root_config.read().await;
-        let url = &config.confluence.profiles.get(profile)?.base_url;
-        let url = url.trim().trim_end_matches('/');
-        let url = url.strip_suffix("/wiki").unwrap_or(url);
-        (url.starts_with("http://") || url.starts_with("https://")).then(|| url.to_string())
     }
 
     pub async fn confluence_profile_names(&self) -> Vec<String> {
@@ -416,17 +413,10 @@ impl KnowledgeEngine {
             .ok_or_else(|| EngineError::ProjectNotFound(slug.to_string()))?;
         match &project.handle {
             Some(h) => Ok(Arc::clone(h)),
-            None => {
-                let reason = project
-                    .issues
-                    .first()
-                    .map(|i| i.message.clone())
-                    .unwrap_or_else(|| "project failed discovery".to_string());
-                Err(EngineError::ProjectUnhealthy {
-                    slug: slug.to_string(),
-                    reason,
-                })
-            }
+            None => Err(EngineError::ProjectUnhealthy {
+                slug: slug.to_string(),
+                reason: first_reason(project),
+            }),
         }
     }
 
@@ -1495,10 +1485,15 @@ fn forget_subproject(project_root: &Path, folder: &str) -> Result<()> {
 }
 
 fn first_reason(project: &DiscoveredProject) -> String {
-    project.issues.first().map_or_else(
-        || "project failed discovery".to_string(),
-        |i| i.message.clone(),
-    )
+    project
+        .issues
+        .iter()
+        .find(|issue| issue.severity == IssueSeverity::Error)
+        .or_else(|| project.issues.first())
+        .map_or_else(
+            || "project failed discovery".to_string(),
+            |issue| issue.message.clone(),
+        )
 }
 
 /// The document change is already on disk, so a failure here is logged instead of returned.

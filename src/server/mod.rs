@@ -1,6 +1,8 @@
 mod api;
 mod assets;
 mod auth_api;
+mod confluence_api;
+mod confluence_pages;
 pub(crate) mod draft_api;
 pub(crate) mod guard;
 mod history_pages;

@@ -13,38 +13,6 @@
   border-radius: var(--radius-md);
 }
 
-.segmented-control {
-  display: inline-flex;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  padding: 2px;
-  gap: 2px;
-
-  button {
-    border: none;
-    background: transparent;
-    color: var(--text-secondary);
-    font-family: inherit;
-    font-size: 12.5px;
-    font-weight: 500;
-    padding: 5px 10px;
-    border-radius: 4px;
-    cursor: pointer;
-
-    &:hover {
-      color: var(--text-primary);
-    }
-
-    &.is-active {
-      background: var(--bg-surface);
-      color: var(--accent);
-      font-weight: 600;
-      box-shadow: var(--shadow-sm);
-    }
-  }
-}
-
 .editor-view-options {
   display: flex;
   align-items: center;

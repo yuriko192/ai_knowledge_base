@@ -53,6 +53,8 @@ pub struct SearchRequest {
     pub subproject: Option<String>,
     pub tags: Vec<String>,
     pub path_prefix: Option<String>,
+    /// Only documents with, or only those without, a page in Confluence.
+    pub confluence_synced: Option<bool>,
     pub limit: Option<usize>,
 }
 
@@ -70,6 +72,9 @@ pub struct SearchResult {
     pub snippet: Vec<Fragment>,
     pub score: f64,
     pub matched_by: Vec<&'static str>,
+    /// The page changed in Confluence, so the document may be out of date.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub confluence_drift: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -102,6 +107,7 @@ pub struct GrepRequest {
     pub subproject: Option<String>,
     pub tags: Vec<String>,
     pub path_prefix: Option<String>,
+    pub confluence_synced: Option<bool>,
     pub ignore_case: bool,
     pub limit: Option<usize>,
 }
@@ -116,6 +122,8 @@ pub struct GrepMatch {
     pub text: String,
     pub heading_path: String,
     pub heading_id: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub confluence_drift: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -206,13 +214,18 @@ fn allowed_documents(
     folder: Option<&str>,
     path_prefix: Option<&str>,
     tags: &[String],
+    confluence_synced: Option<bool>,
 ) -> Result<Option<String>> {
-    if folder.is_none() && path_prefix.is_none() && tags.is_empty() {
+    if folder.is_none() && path_prefix.is_none() && tags.is_empty() && confluence_synced.is_none() {
         return Ok(None);
     }
     let folder = folder.map(|folder| format!("{folder}/"));
     let tags: Vec<String> = tags.iter().map(|tag| tag.to_lowercase()).collect();
-    let mut statement = conn.prepare("SELECT id, rel_path, tags_json FROM documents")?;
+    let mut statement = conn.prepare(
+        "SELECT id, rel_path, tags_json,
+             EXISTS (SELECT 1 FROM confluence_pages p WHERE p.document_id = documents.id)
+         FROM documents",
+    )?;
     let mut rows = statement.query([])?;
     let mut allowed: Vec<String> = Vec::new();
     while let Some(row) = rows.next()? {
@@ -223,6 +236,7 @@ fn allowed_documents(
         if folder.as_deref().is_none_or(|f| rel_path.starts_with(f))
             && path_prefix.is_none_or(|p| rel_path.starts_with(p))
             && tags.iter().all(|tag| has.contains(tag))
+            && confluence_synced.is_none_or(|synced| row.get(3) == Ok(synced))
         {
             allowed.push(row.get(0)?);
         }
@@ -289,6 +303,7 @@ struct Search {
     subproject: Option<String>,
     tags: Vec<String>,
     path_prefix: Option<String>,
+    confluence_synced: Option<bool>,
     wanted: usize,
 }
 
@@ -304,6 +319,7 @@ fn search_project(conn: &mut Connection, search: &Search) -> Result<ProjectHits>
         folder.as_deref(),
         search.path_prefix.as_deref(),
         &search.tags,
+        search.confluence_synced,
     )?;
     let mut hits = ProjectHits::default();
     if let Some((all, any)) = &search.fts {
@@ -628,6 +644,7 @@ impl KnowledgeEngine {
                 subproject: request.subproject.clone(),
                 tags: request.tags.clone(),
                 path_prefix: request.path_prefix.clone(),
+                confluence_synced: request.confluence_synced,
                 wanted: limit,
             };
             let hits = match self.get_project_handle(&project.slug).await {
@@ -680,8 +697,10 @@ impl KnowledgeEngine {
         }
 
         let mut ids = Vec::with_capacity(slugs.len());
+        let mut drifted = HashSet::new();
         for slug in &slugs {
             ids.push(self.public_id(slug).await);
+            drifted.extend(self.drifted_documents(slug).await.unwrap_or_default());
         }
         let mut per_document: HashMap<(usize, String), usize> = HashMap::new();
         for ranked in query::fuse(keyword, semantic) {
@@ -708,6 +727,7 @@ impl KnowledgeEngine {
             }
             response.results.push(SearchResult {
                 project_id: ids[at].clone(),
+                confluence_drift: drifted.contains(&section.document_id),
                 document_id: section.document_id,
                 title: section.title,
                 rel_path: section.rel_path,
@@ -767,6 +787,7 @@ impl KnowledgeEngine {
             .await
             .map_err(std::io::Error::other)?;
             let project_id = self.public_id(&slug).await;
+            let drifted = self.drifted_documents(&slug).await.unwrap_or_default();
             response.skipped += found.skipped;
             response.matches.extend(found.lines.into_iter().map(|line| {
                 let file = &files[line.file];
@@ -779,6 +800,7 @@ impl KnowledgeEngine {
                     text: line.text,
                     heading_path: line.heading_path,
                     heading_id: line.heading_id,
+                    confluence_drift: drifted.contains(&file.document_id),
                 }
             }));
         }
@@ -797,13 +819,19 @@ impl KnowledgeEngine {
         let subproject = request.subproject.clone();
         let path_prefix = request.path_prefix.clone();
         let tags = request.tags.clone();
+        let synced = request.confluence_synced;
         let files = on_index(handle, move |conn| {
             let folder = match &subproject {
                 Some(id) => Some(subproject_folder(conn, id)?),
                 None => None,
             };
-            let allowed =
-                allowed_documents(conn, folder.as_deref(), path_prefix.as_deref(), &tags)?;
+            let allowed = allowed_documents(
+                conn,
+                folder.as_deref(),
+                path_prefix.as_deref(),
+                &tags,
+                synced,
+            )?;
             let files = conn
                 .prepare(
                     "SELECT id, title, rel_path FROM documents

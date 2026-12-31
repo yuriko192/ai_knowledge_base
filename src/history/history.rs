@@ -57,6 +57,14 @@ impl CommitInfo {
         }
     }
 
+    pub fn sync(summary: impl Into<String>) -> Self {
+        Self {
+            author_type: AuthorType::Sync,
+            author_name: "confluence".to_string(),
+            summary: summary.into(),
+        }
+    }
+
     pub fn external() -> Self {
         Self {
             author_type: AuthorType::ExternalFs,

@@ -70,8 +70,12 @@ pub fn find(conn: &Connection, rel_path: &str) -> Result<Option<Attachment>> {
 pub fn insert(conn: &Connection, attachment: &Attachment) -> Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO attachments (id, document_id, draft_id, rel_path, filename,
-             mime_type, size_bytes, blob_hash, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+             mime_type, size_bytes, blob_hash, created_at, updated_at,
+             confluence_attachment_id, confluence_version, confluence_blob_hash)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9,
+             (SELECT confluence_attachment_id FROM attachments WHERE id = ?1),
+             (SELECT confluence_version FROM attachments WHERE id = ?1),
+             (SELECT confluence_blob_hash FROM attachments WHERE id = ?1))",
         params![
             attachment.id,
             attachment.document_id,
@@ -83,6 +87,22 @@ pub fn insert(conn: &Connection, attachment: &Attachment) -> Result<()> {
             attachment.blob_hash,
             utc_now_rfc3339()
         ],
+    )?;
+    Ok(())
+}
+
+/// Remembers that the page of a document has this file with its current bytes.
+pub fn set_confluence_file(
+    conn: &Connection,
+    rel_path: &str,
+    attachment_id: &str,
+    version: i64,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE attachments SET confluence_attachment_id = ?2, confluence_version = ?3,
+             confluence_blob_hash = blob_hash
+         WHERE rel_path = ?1",
+        params![rel_path, attachment_id, version],
     )?;
     Ok(())
 }

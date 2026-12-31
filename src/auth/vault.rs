@@ -44,6 +44,22 @@ impl VaultKey {
         open(&self.0, aad, &nonce, &ciphertext)
             .ok_or_else(|| EngineError::InvalidConfig("a value cannot be decrypted".to_string()))
     }
+
+    /// The nonce and then the ciphertext, because the text form is a third larger.
+    pub fn encrypt_bytes(&self, aad: &[&str], plain: &[u8]) -> Result<Vec<u8>> {
+        let (nonce, ciphertext) = seal_bytes(&self.0, aad, plain)?;
+        Ok([nonce.as_slice(), &ciphertext].concat())
+    }
+
+    pub fn decrypt_bytes(&self, aad: &[&str], sealed: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+        let (nonce, ciphertext) = sealed.split_first_chunk()?;
+        open(&self.0, aad, nonce, ciphertext)
+    }
+
+    /// A key for another purpose than encryption, named by `context`.
+    pub fn derive_key(&self, context: &str) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new(blake3::derive_key(context, self.0.as_slice()))
+    }
 }
 
 pub fn random<const N: usize>() -> Result<[u8; N]> {
@@ -52,7 +68,7 @@ pub fn random<const N: usize>() -> Result<[u8; N]> {
     Ok(bytes)
 }
 
-fn seal(key: &[u8; 32], aad: &[&str], plain: &[u8]) -> Result<String> {
+fn seal_bytes(key: &[u8; 32], aad: &[&str], plain: &[u8]) -> Result<([u8; 24], Vec<u8>)> {
     let nonce: [u8; 24] = random()?;
     let aad = aad.join("\n");
     let ciphertext = XChaCha20Poly1305::new(&(*key).into())
@@ -64,6 +80,11 @@ fn seal(key: &[u8; 32], aad: &[&str], plain: &[u8]) -> Result<String> {
             },
         )
         .map_err(|_| std::io::Error::other("encryption failed"))?;
+    Ok((nonce, ciphertext))
+}
+
+fn seal(key: &[u8; 32], aad: &[&str], plain: &[u8]) -> Result<String> {
+    let (nonce, ciphertext) = seal_bytes(key, aad, plain)?;
     Ok(format!(
         "{PREFIX}{}:{}",
         STANDARD.encode(nonce),
@@ -258,5 +279,36 @@ mod tests {
         assert!(check_new_password(&"ü".repeat(12)).is_ok());
         assert!(check_new_password(&"a".repeat(1024)).is_ok());
         assert!(check_new_password(&"a".repeat(1025)).is_err());
+    }
+
+    #[test]
+    fn sealed_bytes_open_only_with_their_key_and_at_their_place() {
+        let key = VaultKey::generate().unwrap();
+        let sealed = key.encrypt_bytes(&["place", "a"], b"secret").unwrap();
+        assert_ne!(
+            sealed,
+            key.encrypt_bytes(&["place", "a"], b"secret").unwrap()
+        );
+        let opened = key.decrypt_bytes(&["place", "a"], &sealed).unwrap();
+        assert_eq!(opened.as_slice(), b"secret");
+        assert!(key.decrypt_bytes(&["place", "b"], &sealed).is_none());
+        assert!(key.decrypt_bytes(&["plac", "ea"], &sealed).is_none());
+        let other = VaultKey::generate().unwrap();
+        assert!(other.decrypt_bytes(&["place", "a"], &sealed).is_none());
+        for length in [0, 10, 24, sealed.len() - 1] {
+            assert!(
+                key.decrypt_bytes(&["place", "a"], &sealed[..length])
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn a_derived_key_depends_on_its_purpose_and_the_vault() {
+        let key = VaultKey::generate().unwrap();
+        assert_eq!(*key.derive_key("a"), *key.derive_key("a"));
+        assert_ne!(*key.derive_key("a"), *key.derive_key("b"));
+        let other = VaultKey::generate().unwrap();
+        assert_ne!(*key.derive_key("a"), *other.derive_key("a"));
     }
 }

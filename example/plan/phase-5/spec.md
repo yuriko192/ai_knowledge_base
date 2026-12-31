@@ -272,7 +272,7 @@ When a session ends, open pages may contain unsaved text. They must not be redir
 | `PUT /api/settings/confluence/profiles/{name}` | Create or change: `{ base_url, email, api_token }` |
 | `DELETE /api/settings/confluence/profiles/{name}` | Delete |
 
-- **Name**: letters, digits, `-` and `_`, at most 64 characters. A profile cannot be renamed, because projects refer to it by name.
+- **Name**: letters, digits, spaces, `-` and `_`, at most 64 characters. Spaces at the start and the end are removed. Renaming a profile also changes the projects, linked pages and frontmatter that refer to it. A document with a draft keeps the old name in its frontmatter.
 - **`base_url`** must start with `https://`, because the token is sent to it. Profiles written by hand with `http://` still load but are marked in the settings.
 - An empty `api_token` keeps the saved one, but only if `base_url` stays the same.
 - A profile that a project uses cannot be deleted. The error `PROFILE_IN_USE` names the projects.

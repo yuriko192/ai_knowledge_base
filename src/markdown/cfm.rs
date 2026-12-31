@@ -12,6 +12,9 @@ use super::table::{self, Piece, TableToken, Tables};
 
 const MAX_WIDTH: u32 = 100_000;
 
+/// The scheme of a file that is on the page in Confluence, but not saved here yet.
+pub(crate) const REMOTE_FILE: &str = "confluence:";
+
 // A comment would end a comment of the document that is around the directive.
 const BLOCK_WRAP: (&str, &str) = ("<?", "?>");
 // Punctuation like the ends of a directive, so that `**` next to it still closes. A colon would
@@ -69,7 +72,6 @@ pub struct ContainerAttributes {
     pub color: Option<String>,
     pub icon: Option<String>,
     /// Only needed to publish a synced block again.
-    #[allow(dead_code)]
     pub id: Option<String>,
 }
 
@@ -147,7 +149,6 @@ pub enum CfmEvent {
     Mention {
         name: String,
         /// Not shown, but Confluence stores a mention only as this ID.
-        #[allow(dead_code)]
         account_id: String,
     },
     Toc {
@@ -179,6 +180,8 @@ pub enum CfmEvent {
         wrap: bool,
     },
     ConfluenceXml(String),
+    /// Inside a sentence.
+    InlineXml(String),
     Mermaid(String),
     /// A checked tag or the text of a raw table or a formatting tag.
     Table(TableToken),
@@ -538,22 +541,30 @@ fn inline_event(name: &str, label: String, given: &Attributes) -> Option<CfmEven
             })
         }
         "card" => card_url(&label).map(|url| CfmEvent::Card { url, large: false }),
+        "confluence-xml" => label.starts_with('<').then_some(CfmEvent::InlineXml(label)),
         "date" => (label.len() == 10 && label.parse::<jiff::civil::Date>().is_ok())
             .then_some(CfmEvent::Date(label)),
         _ => None,
     }
 }
 
+const INLINE_NAMES: [&str; 6] = [
+    "status",
+    "jira",
+    "mention",
+    "card",
+    "date",
+    "confluence-xml",
+];
+
 /// The inline directive at the start of `input`, which starts with `:`, and its length. A length
 /// without a directive is text that only looks like one.
 fn inline_directive(input: &str) -> Option<(Option<CfmEvent>, usize)> {
-    let name = ["status", "jira", "mention", "card", "date"]
-        .into_iter()
-        .find(|name| {
-            input[1..]
-                .strip_prefix(name)
-                .is_some_and(|rest| rest.starts_with('['))
-        })?;
+    let name = INLINE_NAMES.into_iter().find(|name| {
+        input[1..]
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.starts_with('['))
+    })?;
     let start = 1 + name.len();
     let (label, length) = read_label(&input[start..])?;
     let end = start + length;
@@ -687,7 +698,7 @@ impl Source {
             if glued {
                 continue;
             }
-            let label = line[at..].find(|c: char| !c.is_ascii_lowercase());
+            let label = line[at..].find(|c: char| !c.is_ascii_lowercase() && c != '-');
             if !label.is_some_and(|length| closed.contains(&(at + length))) {
                 continue;
             }
@@ -1814,5 +1825,14 @@ mod tests {
                 "# Last",
             ]
         );
+    }
+
+    #[test]
+    fn confluence_xml_in_a_sentence_is_shown_as_text() {
+        let html =
+            render_html("a :confluence-xml[<ac:placeholder onclick=\"x\">y</ac:placeholder>] b")
+                .html;
+        assert!(html.contains("ac:placeholder"), "{html}");
+        assert!(!html.contains("<ac:placeholder"), "{html}");
     }
 }
